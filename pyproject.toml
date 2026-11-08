@@ -33,6 +33,9 @@ testpaths = ["tests", "Q&A_Assistant/tests"]
 pythonpath = ["."]
 addopts = "-ra"
 asyncio_mode = "auto"
+markers = [
+    "live_ollama: requires a running local Ollama with downloaded weights; skipped unless QA_LIVE_OLLAMA=1",
+]
 filterwarnings = ["error::DeprecationWarning:qa_*"]
 
 [tool.ruff]

@@ -41,14 +41,51 @@ async def health(container: ContainerDep) -> Health:
 
 @router.get("/readyz", response_model=Readiness, status_code=503)
 async def readiness(container: ContainerDep) -> Readiness:
-    # Gate has no readiness probes; unknown is distinct from passing any check.
+    # Each probe answers a different question; none is inferred from another.
+    #   management: the database opened and A1 services can be built
+    #   retrieval: published snapshots can be read (keyword index available)
+    #   answer:     a runtime is present AND its generator role was verified
+    management_ready = False
+    if container.settings.mode == "operational":
+        from ..business import services
+
+        try:
+            await services(container)
+            management_ready = True
+        except Exception:
+            management_ready = False
+    retrieval_ready: bool | None = None
+    answer_ready: bool | None = None
+    if management_ready and container.snapshots is not None:
+        retrieval_ready = True
+    model_service = container.model_runtime
+    if model_service is not None:
+        try:
+            runtimes = await model_service.list_runtimes()
+            present = any(item.running == "present" for item in runtimes)
+            if present and container.model_repository is not None:
+                # Running is not the same as being able to answer: require a
+                # persisted generator verification, never assume one.
+                verified = await container.model_repository.models_with_verified_role(
+                    "generator"
+                )
+                answer_ready = bool(verified)
+            else:
+                answer_ready = False
+        except Exception:
+            answer_ready = False
+    ready = bool(management_ready and retrieval_ready is True and answer_ready is True)
     return Readiness(
-        ready=False,
-        reason="full readiness is not verified; management and model roles require separate probes",
+        ready=ready,
+        reason=(
+            "all readiness probes passed"
+            if ready
+            else "management/retrieval/answer readiness is not fully verified"
+        ),
         mode=container.mode,
-        management_api_ready=None,
-        retrieval_roles_ready=None,
-        answer_roles_ready=None,
+        management_api_ready=management_ready,
+        retrieval_roles_ready=retrieval_ready,
+        answer_roles_ready=answer_ready,
     )
 
 

@@ -19,6 +19,11 @@ from qa_contracts.knowledge import (
     UploadManifest,
 )
 from qa_contracts.models import DiscoveryRequest, InstallConfirmation
+from qa_contracts.operations import (
+    FeedbackInput,
+    IssueResolution,
+    RetestRequest,
+)
 from qa_contracts.selection import SelectionPreviewRequest, UpdateSessionSelection
 from tests.contracts.fixtures import REQUEST_FIXTURES, load_fixture
 
@@ -34,6 +39,9 @@ MODEL_BY_PATH = {
     "/v1/kbs/kb1/imports/prev1/resolve": ResolveImportConflicts,
     "/v1/knowledge-selection/preview": SelectionPreviewRequest,
     "/v1/sessions/session_123/answers": SubmitAnswer,
+    "/v1/answers/answer_1/feedback": FeedbackInput,
+    "/v1/issues/issue_1": IssueResolution,
+    "/v1/issues/issue_1/retest": RetestRequest,
 }
 
 

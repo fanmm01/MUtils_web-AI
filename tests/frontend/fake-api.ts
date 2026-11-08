@@ -13,14 +13,22 @@ import {
   type ChangeReceipt,
   type Client,
   type Document,
+  type ImportConflict,
   type ImportPreview,
+  type ImportResolution,
+  type InferenceProfile,
+  type InstallPreview,
   type Issue,
   type Job,
   type JobFileDiagnostic,
   type KnowledgeBase,
   type ManifestFile,
+  type ModelRef,
+  type ModelRole,
   type QAPair,
   type Revision,
+  type RuntimeCapability,
+  type RuntimeStatus,
   type Snapshot,
   type SnapshotState,
   type Source,
@@ -40,9 +48,14 @@ export interface Call {
 
 /** Request bodies are whatever the UI sent; each handler checks what it needs. */
 type Body = any;
+type RetrievalSelectionBody = { mode: "auto" } | { mode: "explicit"; targets: Array<{ kb_id: string; version_id?: string | null }> };
 interface Reply {
   status: number;
   body?: unknown;
+  /** Extra response headers, e.g. the SSE content type. */
+  headers?: Record<string, string>;
+  /** Answer stream: render event frames with ids instead of one JSON body. */
+  sse?: boolean;
 }
 type Handler = (match: string[], query: URLSearchParams, body: Body, raw: ArrayBuffer | null, headers: Record<string, string>) => Reply | Promise<Reply>;
 interface StoredDocument {
@@ -71,7 +84,11 @@ export interface FakeState {
   /** Working source baselines; a published version pins its own immutable copy. */
   baselines: Map<string, SourceManifest>;
   versionBaselines: Map<string, Map<string, SourceManifest>>;
-  previews: Map<string, { preview: ImportPreview; manifest: SourceManifest; mode: string; sourceId: string; baseline: string }>;
+  previews: Map<string, { preview: ImportPreview; manifest: SourceManifest; mode: string; sourceId: string; baseline: string; conflicts: ImportConflict[] }>;
+  /** Frozen conflict decision sets; apply consumes a resolution id, never raw decisions. */
+  resolutions: Map<string, { resolution: ImportResolution; decisions: ImportConflict[] }>;
+  /** Source baseline at resolve time, so a later import can detect drift. */
+  resolutionBaseline: Map<string, string>;
   jobs: Map<string, { job: Job; payload: Body; events: Array<{ id: number; event: string; data: Body }> }>;
   versions: Map<string, Snapshot>;
   documents: Map<string, StoredDocument>;
@@ -80,6 +97,29 @@ export interface FakeState {
   issues: Issue[] | null;
   /** Bytes whose text contains this marker fail to parse in runWorker(). */
   corruptMarker: string;
+  /** Backend-host model platform state (P3). */
+  hostId: string;
+  runtimes: RuntimeStatus[];
+  models: ModelRef[];
+  profiles: InferenceProfile[];
+  discoveries: Array<{ target_ids: string[]; observed_at: string }>;
+  installPreviews: Map<string, InstallPreview>;
+  /** Q&A sessions, their revisions and the inference currently chosen. */
+  sessions: Map<string, {
+    session_id: string;
+    selection: RetrievalSelectionBody;
+    scope_revision: number;
+    inference: { policy: "local_only" | "configured"; profile_id?: string | null };
+    inference_revision: number;
+  }>;
+  /** Answer events per answer id; served as SSE and as a terminal Answer. */
+  answers: Map<string, {
+    answer_id: string;
+    session_id: string;
+    question: string;
+    events: Array<{ seq: number; event: string; data: Body }>;
+    cancelled: boolean;
+  }>;
 }
 
 let sequence = 0;
@@ -140,12 +180,22 @@ export function createFakeApi(): FakeApi {
     baselines: new Map(),
     versionBaselines: new Map(),
     previews: new Map(),
+    resolutions: new Map(),
+    resolutionBaseline: new Map(),
     jobs: new Map(),
     versions: new Map(),
     documents: new Map(),
     qa: new Map(),
     issues: null,
     corruptMarker: "%CORRUPT%",
+    hostId: "backend-host",
+    runtimes: [],
+    models: [],
+    profiles: [],
+    discoveries: [],
+    installPreviews: new Map(),
+    sessions: new Map(),
+    answers: new Map(),
   };
   const calls: Call[] = [];
   const failures: Array<{ key: string; reply: Reply }> = [];
@@ -237,6 +287,56 @@ export function createFakeApi(): FakeApi {
 
   const sameFiles = (a: SourceManifest, b: SourceManifest): boolean =>
     fingerprint("", a, "") === fingerprint("", b, "");
+
+  /** Revision last written by an import for each source-owned document. */
+  const importedRevision = new Map<string, string>();
+
+  /**
+   * An acknowledged `keep_manual` divergence, exactly as the server stores it:
+   * it suppresses the conflict only while both the source bytes and the manual
+   * revision are the ones the operator chose.
+   */
+  const divergences = new Map<string, { sourceDigest: string; manualRevisionId: string }>();
+  const divergenceKey = (sourceId: string, path: string): string => `${sourceId}:${path}`;
+
+  /** The decision that applies to a changed path; null keeps fail-closed behavior. */
+  const decisionFor = (payload: Body, path: string): Body | null =>
+    (payload.decisions ?? []).find((decision: Body) => decision.relative_path === path) ?? null;
+
+  /**
+   * Server-observed conflict: the source-owned document's latest revision is no
+   * longer the revision the last import wrote (a manual edit happened since).
+   */
+  const observeConflicts = (source: Source, manifest: SourceManifest): ImportConflict[] => {
+    const baseline = activeBaseline(source.source_id);
+    const digests = new Map((baseline?.files ?? []).map((file) => [file.relative_path, file.digest]));
+    const conflicts: ImportConflict[] = [];
+    for (const file of manifest.files ?? []) {
+      const stored = byPath(source.source_id, file.relative_path);
+      if (!stored) continue;
+      const baselineDigest = digests.get(file.relative_path);
+      const imported = importedRevision.get(stored.doc.document_id);
+      if (!baselineDigest || !imported || imported === stored.doc.latest_revision_id) continue;
+      // A recorded keep_manual divergence suppresses the conflict only while the
+      // source bytes and the manual revision match the acknowledged pair.
+      const divergence = divergences.get(divergenceKey(source.source_id, file.relative_path));
+      if (divergence
+        && divergence.sourceDigest === file.digest
+        && divergence.manualRevisionId === stored.doc.latest_revision_id) {
+        continue;
+      }
+      conflicts.push({
+        source_id: source.source_id,
+        relative_path: file.relative_path,
+        document_id: stored.doc.document_id,
+        source_baseline_revision_id: imported,
+        manual_revision_id: stored.doc.latest_revision_id,
+        source_baseline_digest: baselineDigest,
+        incoming_source_digest: file.digest,
+       });
+    }
+    return conflicts;
+  };
 
   /** Pydantic `Selection` equality: missing lists are empty; order matters. */
   const sameSelection = (a: Body, b: Body): boolean => {
@@ -343,6 +443,24 @@ export function createFakeApi(): FakeApi {
     }
     const pending: Array<{ path: string; text: string; existing: StoredDocument | undefined }> = [];
     for (const path of [...change.added, ...change.modified]) {
+      const decision = decisionFor(payload, path);
+      if (decision?.strategy === "keep_manual") {
+        // Keep the manual revision and record the acknowledged divergence pair.
+        const existing = byPath(payload.source_id, path);
+        if (existing) {
+          revisions[existing.doc.document_id] = existing.doc.latest_revision_id;
+          importedRevision.set(existing.doc.document_id, existing.doc.latest_revision_id);
+          const digest = (payload.manifest as SourceManifest).files
+            ?.find((file) => file.relative_path === path)?.digest;
+          if (digest) {
+            divergences.set(divergenceKey(payload.source_id, path), {
+              sourceDigest: digest,
+              manualRevisionId: existing.doc.latest_revision_id,
+            });
+          }
+        }
+        continue;
+      }
       const text = texts.get(`${payload.source_id}/${path}`) ?? `${path} 的内容`;
       if (text.includes(state.corruptMarker)) {
         diagnostics.push({ relative_path: path, status: "failed", message: "PARSE_FAILED: file is corrupt" });
@@ -355,9 +473,25 @@ export function createFakeApi(): FakeApi {
       return;
     }
     for (const { path, text, existing } of pending) {
+      const decision = decisionFor(payload, path);
+      if (decision?.strategy === "fork_document" && existing) {
+        // The server allocates the fork's document id and titles it
+        // `manual copy <document id>`; the source-owned path takes the new text.
+        const manual = existing.revisions.find((revision) => revision.revision_id === existing.doc.latest_revision_id);
+        const forked = addRevision(payload.kb_id, null, "", manual?.normalized_text ?? text, "document", null, null);
+        forked.doc.title = `manual copy ${forked.doc.document_id}`;
+        revisions[forked.doc.document_id] = forked.doc.latest_revision_id;
+        const sourceCopy = addRevision(payload.kb_id, existing.doc.document_id, path.split("/").pop() ?? path, text, "document", payload.source_id, path);
+        importedRevision.set(sourceCopy.doc.document_id, sourceCopy.doc.latest_revision_id);
+        revisions[sourceCopy.doc.document_id] = sourceCopy.doc.latest_revision_id;
+        continue;
+      }
       const title = path.split("/").pop() ?? path;
       const stored = addRevision(payload.kb_id, existing?.doc.document_id ?? null, title, text, "document", payload.source_id, path);
+      importedRevision.set(stored.doc.document_id, stored.doc.latest_revision_id);
       revisions[stored.doc.document_id] = stored.doc.latest_revision_id;
+      // use_source (and any normal import) restores source ownership of the path.
+      divergences.delete(divergenceKey(payload.source_id, path));
     }
     for (const path of change.removed) {
       const doc = byPath(payload.source_id, path);
@@ -385,7 +519,207 @@ export function createFakeApi(): FakeApi {
     pinBaselines(version.version_id, payload.source_id, baseline);
     finish(jobId, { state: "succeeded", progress: 1, result_version_id: version.version_id, diagnostics }, "job.completed", { progress: 1 });
   };
+  const modelCapabilities: {
+    mode: "operational";
+    install_requires_confirmation: boolean;
+    runtimes: RuntimeCapability[];
+  } = {
+    mode: "operational",
+    install_requires_confirmation: true,
+    runtimes: [
+      {
+        kind: "ollama",
+        supports_list: "present",
+        supports_embed: "present",
+        supports_stream: "present",
+        supports_install: "present",
+        supports_cancel: "unknown",
+        supports_resume: "absent",
+        verified_versions: ["0.17.5"],
+      },
+    ],
+  };
   const routes: Array<[string, RegExp, Handler]> = [
+    ["GET", /^\/v1\/knowledge-catalog$/, () => ({
+      status: 200,
+      body: { items: [...state.kbs.values()].filter((kb) => kb.active_version_id).map((kb) => ({ kb_id: kb.kb_id, name: kb.name })), next_cursor: null },
+    })],
+    ["POST", /^\/v1\/sessions$/, (_m, _q, body) => {
+      const session = {
+        session_id: nextId("session"),
+        selection: (body?.selection ?? { mode: "auto" }) as RetrievalSelectionBody,
+        scope_revision: 1,
+        inference: body?.inference ?? { policy: "local_only", profile_id: null },
+        inference_revision: 1,
+      };
+      state.sessions.set(session.session_id, session);
+      return { status: 201, body: { session_id: session.session_id, principal_id: "local-operator", selection: session.selection, scope_revision: 1, inference: session.inference, inference_revision: 1, history_policy: "reset_on_scope_change", created_at: clock() } };
+    }],
+    ["GET", /^\/v1\/sessions\/([^/]+)\/inference$/, ([id]) => {
+      const session = state.sessions.get(id as string);
+      if (!session) return notFound("session");
+      return { status: 200, body: { session_id: session.session_id, inference: session.inference, inference_revision: session.inference_revision } };
+    }],
+    ["PATCH", /^\/v1\/sessions\/([^/]+)\/inference$/, ([id], _q, body) => {
+      const session = state.sessions.get(id as string);
+      if (!session) return notFound("session");
+      if (body?.expected_inference_revision !== session.inference_revision) {
+        return conflict(`inference revision ${body?.expected_inference_revision}`, `inference revision ${session.inference_revision}`);
+      }
+      session.inference = body.inference;
+      session.inference_revision += 1;
+      return { status: 200, body: { session_id: session.session_id, inference: session.inference, inference_revision: session.inference_revision } };
+    }],
+    ["POST", /^\/v1\/sessions\/([^/]+)\/answers$/, ([id], _q, body) => {
+      const session = state.sessions.get(id as string);
+      if (!session) return notFound("session");
+      const answerId = nextId("answer");
+      const citation = {
+        citation_id: nextId("cit"),
+        chunk_id: "chunk1",
+        kb_id: "kb1",
+        version_id: "ver1",
+        revision_id: "rev1",
+        revision_digest: "sha256:" + "d".repeat(64),
+        quote: "安装说明",
+        content_hash: "sha256:" + "c".repeat(64),
+        detail_path: `/v1/answers/${answerId}/citations/cit1`,
+        locator: { kind: "markdown_lines", start_line: 1, end_line: 2 },
+      };
+      const events: Array<{ seq: number; event: string; data: Body }> = [
+        { seq: 1, event: "answer.accepted", data: {} },
+        { seq: 2, event: "inference.bound", data: { binding: { binding_id: "b1", policy: "local_only", roles: [] } } },
+        { seq: 3, event: "selection.resolved", data: { result: { status: "resolved", mode: "explicit", targets: [{ kb_id: "kb1", version_id: "ver1" }] } } },
+        { seq: 4, event: "retrieval.completed", data: { hit_count: 1 } },
+        { seq: 5, event: "citation.ready", data: { citation } },
+        { seq: 6, event: "answer.delta", data: { sentence_id: "s1", text: "请先下载安装包。", citation_ids: ["cit1"] } },
+        { seq: 7, event: "answer.completed", data: { answer: { answer_id: answerId, session_id: session.session_id, question: body?.question ?? "", status: "completed", text: "请先下载安装包。", citations: [citation] } } },
+      ];
+      if (typeof body?.question === "string" && body.question.includes("拒答")) {
+        events.splice(4, 3, { seq: 5, event: "answer.refused", data: { reason: "EVIDENCE_INSUFFICIENT" } });
+      }
+      state.answers.set(answerId, {
+        answer_id: answerId,
+        session_id: session.session_id,
+        question: body?.question ?? "",
+        events,
+        cancelled: false,
+      });
+      return { status: 202, body: { handle: { answer_id: answerId, session_id: session.session_id, status: "pending", poll_url: `/v1/answers/${answerId}`, events_url: `/v1/answers/${answerId}/events`, retry_after_ms: 50 } } };
+    }],
+    ["GET", /^\/v1\/answers\/([^/]+)\/events$/, ([id]) => {
+      const answer = state.answers.get(id as string);
+      if (!answer) return notFound("answer");
+      const last = answer.events.at(-1);
+      const envelope = answer.events.map((event) => ({
+        schema_version: 2, answer_id: answer.answer_id, session_id: answer.session_id,
+        seq: event.seq, event: event.event, data: event.data,
+      }));
+      const terminal = answer.cancelled || ["answer.completed", "answer.refused", "answer.failed", "answer.cancelled"].includes(last?.event ?? "");
+      if (!terminal) return notFound("answer events are pending");
+      return { status: 200, body: envelope, headers: { "content-type": "text/event-stream" }, sse: true };
+    }],
+    ["GET", /^\/v1\/answers\/([^/]+)$/, ([id]) => {
+      const answer = state.answers.get(id as string);
+      if (!answer) return notFound("answer");
+      const last = answer.events.at(-1);
+      const completed = answer.events.find((event) => event.event === "answer.completed");
+      const citations = answer.events.flatMap((event) => (event.event === "citation.ready" ? [event.data.citation] : []));
+      const status = (last?.event ?? "answer.pending").replace("answer.", "");
+      return { status: 200, body: {
+        answer_id: answer.answer_id, session_id: answer.session_id, question: answer.question,
+        status: status === "delta" ? "pending" : status,
+        text: completed?.data?.answer?.text ?? "",
+        citations, used_kb_ids: ["kb1"], created_at: clock(),
+      } };
+    }],
+    ["POST", /^\/v1\/answers\/([^/]+)\/cancel$/, ([id]) => {
+      const answer = state.answers.get(id as string);
+      if (!answer) return notFound("answer");
+      answer.cancelled = true;
+      const seq = answer.events.length + 1;
+      answer.events.push({ seq, event: "answer.cancelled", data: { reason: "client_cancelled", incomplete: true } });
+      return { status: 200, body: { answer_id: answer.answer_id, session_id: answer.session_id, question: answer.question, status: "cancelled", text: "", citations: [], created_at: clock() } };
+    }],
+    ["GET", /^\/v1\/models\/capabilities$/, () => ({ status: 200, body: modelCapabilities })],
+    ["GET", /^\/v1\/models\/runtimes$/, () => ({ status: 200, body: state.runtimes })],
+    ["POST", /^\/v1\/models\/discovery$/, (_m, _q, body) => {
+      const targets: string[] = Array.isArray(body?.target_ids) ? body.target_ids : [];
+      if (targets.some((target) => !modelCapabilities.runtimes.some((runtime: RuntimeCapability) => runtime.kind === target))) {
+        return invalid("target_ids", "unknown runtime target");
+      }
+      state.discoveries.push({ target_ids: targets, observed_at: clock() });
+      return { status: 202, body: { report_id: nextId("report"), host_id: state.hostId, observed_at: clock(), runtimes: state.runtimes } };
+    }],
+    ["GET", /^\/v1\/models$/, (_m, query) => page(state.models, (model) => model.model_id, query)],
+    ["GET", /^\/v1\/models\/([^/]+)$/, ([id]) => {
+      const model = state.models.find((item) => item.model_id === id);
+      return model ? { status: 200, body: model } : notFound("model");
+    }],
+    ["POST", /^\/v1\/models\/([^/]+)\/verifications$/, ([id], _q, body, _r, headers) => {
+      if (!headers["idempotency-key"]) return error(422, "VALIDATION_FAILED", "Idempotency-Key is required");
+      const model = state.models.find((item) => item.model_id === id);
+      if (!model) return notFound("model");
+      const roles: ModelRole[] = Array.isArray(body?.roles) ? body.roles : [];
+      state.models = state.models.map((item) =>
+        item.model_id === id ? { ...item, verified_roles: [...new Set([...(item.verified_roles ?? []), ...roles])] } : item,
+      );
+      const job = enqueue({ kind: "model_verify", model_id: id, roles }, `verify:${id}:${headers["idempotency-key"]}`);
+      return { status: 202, body: job };
+    }],
+    ["GET", /^\/v1\/inference-profiles$/, () => ({ status: 200, body: { items: state.profiles, next_cursor: null } })],
+    ["GET", /^\/v1\/inference-profiles\/([^/]+)$/, ([id], query) => {
+      const profile = state.profiles.find((item) => item.profile_id === id && (!query.get("revision") || item.revision === query.get("revision")));
+      return profile ? { status: 200, body: profile } : notFound("inference profile");
+    }],
+    ["PUT", /^\/v1\/inference-profiles\/([^/]+)$/, ([id], _q, body) => {
+      const current = state.profiles.find((item) => item.profile_id === id);
+      if (!current) return notFound("inference profile");
+      if (body?.expected_revision && body.expected_revision !== current.revision) {
+        return conflict(`revision ${body.expected_revision}`, `revision ${current.revision}`);
+      }
+      const updated = { ...current, revision: nextId("rev"), policy_default: body?.policy_default ?? current.policy_default };
+      state.profiles = state.profiles.map((item) => (item.profile_id === id ? updated : item));
+      return { status: 200, body: updated };
+    }],
+    ["POST", /^\/v1\/model-installs\/preview$/, (_m, _q, body) => {
+      if (!body?.target_id || !body?.model_ref) return invalid("target_id", "target_id and model_ref are required");
+      const capability = modelCapabilities.runtimes.find((runtime: RuntimeCapability) => runtime.kind === body.target_id);
+      if (!capability) return invalid("target_id", "runtime target is not allow-listed");
+      const known = state.models.find((model) => model.exact_tag === body.model_ref);
+      const preview = {
+        preview_id: nextId("install"),
+        target_id: body.target_id,
+        target_location: "local" as const,
+        model_ref: body.model_ref,
+        preview_hash: `hash_${body.model_ref}`,
+        principal_id: "local-operator",
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+        created_at: clock(),
+        identity_status: known?.identity_status ?? "unresolved",
+        expected_identity: known ? { model_id: known.model_id, exact_tag: known.exact_tag, identity_status: known.identity_status } : null,
+        size_bytes: known?.size_bytes ?? null,
+        missing_layers: known ? 0 : null,
+        license_url: null,
+        target_cache: "ollama",
+        unknown_fields: known ? [] : ["digest", "size_bytes"],
+      };
+      state.installPreviews.set(preview.preview_id, preview);
+      return { status: 200, body: preview };
+    }],
+    ["POST", /^\/v1\/model-installs$/, (_m, _q, body, _r, headers) => {
+      if (!headers["idempotency-key"]) return error(422, "VALIDATION_FAILED", "Idempotency-Key is required");
+      const preview = state.installPreviews.get(body?.preview_id);
+      if (!preview) return notFound("install preview");
+      if (body?.preview_hash !== preview.preview_hash || body?.confirmed !== true) {
+        return conflict("the previewed install", "preview hash or confirmation differs");
+      }
+      const same = state.jobs.get(`install:${preview.target_id}:${preview.model_ref}`);
+      if (same) return { status: 202, body: same.job };
+      const job = enqueue({ kind: "model_install", target_id: preview.target_id, model_ref: preview.model_ref }, "install-idem");
+      state.jobs.set(`install:${preview.target_id}:${preview.model_ref}`, state.jobs.get(job.job_id)!);
+      return { status: 202, body: job };
+    }],
     ["GET", /^\/v1\/capabilities$/, () => ({
       status: 200,
       body: {
@@ -509,12 +843,74 @@ export function createFakeApi(): FakeApi {
       const mode = body.mode ?? "merge";
       const change = diff(source.source_id, manifest, mode);
       const baseline = baselineIdentity(activeBaseline(source.source_id));
+      const conflicts = observeConflicts(source, manifest);
       const preview: ImportPreview = {
         preview_id: nextId("prev"), kb_id: kb.kb_id, preview_hash: previewHash(kb.kb_id, manifest, mode),
-        added: change.added, modified: change.modified, removed: change.removed, conflicts: [], created_at: clock(),
+        added: change.added, modified: change.modified, removed: change.removed,
+        conflicts: conflicts.map((conflict) => conflict.relative_path),
+        conflict_details: conflicts,
+        created_at: clock(),
       };
-      state.previews.set(preview.preview_id, { preview, manifest, mode, sourceId: source.source_id, baseline });
+      state.previews.set(preview.preview_id, { preview, manifest, mode, sourceId: source.source_id, baseline, conflicts });
       return { status: 202, body: preview };
+    }],
+    ["POST", /^\/v1\/kbs\/([^/]+)\/imports\/([^/]+)\/resolve$/, ([kbId, previewId], _q, body, _r, headers) => {
+      if (body?.kb_id !== kbId) return invalid("kb_id", "must match the URL");
+      if (body?.preview_id !== previewId) return invalid("preview_id", "must match the URL");
+      const key = headers["idempotency-key"];
+      if (!key) return error(400, "VALIDATION_FAILED", "Idempotency-Key is required", [{ field: "Idempotency-Key", reason: "header is required" }]);
+      const recorded = state.previews.get(previewId as string);
+      if (!recorded) return notFound("import preview");
+      if (recorded.preview.preview_hash !== body.expected_preview_hash) {
+        return conflict(`preview ${body.expected_preview_hash}`, `preview ${recorded.preview.preview_hash}`);
+      }
+      const source = state.sources.get(recorded.sourceId);
+      if (!source) return notFound("source");
+      if (baselineIdentity(activeBaseline(source.source_id)) !== recorded.baseline) {
+        return conflict("the previewed source baseline", "another import changed the baseline");
+      }
+      const kb = kbOr404(kbId as string);
+      if (isReply(kb)) return kb;
+      if ((kb.active_version_id ?? null) !== (body.expected_active_version_id ?? null)) {
+        return conflict(`active version ${body.expected_active_version_id ?? "none"}`, `active version ${kb.active_version_id ?? "none"}`);
+      }
+      // Every remaining conflict must be decided; anything else stays fail-closed.
+      const decisions: Array<Record<string, unknown>> = Array.isArray(body.decisions) ? body.decisions : [];
+      const decisionByPath = new Map<string, Record<string, unknown>>();
+      for (const raw of decisions) decisionByPath.set(String(raw.relative_path), raw);
+      for (const item of recorded.conflicts) {
+        const decision = decisionByPath.get(item.relative_path);
+        if (!decision) return invalid("decisions", `missing a decision for ${item.relative_path}`);
+        if (decision.manual_revision_id !== item.manual_revision_id
+          || decision.source_baseline_revision_id !== item.source_baseline_revision_id
+          || decision.source_baseline_digest !== item.source_baseline_digest) {
+          return conflict("the previewed manual/source revisions", "a decision references a different revision");
+        }
+      }
+      const reusable = [...state.resolutions.values()].find(
+        (entry) => entry.resolution.request_hash === `${previewId}:${key}`,
+      );
+      if (reusable) return { status: 200, body: reusable.resolution };
+      const sameKey = [...state.resolutions.values()].find(
+        (entry) => entry.resolution.request_hash.endsWith(`:${key}`),
+      );
+      if (sameKey) return conflict("the same request for this Idempotency-Key", "a different body used that key");
+      const resolution: ImportResolution = {
+        resolution_id: nextId("resolution"),
+        kb_id: kbId as string,
+        source_id: source.source_id,
+        preview_id: previewId as string,
+        preview_hash: recorded.preview.preview_hash,
+        expected_active_version_id: kb.active_version_id ?? null,
+        principal_id: "local-operator",
+        request_hash: `${previewId}:${key}`,
+        decisions: body.decisions,
+        created_at: clock(),
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+      };
+      state.resolutions.set(resolution.resolution_id, { resolution, decisions: recorded.conflicts });
+      state.resolutionBaseline.set(resolution.resolution_id, recorded.baseline);
+      return { status: 200, body: resolution };
     }],
     ["POST", /^\/v1\/kbs\/([^/]+)\/imports$/, ([id], _q, body) => {
       if (body?.kb_id !== id) return invalid("kb_id", "must match the URL");
@@ -534,11 +930,31 @@ export function createFakeApi(): FakeApi {
         return conflict("the previewed selection", "a different source selection was submitted");
       }
       if (!sameFiles(recorded.manifest, manifest)) return conflict("the previewed file set", "a different file set was submitted");
+      const recordedResolution = body.resolution_id ? state.resolutions.get(String(body.resolution_id)) : undefined;
+      if (body.resolution_id && !recordedResolution) return notFound("import resolution");
+      if (recordedResolution) {
+        if (recordedResolution.resolution.preview_id !== recorded.preview.preview_id) {
+          return conflict("the resolution's preview", "a different preview");
+        }
+        if (recorded.baseline !== state.resolutionBaseline.get(recordedResolution.resolution.resolution_id)) {
+          return conflict("the resolution's source baseline", "another import changed the baseline");
+        }
+        if ((state.kbs.get(id as string)?.active_version_id ?? null)
+          !== recordedResolution.resolution.expected_active_version_id) {
+          return conflict("the resolution's active version", "the active version changed");
+        }
+      } else if (recorded.conflicts.length > 0) {
+        return conflict("an explicit conflict resolution", "the preview still has unresolved conflicts");
+      }
       if (manifest.scan_status !== "succeeded") return invalid("manifest", "source scan did not succeed");
       if (baselineIdentity(activeBaseline(source.source_id)) !== recorded.baseline) {
         return conflict("the previewed source baseline", "another import changed the baseline");
       }
-      const payload = { kind: "import", kb_id: id, source_id: source.source_id, mode, manifest, baseline: recorded.baseline };
+      const payload = {
+        kind: "import", kb_id: id, source_id: source.source_id, mode, manifest, baseline: recorded.baseline,
+        resolution_id: recordedResolution?.resolution.resolution_id ?? null,
+        decisions: recordedResolution?.resolution.decisions ?? [],
+      };
       const job = enqueue(payload, `${recorded.preview.preview_id}:${recorded.baseline}`);
       return { status: 202, body: receipt(id as string, null, job.job_id) };
     }],
@@ -630,8 +1046,15 @@ export function createFakeApi(): FakeApi {
       if (body.expected_revision_id !== stored.doc.latest_revision_id) {
         return conflict(`revision ${body.expected_revision_id}`, `revision ${stored.doc.latest_revision_id}`);
       }
-      addRevision(stored.doc.kb_id, stored.doc.document_id, body.title, body.text ?? "", stored.doc.content_kind ?? "document", stored.sourceId, body.relative_path ?? stored.path);
-      return { status: 200, body: receipt(stored.doc.kb_id, stored.doc.document_id, null, rebuildAll(stored.doc.kb_id)) };
+      const prior = stored.doc.latest_revision_id;
+      const edited = addRevision(
+        stored.doc.kb_id, stored.doc.document_id, body.title, body.text ?? "",
+        stored.doc.content_kind ?? "document", stored.sourceId, body.relative_path ?? stored.path,
+      );
+      // A manual edit detaches the document from the last imported revision; a
+      // preview must then ask for an explicit decision instead of overwriting it.
+      if (stored.sourceId) importedRevision.set(edited.doc.document_id, prior);
+      return { status: 200, body: receipt(edited.doc.kb_id, edited.doc.document_id, null, rebuildAll(edited.doc.kb_id)) };
     }],
     ["DELETE", /^\/v1\/documents\/([^/]+)$/, ([id], query) => {
       const stored = state.documents.get(id as string);
@@ -741,10 +1164,20 @@ export function createFakeApi(): FakeApi {
         : error(501, "FEATURE_NOT_IMPLEMENTED", `'${url.pathname}' is not implemented in the fake`);
     }
     const requestId = `req-${++requestSeq}`;
+    if (reply.sse && Array.isArray(reply.body)) {
+      // Same wire shape as the server: `id` plus one JSON event per `data` line.
+      const frames = (reply.body as Array<Record<string, unknown>>)
+        .map((entry) => `id: ${String(entry.seq)}\ndata: ${JSON.stringify(entry)}\n\n`)
+        .join("");
+      return new Response(frames, {
+        status: reply.status,
+        headers: { "Content-Type": "text/event-stream", "X-Request-ID": requestId },
+      });
+    }
     const payload = reply.status >= 400 && reply.body && typeof reply.body === "object" ? { ...reply.body, request_id: requestId } : reply.body;
     return new Response(reply.status === 204 ? null : JSON.stringify(payload ?? null), {
       status: reply.status,
-      headers: { "Content-Type": "application/json", "X-Request-ID": requestId },
+      headers: { "Content-Type": "application/json", "X-Request-ID": requestId, ...(reply.headers ?? {}) },
     });
   };
   return {

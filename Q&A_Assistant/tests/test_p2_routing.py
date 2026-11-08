@@ -10,7 +10,15 @@ from qa_contracts.answers import Hit
 from qa_contracts.base import Page
 from qa_contracts.errors import PermissionDenied
 from qa_contracts.knowledge import SearchScope
-from qa_contracts.models import InferenceBinding, InferencePolicy
+from qa_contracts.models import (
+    CandidateEmbedder,
+    EmbeddingProfile,
+    InferenceBinding,
+    InferencePolicy,
+    ModelIdentity,
+    ModelRole,
+    RoleBinding,
+)
 from qa_contracts.operations import AccessScope
 from qa_contracts.selection import (
     AutoSelection,
@@ -60,6 +68,7 @@ class Snapshots:
         self.calls = []
         self.version = {"product": "v1", "ops": "v2"}
         self.delay = 0
+        self.vector_profiles: dict[str, EmbeddingProfile] = {}
 
     async def resolve_many(self, targets, access):
         self.calls.append(("resolve", tuple(item.kb_id for item in targets)))
@@ -85,7 +94,54 @@ class Snapshots:
             version_id=target.version_id,
             keyword_profile="zh",
             index_ref="ref",
+            embedding_profile=(
+                self.vector_profiles[target.kb_id].profile_key
+                if target.kb_id in self.vector_profiles else None
+            ),
+            vector_index_ref=(
+                f"vector-{target.kb_id}" if target.kb_id in self.vector_profiles else None
+            ),
+            embedding_fingerprint=self.vector_profiles.get(target.kb_id),
         )
+
+    async def load_chunks(self, target, ids, access):
+        assert target.kb_id in access.kb_ids
+        self.calls.append(("load_chunks", target.kb_id, target.version_id, tuple(ids)))
+        return []
+
+
+class ProbeRecorder:
+    def __init__(self):
+        self.calls = []
+        self.profiles: dict[str, EmbeddingProfile] = {}
+
+    async def retrieve(
+        self,
+        query,
+        scope,
+        binding,
+        k,
+        *,
+        access=None,
+        resolved_scope=None,
+        evidence_reader=None,
+    ):
+        self.calls.append((query, scope, binding, k, access, resolved_scope, evidence_reader))
+        if scope.vector_index_ref is not None:
+            await evidence_reader.load_chunks(
+                ["candidate-chunk"], resolved_scope, access
+            )
+        return [
+            Hit(
+                kb_id=scope.kb_id,
+                version_id=scope.version_id,
+                revision_id=f"{scope.kb_id}-revision",
+                chunk_id=f"{scope.kb_id}-chunk",
+                content_hash=f"{scope.kb_id}-hash",
+                text="安装服务故障 ERR-404 处理方法",
+                score=1.0,
+            )
+        ]
 
 
 class Keywords:
@@ -102,7 +158,9 @@ class Keywords:
                 Hit(
                     kb_id=scope.kb_id,
                     version_id=scope.version_id,
+                    revision_id=f"{scope.kb_id}-revision",
                     chunk_id=f"{scope.kb_id}-chunk",
+                    content_hash=f"{scope.kb_id}-hash",
                     text="安装服务故障 ERR-404 处理方法"
                     if scope.kb_id == "ops"
                     else "产品安装步骤",
@@ -173,6 +231,9 @@ async def test_auto_candidate_allowlist_no_match_ambiguity_and_pins() -> None:
         await router.select(
             "ERR-404", prepared, RoutingContext(user_questions=["different"]), binding
         )
+    with pytest.raises(PermissionDenied):
+        await router.select("ERR-404", prepared, RoutingContext(), binding)
+    prepared = await router.prepare("ERR-404", AutoSelection(max_kbs=1), RoutingContext(), access)
     result = await router.select("ERR-404", prepared, RoutingContext(), binding)
     assert [(item.kb_id, item.version_id) for item in result.targets] == [("ops", "v2")]
     assert keywords.calls == [("ops", "v2", 5)]
@@ -298,6 +359,165 @@ async def test_pagination_and_probe_failures_never_become_partial_success() -> N
 
 
 @pytest.mark.asyncio
+async def test_auto_selection_then_final_retrieval_is_once_per_selected_kb() -> None:
+    router, federation, _, keywords, access, binding = build()
+    context = RoutingContext()
+    prepared = await router.prepare(
+        "安装 ERR-404", AutoSelection(max_kbs=2), context, access
+    )
+    selected = await router.select("安装 ERR-404", prepared, context, binding)
+    assert {target.kb_id for target in selected.targets} == {"product", "ops"}
+
+    keywords.calls.clear()
+    scope = ResolvedScope(scope_id="final-scope", targets=selected.targets)
+    hits = await federation.retrieve("安装 ERR-404", scope, binding, 7, access=access)
+
+    assert {hit.kb_id for hit in hits} == {"product", "ops"}
+    assert sorted((kb, version, k) for kb, version, k in keywords.calls) == [
+        ("ops", "v2", 7),
+        ("product", "v1", 7),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_explicit_selection_full_retrieval_is_one_call_per_target() -> None:
+    router, _, _, keywords, access, binding = build()
+    context = RoutingContext()
+    prepared = await router.prepare(
+        "安装 ERR-404",
+        ExplicitSelection(targets=[KBTarget(kb_id="product"), KBTarget(kb_id="ops")]),
+        context,
+        access,
+    )
+    keywords.calls.clear()
+
+    result, candidate_hits = await router.select_with_candidates(
+        "安装 ERR-404", prepared, context, binding, full_retrieval_top_k=6
+    )
+
+    assert result.status == SelectionStatus.RESOLVED
+    assert candidate_hits is not None
+    assert set(candidate_hits) == {"product", "ops"}
+    assert sorted(keywords.calls) == [("ops", "v2", 6), ("product", "v1", 6)]
+
+
+@pytest.mark.asyncio
+async def test_auto_selection_full_retrieval_is_one_call_per_candidate() -> None:
+    router, _, _, keywords, access, binding = build()
+    context = RoutingContext()
+    prepared = await router.prepare(
+        "安装 ERR-404", AutoSelection(max_kbs=2), context, access
+    )
+    keywords.calls.clear()
+
+    result, candidate_hits = await router.select_with_candidates(
+        "安装 ERR-404", prepared, context, binding, full_retrieval_top_k=9
+    )
+
+    assert result.status == SelectionStatus.RESOLVED
+    assert candidate_hits is not None
+    assert set(candidate_hits) == {"product", "ops"}
+    assert sorted((kb, version, k) for kb, version, k in keywords.calls) == [
+        ("ops", "v2", 9),
+        ("product", "v1", 9),
+    ]
+    assert all(
+        any(hit.kb_id == target.kb_id for hit in candidate_hits[target.kb_id])
+        for target in result.targets
+    )
+
+
+@pytest.mark.asyncio
+async def test_prepared_selection_registry_is_bounded() -> None:
+    router, _, _, _, access, binding = build()
+    selection = ExplicitSelection(targets=[KBTarget(kb_id="product")])
+    prepared = []
+
+    for _ in range(router._MAX_PREPARED + 1):
+        prepared.append(await router.prepare("安装", selection, RoutingContext(), access))
+
+    assert len(router._prepared) == router._MAX_PREPARED
+    with pytest.raises(PermissionDenied):
+        await router.select("安装", prepared[0], RoutingContext(), binding)
+
+
+@pytest.mark.asyncio
+async def test_failed_probe_consumes_prepared_selection_before_retry() -> None:
+    router, _, _, keywords, access, binding = build()
+    prepared = await router.prepare("ERR-404", AutoSelection(max_kbs=1), RoutingContext(), access)
+    keywords.fail = "ops"
+
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await router.select("ERR-404", prepared, RoutingContext(), binding)
+    with pytest.raises(PermissionDenied):
+        await router.select("ERR-404", prepared, RoutingContext(), binding)
+
+    keywords.fail = None
+    retried = await router.prepare("ERR-404", AutoSelection(max_kbs=1), RoutingContext(), access)
+    assert (await router.select("ERR-404", retried, RoutingContext(), binding)).status == (
+        SelectionStatus.RESOLVED
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_probe_uses_authorized_reader_for_vector_pinned_candidate() -> None:
+    profile = EmbeddingProfile(
+        profile_key="profile-product",
+        model_id="embedder",
+        digest="sha256:" + "a" * 64,
+        dimension=2,
+        normalized=True,
+        preprocessing="nfkc",
+        truncation_tokens=128,
+        truncation_policy="truncate",
+        identity=ModelIdentity(
+            model_id="embedder",
+            exact_tag="embedder:1",
+            digest="sha256:" + "a" * 64,
+            identity_status="resolved",
+            runtime_target_id="local",
+        ),
+    )
+    snapshots = Snapshots()
+    snapshots.vector_profiles = {"product": profile}
+    retriever = ProbeRecorder()
+    router = KnowledgeRouter(catalog=Catalog(), snapshots=snapshots, retriever=retriever)
+    access = AccessScope(principal_id="p", kb_ids=["product", "ops"])
+    scope = ResolvedScope(
+        scope_id="pinned-candidates",
+        targets=[PinnedKBTarget(kb_id="product", version_id="v1")],
+    )
+    binding = InferenceBinding(
+        binding_id="binding",
+        policy=InferencePolicy.LOCAL_ONLY,
+        candidate_embedders=[
+            CandidateEmbedder(
+                kb_id="product",
+                version_id="v1",
+                fingerprint=profile.fingerprint(),
+                binding=RoleBinding(
+                    role=ModelRole.EMBEDDER,
+                    policy=InferencePolicy.LOCAL_ONLY,
+                    identity=profile.identity,
+                    runtime_target_id="local",
+                ),
+            )
+        ],
+    )
+
+    outcomes = await router.probe(
+        "安装", scope, ProbeBudget(max_kbs=1), binding, access=access
+    )
+
+    assert outcomes[0].has_evidence
+    assert snapshots.calls[-1] == (
+        "load_chunks", "product", "v1", ("candidate-chunk",)
+    )
+    assert retriever.calls[0][4] == access
+    assert retriever.calls[0][5].targets == scope.targets
+
+
+@pytest.mark.asyncio
 async def test_probe_timeout_aborts_instead_of_reporting_no_match() -> None:
     import asyncio
 
@@ -312,3 +532,79 @@ async def test_probe_timeout_aborts_instead_of_reporting_no_match() -> None:
             "安装", scope, ProbeBudget(max_kbs=1, timeout_ms=1), binding, access=access
         )
     assert asyncio.get_running_loop().is_running()
+
+
+@pytest.mark.asyncio
+async def test_auto_probe_passes_server_access_and_single_target_scope() -> None:
+    snapshots = Snapshots()
+    retriever = ProbeRecorder()
+    router = KnowledgeRouter(catalog=Catalog(), snapshots=snapshots, retriever=retriever)
+    access = AccessScope(principal_id="p", kb_ids=["product", "ops"])
+    scope = ResolvedScope(
+        scope_id="prepared-scope",
+        targets=[PinnedKBTarget(kb_id="product", version_id="v1")],
+    )
+
+    await router.probe(
+        "安装", scope, ProbeBudget(max_kbs=1), InferenceBinding(
+            binding_id="no-model", policy=InferencePolicy.LOCAL_ONLY
+        ), access=access
+    )
+
+    assert len(retriever.calls) == 1
+    query, search_scope, _, k, passed_access, pinned_scope, reader = retriever.calls[0]
+    assert (query, search_scope.kb_id, search_scope.version_id, k) == (
+        "安装", "product", "v1", 5
+    )
+    assert passed_access == access
+    assert pinned_scope.scope_id == scope.scope_id
+    assert pinned_scope.targets == scope.targets
+    assert reader._scope == pinned_scope
+
+
+@pytest.mark.asyncio
+async def test_select_and_retrieve_merges_per_kb_hits_with_one_text_metric() -> None:
+    """Concatenating per-KB lists leaked KB order and broke the global top_k."""
+    from qa_assistant.service import QAService
+
+    router, retriever, _, keywords, access, binding = build()
+    context = RoutingContext()
+    prepared = await router.prepare(
+        "安装 ERR-404", AutoSelection(max_kbs=2), context, access
+    )
+    merged_calls: list[tuple[str, int, dict[str, list]]] = []
+
+    async def merge(query, per_kb, k, binding):  # type: ignore[no-untyped-def]
+        merged_calls.append((query, k, per_kb))
+        # One comparable text score across KBs; global truncation applies.
+        ordered = sorted(
+            (hit for hits in per_kb.values() for hit in hits),
+            key=lambda hit: (-hit.score, hit.kb_id, hit.chunk_id),
+        )
+        return ordered[:k]
+
+    retriever.merge = merge
+    service = QAService(
+        router=router,
+        retriever=retriever,
+        context_builder=object(),
+        evidence_guard=object(),
+        generator=object(),
+    )
+    result, selected = await service.select_and_retrieve(
+        "安装 ERR-404", prepared, context, binding, access, top_k=3
+    )
+
+    assert result.status == SelectionStatus.RESOLVED
+    assert selected is not None
+    assert len(merged_calls) == 1
+    query, k, per_kb = merged_calls[0]
+    assert query == "安装 ERR-404"
+    assert k == 3
+    assert set(per_kb) == {"product", "ops"}
+    assert len(selected.hits) <= 3
+    # Each KB is still retrieved exactly once for the final scope.
+    assert sorted((kb, version, top) for kb, version, top in keywords.calls) == [
+        ("ops", "v2", 3),
+        ("product", "v1", 3),
+    ]

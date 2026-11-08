@@ -7,7 +7,7 @@ from typing import get_type_hints
 import pytest
 
 from qa_assistant import QAService
-from qa_contracts.errors import FeatureNotImplemented
+from qa_contracts.answers import GenerationRequest, PinnedAnswerContext, PinnedRequestContext
 
 
 def test_core_import_does_not_require_transport_or_runtime_packages() -> None:
@@ -40,8 +40,51 @@ async def test_public_service_has_no_implicit_provider_side_effects() -> None:
         generator=NeverCall(),
     )
 
-    with pytest.raises(FeatureNotImplemented):
-        service.answer(None, None, None, None)
+    from qa_contracts.models import InferenceBinding, InferencePolicy
+    from qa_contracts.selection import PinnedKBTarget, ResolvedScope
+
+    generation = GenerationRequest(
+        generation_id="call1", answer_id="answer1", session_id="session1",
+        scope_revision=1, inference_revision=1, binding_id="binding1",
+        question="question", prompt="opaque prompt",
+    )
+    context = PinnedAnswerContext(
+        session_id="session1", answer_id="answer1", scope_revision=1,
+        inference_revision=1, principal_id="principal1",
+        resolved_scope=ResolvedScope(scope_id="scope1", targets=[
+            PinnedKBTarget(kb_id="kb1", version_id="v1")
+        ]),
+        effective_inference={"selection": {"policy": "local_only"}, "profile_revision": "profile1"},
+        access={
+            "principal_id": "principal1", "kb_ids": ["kb1"],
+            "allowed_policies": ["local_only"],
+        },
+        current_segment_id="segment1",
+    )
+    request_context = PinnedRequestContext(
+        session_id="session1", answer_id="answer1", principal_id="principal1",
+        scope_revision=1, inference_revision=1,
+        effective_selection={
+            "selection": {
+                "mode": "explicit", "targets": [{"kb_id": "kb1"}]
+            },
+            "source": "request",
+        },
+        effective_inference={"selection": {"policy": "local_only"}, "profile_revision": "profile1"},
+        access=context.access,
+    )
+    binding = InferenceBinding(binding_id="binding1", policy=InferencePolicy.LOCAL_ONLY)
+    events = [
+        event
+        async for event in service.answer(
+            generation, context, request_context, context.resolved_scope, binding
+        )
+    ]
+    assert events[0].event == "answer.accepted"
+    assert events[-1].event == "answer.failed"
+    assert events[-1].data.reason == "answer_execution_failed"
+    assert events[-1].binding_id is None
+    assert events[-1].scope_id is None
 
 
 def test_contract_types_are_publicly_importable() -> None:

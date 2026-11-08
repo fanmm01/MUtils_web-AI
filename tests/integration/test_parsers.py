@@ -146,3 +146,37 @@ def _run(awaitable):
     import asyncio
 
     return asyncio.run(awaitable)
+
+
+async def test_table_of_contents_leaders_are_not_indexable_chunks() -> None:
+    """PDF TOC dot leaders ("... 49") embed as NaN on some runtimes.
+
+    They carry no retrievable text; skipping them keeps a snapshot build from
+    failing on a whole document because one page is a table of contents.
+    """
+    from kb_management.chunking import Chunker
+    from qa_contracts.knowledge import (
+        ChunkProfile,
+        Locator,
+        LocatorKind,
+        ParsedBlock,
+        ParsedDocument,
+    )
+
+    toc = "第一章 .............. 12\n第二章 ................... 49\n......"
+    body = "技能检定：掷百分骰，结果小于等于技能值即成功。"
+    document = ParsedDocument(
+        blocks=[
+            ParsedBlock(text=toc, locator=Locator(kind=LocatorKind.PDF_PAGE, page=1)),
+            ParsedBlock(text=body, locator=Locator(kind=LocatorKind.PDF_PAGE, page=2)),
+        ]
+    )
+    chunks = Chunker().split(
+        document,
+        kb_id="kb",
+        version_id="v",
+        revision_id="r",
+        profile=ChunkProfile(target_tokens=120, overlap_tokens=20),
+    )
+    assert [chunk.text for chunk in chunks] == [body]
+    assert chunks[0].locator.page == 2

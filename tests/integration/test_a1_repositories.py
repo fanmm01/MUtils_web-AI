@@ -176,8 +176,7 @@ async def test_blob_store_is_content_addressed(blobs) -> None:
     assert await blobs.verify(first) is False
 
 
-async def _kb(store, kb_id: str) -> None:
-    await SQLiteKnowledgeRepository(store).put(
+async def _kb(store, kb_id: str) -> None:    await SQLiteKnowledgeRepository(store).put(
         KnowledgeBase(kb_id=kb_id, name=kb_id, etag="e1", updated_at=utc_now()), None
     )
 
@@ -213,3 +212,29 @@ def test_job_model_rejects_bad_progress() -> None:
 
     with pytest.raises(ValidationError):
         Job(job_id="j", kind=JobKind.IMPORT, revision=0, progress=2.0)
+
+
+async def test_model_call_audit_records_unknown_and_never_replays_it(store) -> None:
+    """An interrupted provider call stays ``unknown`` and cannot be finished twice."""
+    from qa_contracts.models import BindingOwner, CallResult, ModelCall, ModelRole
+    from qa_infrastructure.repositories import SQLiteModelCallRepository
+
+    calls = SQLiteModelCallRepository(store)
+    owner = BindingOwner(owner_kind="answer", owner_id="answer1")
+    call = ModelCall(call_id="call1", owner=owner, role=ModelRole.GENERATOR, step=0)
+    await calls.begin(call)
+
+    # The same owner/role/step cannot be started twice (no silent replay).
+    with pytest.raises(Conflict, match="existing call state started"):
+        await calls.begin(call.model_copy(update={"call_id": "call2"}))
+
+    unknown = await calls.mark_unknown("call1", "worker died mid-call")
+    assert unknown.call_id == "call1"
+    with pytest.raises(Conflict):
+        await calls.finish(
+            "call1", CallResult(call_id="call1", outcome="ok"), expected_state="started"
+        )
+
+    summary = await calls.summarize(owner)
+    assert summary.calls == 1
+    assert summary.input_tokens == 0 and summary.output_tokens == 0

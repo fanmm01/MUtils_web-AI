@@ -37,6 +37,31 @@ class ChunkingSettings(ContractModel):
         return self.target_tokens is not None and self.overlap_tokens is not None
 
 
+class VectorSettings(ContractModel):
+    """Explicit dense-vector configuration; absent means keyword-only snapshots.
+
+    The profile values must come from the embedding model's own documentation
+    (dimension, normalization, preprocessing, truncation), never guessed.
+    """
+
+    dimension: int | None = Field(default=None, ge=1)
+    normalized: bool = True
+    preprocessing: str = "none"
+    truncation_tokens: int | None = Field(default=None, ge=1)
+    # "truncate" without a token limit is rejected by EmbeddingProfile, so the
+    # default must be the fail-closed ``reject`` policy.
+    truncation_policy: Literal["reject", "truncate"] = "reject"
+    profile_key: str = "dense-v1"
+
+    @property
+    def configured(self) -> bool:
+        if self.dimension is None:
+            return False
+        if self.truncation_policy == "truncate" and self.truncation_tokens is None:
+            raise ValueError("truncation_policy 'truncate' requires truncation_tokens")
+        return True
+
+
 class Settings(ContractModel):
     mode: ScaffoldMode = "scaffold"
     host: str = "127.0.0.1"
@@ -45,10 +70,13 @@ class Settings(ContractModel):
     allowed_origins: list[str] = Field(default_factory=list)
     #: Server-side allow-list. Clients may only reference ``target_id``.
     runtime_targets: list[RuntimeTarget] = Field(default_factory=list)
+    #: Private server configuration, keyed by an allow-listed target ID. Never returned by API.
+    runtime_endpoints: dict[str, str] = Field(default_factory=dict)
     #: Server-side authorized local roots (``root_id`` → absolute path).
     source_roots: dict[str, Path] = Field(default_factory=dict)
     selection: SelectionLimits = Field(default_factory=SelectionLimits)
     chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)
+    vector: VectorSettings = Field(default_factory=VectorSettings)
     default_history_policy: Literal["reset_on_scope_change", "carry_user_questions"] = (
         "reset_on_scope_change"
     )
@@ -75,6 +103,14 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
                     display_name=entry.get("display_name", ""),
                 )
             )
+    raw_endpoints = env.get("QA_RUNTIME_ENDPOINTS", "").strip()
+    endpoints = json.loads(raw_endpoints) if raw_endpoints else {}
+    if not isinstance(endpoints, dict) or any(
+        not isinstance(key, str) or not isinstance(value, str) for key, value in endpoints.items()
+    ):
+        raise ValueError("QA_RUNTIME_ENDPOINTS must be a JSON object of target_id to URL")
+    if set(endpoints) - {target.target_id for target in targets}:
+        raise ValueError("QA_RUNTIME_ENDPOINTS contains a target outside QA_RUNTIME_TARGETS")
     raw_origins = env.get("QA_ALLOWED_ORIGINS", "").strip()
     origins = [item for item in raw_origins.split(",") if item] if raw_origins else []
     raw_root = env.get("QA_SOURCE_ROOTS", "").strip()
@@ -88,6 +124,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         data_dir=Path(env.get("QA_DATA_DIR", "var")),
         allowed_origins=origins,
         runtime_targets=targets,
+        runtime_endpoints=endpoints,
         source_roots={key: Path(value) for key, value in roots.items()},
         selection=SelectionLimits(
             max_candidate_kbs=int(env.get("QA_MAX_CANDIDATE_KBS", "20")),
@@ -98,5 +135,21 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
             target_tokens=int(target_tokens) if target_tokens else None,
             overlap_tokens=int(overlap_tokens) if overlap_tokens else None,
             keyword_profile=env.get("QA_KEYWORD_PROFILE", "zh-bm25-v1"),
+        ),
+        vector=VectorSettings(
+            dimension=(
+                int(env["QA_VECTOR_DIMENSION"])
+                if env.get("QA_VECTOR_DIMENSION", "").strip()
+                else None
+            ),
+            normalized=env.get("QA_VECTOR_NORMALIZED", "true").lower() != "false",
+            preprocessing=env.get("QA_VECTOR_PREPROCESSING", "none"),
+            truncation_tokens=(
+                int(env["QA_VECTOR_TRUNCATION_TOKENS"])
+                if env.get("QA_VECTOR_TRUNCATION_TOKENS", "").strip()
+                else None
+            ),
+            truncation_policy=env.get("QA_VECTOR_TRUNCATION_POLICY", "reject"),
+            profile_key=env.get("QA_VECTOR_PROFILE_KEY", "dense-v1"),
         ),
     )

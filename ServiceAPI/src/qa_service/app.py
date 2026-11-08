@@ -6,6 +6,7 @@ open a database, start a worker, probe a model runtime or download anything.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -54,7 +55,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # No discovery, no migrations, no downloads: those are explicit actions.
         yield
-        close_container(app.state.container)
+        container = app.state.container
+        # Background answers write persisted events; let them stop before the
+        # shared SQLite connection closes, or a late write crashes the process.
+        tasks = list(getattr(container, "answer_tasks", {}).values())
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        close_container(container)
 
     app = FastAPI(
         title="Q&A Assistant API",

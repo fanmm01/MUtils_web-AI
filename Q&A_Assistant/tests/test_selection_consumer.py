@@ -59,7 +59,7 @@ async def test_router_and_retrievers_never_fabricate_results() -> None:
         keyword_reader=object(), vector_reader=object(), embedder=object()
     )
     federated = FederatedRetriever(
-        retriever=hybrid, snapshots=object(), embedder=object(), reranker=object()
+        retriever=hybrid, snapshots=object(), embedder=object()
     )
 
     with pytest.raises(FeatureNotImplemented):

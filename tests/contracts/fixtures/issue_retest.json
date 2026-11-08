@@ -1,0 +1,9 @@
+{
+  "schema_version": 2,
+  "method": "POST",
+  "path": "/v1/issues/issue_1/retest",
+  "headers": {},
+  "body": {
+    "expected_issue_revision": 1
+  }
+}

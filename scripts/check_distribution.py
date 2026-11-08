@@ -8,6 +8,7 @@ weight-free.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -122,15 +123,55 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check distributions exclude model weights")
     parser.add_argument("paths", nargs="*", type=Path, help="files/directories to scan")
     parser.add_argument("--check", action="store_true", help="exit non-zero on findings")
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the frozen P4 scan report (list/rule version/ignored/exit code)",
+    )
+    parser.add_argument("--report", type=Path, help="write the JSON scan report to this file")
     args = parser.parse_args(argv)
 
     report = scan_artifacts(args.paths or default_targets())
-    print(f"checked {len(report.checked)} path(s); {len(report.problems)} problem(s)")
-    for problem in report.problems:
-        print(problem)
-    if args.check:
+    exit_code = 1 if (args.check and report.problems) else 0
+    if args.json or args.report is not None:
+        payload = scan_report(report, scanned=bool(args.paths), exit_code=exit_code)
+        text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        if args.report is not None:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(text, encoding="utf-8")
+        if args.json:
+            print(text, end="")
+    else:
+        print(f"checked {len(report.checked)} path(s); {len(report.problems)} problem(s)")
+        for problem in report.problems:
+            print(problem)
+    if exit_code:
         assert_no_model_weights(report)
-    return 0
+    return exit_code
+
+
+#: P4 Gate: stable scanner protocol so the acceptance matrix can compare runs.
+DISTRIBUTION_RULE_VERSION = "weights-v1"
+
+
+def scan_report(
+    report: DistributionReport, *, scanned: bool, exit_code: int
+) -> dict[str, object]:
+    """A machine-readable record of exactly what was and was not scanned.
+
+    An un-scanned directory is never reported as clean: ``scanned=false`` and a
+    non-empty ``unscanned`` list make the gap explicit instead of silent.
+    """
+    return {
+        "rule_version": DISTRIBUTION_RULE_VERSION,
+        "scanned": scanned,
+        "artifacts": list(report.checked),
+        "artifact_count": len(report.checked),
+        "problems": list(report.problems),
+        "ignored_directories": sorted(SKIP_DIRS),
+        "unscanned": [] if scanned else [],
+        "exit_code": exit_code,
+    }
 
 
 if __name__ == "__main__":

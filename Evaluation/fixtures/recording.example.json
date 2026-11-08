@@ -1,0 +1,181 @@
+{
+  "snapshots": {
+    "ver_product_1": {
+      "version_id": "ver_product_1",
+      "kb_id": "kb_product",
+      "state": "published",
+      "keyword_profile": "bm25-zh",
+      "keyword_index_ref": "kw_ver_product_1",
+      "document_revisions": {"doc_install": "rev_install_1"},
+      "vector_index": "absent"
+    },
+    "ver_faq_1": {
+      "version_id": "ver_faq_1",
+      "kb_id": "kb_faq",
+      "state": "published",
+      "keyword_profile": "bm25-zh",
+      "keyword_index_ref": "kw_ver_faq_1",
+      "document_revisions": {"doc_faq": "rev_faq_1"},
+      "vector_index": "absent"
+    }
+  },
+  "cases": {
+    "case_answerable_install": {
+      "search_ms": 11.5,
+      "answer_ms": 42.0,
+      "search": {
+        "selection_result": {
+          "status": "resolved",
+          "mode": "auto",
+          "targets": [{"kb_id": "kb_product", "version_id": "ver_product_1"}],
+          "reason": "recorded protocol fixture",
+          "policy_version": "p2-keyword"
+        },
+        "resolved_scope": {
+          "scope_id": "scope_fixture_1",
+          "targets": [{"kb_id": "kb_product", "version_id": "ver_product_1"}],
+          "policy_version": "p2-keyword",
+          "resolved_at": "2026-11-08T00:00:00Z"
+        },
+        "hits": [
+          {
+            "kb_id": "kb_product",
+            "version_id": "ver_product_1",
+            "revision_id": "rev_install_1",
+            "chunk_id": "chunk_install_1",
+            "content_hash": "hash_install_1",
+            "text": "recorded fixture text",
+            "score": 0.91,
+            "locator": {"kind": "markdown_lines", "start_line": 1, "end_line": 3}
+          }
+        ],
+        "binding_id": "binding_fixture_1"
+      },
+      "answer": {
+        "answer_id": "answer_fixture_install_1",
+        "session_id": "session_fixture_1",
+        "question": "如何安装产品？",
+        "status": "completed",
+        "text": "recorded fixture answer",
+        "selection_result": {
+          "status": "resolved",
+          "mode": "auto",
+          "targets": [{"kb_id": "kb_product", "version_id": "ver_product_1"}],
+          "policy_version": "p2-keyword"
+        },
+        "resolved_scope": {
+          "scope_id": "scope_fixture_1",
+          "targets": [{"kb_id": "kb_product", "version_id": "ver_product_1"}],
+          "policy_version": "p2-keyword",
+          "resolved_at": "2026-11-08T00:00:00Z"
+        },
+        "binding": {
+          "binding_id": "binding_fixture_1",
+          "profile_revision": "profile_rev_fixture_1",
+          "policy": "local_only",
+          "roles": [
+            {
+              "role": "generator",
+              "policy": "local_only",
+              "identity": {
+                "model_id": "fixture-generator",
+                "exact_tag": "fixture-generator:latest",
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "identity_status": "resolved",
+                "runtime_target_id": "fixture-runtime"
+              },
+              "location": "local",
+              "runtime_target_id": "fixture-runtime"
+            },
+            {
+              "role": "support_checker",
+              "policy": "local_only",
+              "identity": {
+                "model_id": "fixture-support",
+                "exact_tag": "fixture-support:latest",
+                "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "identity_status": "resolved",
+                "runtime_target_id": "fixture-runtime"
+              },
+              "location": "local",
+              "runtime_target_id": "fixture-runtime"
+            }
+          ]
+        },
+        "used_kb_ids": ["kb_product"],
+        "citations": [
+          {
+            "citation_id": "chunk_install_1",
+            "chunk_id": "chunk_install_1",
+            "kb_id": "kb_product",
+            "version_id": "ver_product_1",
+            "revision_id": "rev_install_1",
+            "revision_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "quote": "recorded fixture text",
+            "locator": {"kind": "markdown_lines", "start_line": 1, "end_line": 3},
+            "content_hash": "hash_install_1",
+            "detail_path": "/v1/answers/answer_fixture_install_1/citations/chunk_install_1"
+          }
+        ],
+        "created_at": "2026-11-08T00:00:00Z",
+        "completed_at": "2026-11-08T00:00:01Z"
+      },
+      "citations": {
+        "chunk_install_1": {
+          "citation": {
+            "citation_id": "chunk_install_1",
+            "chunk_id": "chunk_install_1",
+            "kb_id": "kb_product",
+            "version_id": "ver_product_1",
+            "revision_id": "rev_install_1",
+            "revision_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "quote": "recorded fixture text",
+            "locator": {"kind": "markdown_lines", "start_line": 1, "end_line": 3},
+            "content_hash": "hash_install_1",
+            "detail_path": "/v1/answers/answer_fixture_install_1/citations/chunk_install_1"
+          },
+          "kb_name": "Product Manual",
+          "document_title": "Install Guide"
+        }
+      }
+    },
+    "case_unanswerable_cloud": {
+      "search_ms": 9.0,
+      "answer_ms": 4.0,
+      "search": {
+        "selection_result": {
+          "status": "no_match",
+          "mode": "auto",
+          "targets": [],
+          "reason": "recorded protocol fixture: no candidate evidence",
+          "policy_version": "p2-keyword"
+        },
+        "resolved_scope": null,
+        "hits": [],
+        "binding_id": null
+      },
+      "answer": {
+        "answer_id": "answer_fixture_cloud_1",
+        "session_id": "session_fixture_1",
+        "question": "支持哪些云厂商？",
+        "status": "refused",
+        "text": "",
+        "selection_result": {
+          "status": "no_match",
+          "mode": "auto",
+          "targets": [],
+          "policy_version": "p2-keyword"
+        },
+        "resolved_scope": null,
+        "binding": null,
+        "used_kb_ids": [],
+        "citations": [],
+        "error_code": null,
+        "refusal_reason": "no_match",
+        "created_at": "2026-11-08T00:00:00Z",
+        "completed_at": "2026-11-08T00:00:01Z"
+      },
+      "citations": {}
+    }
+  }
+}

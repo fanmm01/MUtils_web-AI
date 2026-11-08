@@ -103,6 +103,7 @@ const CALLS = {
   rollbackVersion: (c) => c.rollbackVersion("kb1", { target_version_id: "v1" }),
   getJob: (c) => c.getJob("j1"),
   cancelJob: (c) => c.cancelJob("j1"),
+  resumeJob: (c) => c.resumeJob("j1"),
   jobEvents: (c) => c.jobEvents("j1", 3),
   getKnowledgeCatalog: (c) => c.getKnowledgeCatalog(),
   previewSelection: (c) => c.previewSelection({ question: "q", selection }),
@@ -181,6 +182,7 @@ const EXPECTED_OPERATIONS = {
   rollbackVersion: "rollback_version_v1_kbs__kb_id__rollback_post",
   getJob: "get_job_v1_jobs__job_id__get",
   cancelJob: "cancel_job_v1_jobs__job_id__cancel_post",
+  resumeJob: "resume_job_v1_jobs__job_id__resume_post",
   jobEvents: "job_events_v1_jobs__job_id__events_get",
   getKnowledgeCatalog: "list_retrievable_kbs_v1_knowledge_catalog_get",
   previewSelection: "preview_selection_v1_knowledge_selection_preview_post",
@@ -241,6 +243,37 @@ function recorder() {
   };
   return { calls, client: createClient({ baseUrl: "http://api.test", fetch: fetchImpl }) };
 }
+
+test("job outcome_unknown is delivered as a terminal event without reconnecting", async () => {
+  const calls = [];
+  const client = createClient({
+    baseUrl: "http://api.test",
+    fetch: async (url, init = {}) => {
+      calls.push({ url: String(url), init });
+      return new Response(
+        [
+          `id: 1
+data: {"schema_version":2,"job_id":"j1","seq":1,"event":"job.cancel_requested"}
+
+`,
+          `id: 2
+data: {"schema_version":2,"job_id":"j1","seq":2,"event":"job.outcome_unknown"}
+
+`,
+          `id: 3
+data: {"schema_version":2,"job_id":"j1","seq":3,"event":"job.completed"}
+
+`,
+        ].join(""),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    },
+  });
+  const events = [];
+  await subscribeJob(client, "j1", { onEvent: (event) => events.push(event), reconnect: false });
+  assert.deepEqual(events.map((event) => event.event), ["job.cancel_requested", "job.outcome_unknown"]);
+  assert.equal(calls.length, 1);
+});
 
 /** The contract operation a recorded request reaches; static segments win over {params}. */
 function operationOf(call) {

@@ -98,7 +98,7 @@ def test_capabilities_advertise_unimplemented(client: TestClient) -> None:
     assert body["mode"] == "scaffold"
     # Scaffold mode opens no database, so A1 business features stay unimplemented.
     assert "knowledge" in body["unimplemented"]
-    assert "models" in body["unimplemented"]
+    assert "search" in body["unimplemented"]
     assert body["selection_limits"]["max_selected_kbs"] >= 1
 
 

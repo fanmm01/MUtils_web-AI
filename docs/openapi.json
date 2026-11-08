@@ -560,6 +560,7 @@
             "type": "string"
           },
           "content_hash": {
+            "minLength": 1,
             "title": "Content Hash",
             "type": "string"
           },
@@ -587,6 +588,11 @@
             "title": "Quote",
             "type": "string"
           },
+          "revision_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Revision Digest",
+            "type": "string"
+          },
           "revision_id": {
             "maxLength": 256,
             "minLength": 1,
@@ -606,6 +612,7 @@
           "kb_id",
           "version_id",
           "revision_id",
+          "revision_digest",
           "quote",
           "content_hash",
           "detail_path"
@@ -1108,6 +1115,19 @@
             "title": "Answer Id",
             "type": "string"
           },
+          "answer_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Revision Id"
+          },
           "comment": {
             "default": "",
             "title": "Comment",
@@ -1130,6 +1150,11 @@
             "title": "Principal Id",
             "type": "string"
           },
+          "question": {
+            "default": "",
+            "title": "Question",
+            "type": "string"
+          },
           "rating": {
             "enum": [
               "like",
@@ -1137,6 +1162,21 @@
             ],
             "title": "Rating",
             "type": "string"
+          },
+          "request_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Hash"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FeedbackSource",
+            "default": "user_dislike"
           }
         },
         "required": [
@@ -1156,6 +1196,19 @@
             "title": "Comment",
             "type": "string"
           },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
           "rating": {
             "enum": [
               "like",
@@ -1170,6 +1223,16 @@
         ],
         "title": "FeedbackInput",
         "type": "object"
+      },
+      "FeedbackSource": {
+        "description": "How the feedback/issue originated; never inferred from the client.",
+        "enum": [
+          "user_dislike",
+          "refused_answer",
+          "manual_report"
+        ],
+        "title": "FeedbackSource",
+        "type": "string"
       },
       "ForkDocument": {
         "additionalProperties": false,
@@ -1285,12 +1348,17 @@
       },
       "Hit": {
         "additionalProperties": false,
-        "description": "One retrieved chunk; provenance is always per-knowledge-base.",
+        "description": "One retrieved chunk; identity hashes bind evidence to an immutable revision.",
         "properties": {
           "chunk_id": {
             "maxLength": 256,
             "minLength": 1,
             "title": "Chunk Id",
+            "type": "string"
+          },
+          "content_hash": {
+            "minLength": 1,
+            "title": "Content Hash",
             "type": "string"
           },
           "kb_id": {
@@ -1308,6 +1376,12 @@
                 "type": "null"
               }
             ]
+          },
+          "revision_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Revision Id",
+            "type": "string"
           },
           "score": {
             "title": "Score",
@@ -1327,7 +1401,9 @@
         "required": [
           "kb_id",
           "version_id",
+          "revision_id",
           "chunk_id",
+          "content_hash",
           "text",
           "score"
         ],
@@ -1969,6 +2045,7 @@
       },
       "Issue": {
         "additionalProperties": false,
+        "description": "A recorded problem that must stay traceable to the original answer.\n\n``answer_id``/``question`` are immutable provenance. Status may move\n``open -> linked -> resolved`` (and back to ``open`` when a resolution is\nwithdrawn); ``revision`` is the optimistic-concurrency token every update\nmust present.",
         "properties": {
           "answer_id": {
             "maxLength": 256,
@@ -1976,10 +2053,36 @@
             "title": "Answer Id",
             "type": "string"
           },
+          "assigned_principal_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Principal Id"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "feedback_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedback Id"
           },
           "issue_id": {
             "maxLength": 256,
@@ -2017,10 +2120,69 @@
             "title": "Question",
             "type": "string"
           },
+          "resolution_note": {
+            "default": "",
+            "title": "Resolution Note",
+            "type": "string"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolved_by": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved By"
+          },
+          "retest_answer_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retest Answer Id"
+          },
+          "retest_requested_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retest Requested At"
+          },
           "revision": {
             "minimum": 0.0,
             "title": "Revision",
             "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FeedbackSource",
+            "default": "user_dislike"
           },
           "status": {
             "$ref": "#/components/schemas/IssueStatus",
@@ -2039,10 +2201,61 @@
       "IssueResolution": {
         "additionalProperties": false,
         "properties": {
+          "expected_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "linked_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Linked Revision Id"
+          },
+          "linked_version_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Linked Version Id"
+          },
           "note": {
             "default": "",
             "title": "Note",
             "type": "string"
+          },
+          "retest_answer_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retest Answer Id"
           },
           "status": {
             "const": "resolved",
@@ -2270,10 +2483,18 @@
       },
       "JobEventEnvelope": {
         "additionalProperties": false,
-        "description": "P2 JSON replay; distinct from the future SSE representation.",
+        "description": "P2 JSON replay; the SSE representation is emitted separately on the same URL.",
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/JobEvent"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobEvent"
+              },
+              {
+                "$ref": "#/components/schemas/JobEventV2"
+              }
+            ],
+            "title": "Data"
           },
           "event": {
             "title": "Event",
@@ -2302,6 +2523,113 @@
         ],
         "title": "JobEventType",
         "type": "string"
+      },
+      "JobEventV2": {
+        "additionalProperties": false,
+        "description": "New install/recovery states never overload the persisted v1 event enum.",
+        "properties": {
+          "bytes_downloaded": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytes Downloaded"
+          },
+          "diagnostic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diagnostic"
+          },
+          "event": {
+            "enum": [
+              "job.accepted",
+              "job.progress",
+              "job.cancel_requested",
+              "job.outcome_unknown",
+              "job.completed",
+              "job.failed",
+              "job.cancelled"
+            ],
+            "title": "Event",
+            "type": "string"
+          },
+          "job_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress"
+          },
+          "schema_version": {
+            "const": 2,
+            "default": 2,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "total_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Bytes"
+          }
+        },
+        "required": [
+          "job_id",
+          "seq",
+          "event"
+        ],
+        "title": "JobEventV2",
+        "type": "object"
       },
       "JobFileDiagnostic": {
         "additionalProperties": false,
@@ -3520,6 +3848,18 @@
       "RetestRequest": {
         "additionalProperties": false,
         "properties": {
+          "expected_issue_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Issue Revision"
+          },
           "inference": {
             "anyOf": [
               {
@@ -4920,6 +5260,57 @@
         ],
         "title": "VersionDiff",
         "type": "object"
+      },
+      "WidgetTicket": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "kb_ids": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Kb Ids",
+            "type": "array"
+          },
+          "profile_ids": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Profile Ids",
+            "type": "array"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "ticket": {
+            "title": "Ticket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "expires_at"
+        ],
+        "title": "WidgetTicket",
+        "type": "object"
       }
     }
   },
@@ -5585,7 +5976,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array"
+                }
               },
               "text/event-stream": {
                 "schema": {
@@ -5593,7 +5986,7 @@
                 }
               }
             },
-            "description": "Reserved P3 answer SSE; this build returns 501"
+            "description": "Persisted answer event replay (JSON) or SSE replay"
           },
           "401": {
             "content": {
@@ -8062,7 +8455,7 @@
     },
     "/v1/jobs/{job_id}/events": {
       "get": {
-        "description": "Persisted event replay as JSON.\n\nThe streaming form is P3; until then a client can poll this endpoint and get\nthe same persisted events with stable sequence numbers.",
+        "description": "Persisted event replay as JSON, or SSE when negotiated.",
         "operationId": "job_events_v1_jobs__job_id__events_get",
         "parameters": [
           {
@@ -8120,13 +8513,13 @@
                 }
               },
               "text/event-stream": {
-                "description": "Reserved for negotiated P3 SSE; currently returns 501",
+                "description": "SSE replay of persisted events; Last-Event-ID resumes",
                 "schema": {
                   "type": "string"
                 }
               }
             },
-            "description": "Persisted JSON replay; SSE is not yet implemented"
+            "description": "Persisted JSON replay, or SSE when Accept negotiates it"
           },
           "401": {
             "content": {
@@ -8230,6 +8623,139 @@
           }
         },
         "summary": "Job Events",
+        "tags": [
+          "operations"
+        ]
+      }
+    },
+    "/v1/jobs/{job_id}/resume": {
+      "post": {
+        "description": "Continue an install whose outcome is unknown after a worker or cancel.\n\nOllama exposes no transfer-status endpoint, so the only safe continuation is:\nreconcile against the runtime catalog, and if the model is already present\nmark the old job completed; otherwise issue a new pull. Ollama's pull skips\ncontent-addressed blobs it already holds, so the new pull continues from the\nmissing layers instead of re-downloading finished ones. A job whose outcome\nis not ``outcome_unknown`` cannot be resumed.",
+        "operationId": "resume_job_v1_jobs__job_id__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Resume Job",
         "tags": [
           "operations"
         ]
@@ -9533,7 +10059,7 @@
     },
     "/v1/kbs/{kb_id}/imports/{preview_id}/resolve": {
       "post": {
-        "description": "P3 Gate wire contract only; the A1 atomic resolver is not implemented.",
+        "description": "Freeze one explicit conflict decision set; it writes no documents.",
         "operationId": "resolve_import_conflicts_v1_kbs__kb_id__imports__preview_id__resolve_post",
         "parameters": [
           {
@@ -12936,6 +13462,7 @@
     },
     "/v1/sessions/{session_id}/answers": {
       "post": {
+        "description": "Accept an answer and generate it in the background.\n\nThe 202 response is a durable ``pending`` answer. ``GET /v1/answers/{id}/events``\nstreams persisted events live until one terminal event arrives, and a\nreconnect with ``Last-Event-ID`` resumes without re-running generation.",
         "operationId": "submit_answer_v1_sessions__session_id__answers_post",
         "parameters": [
           {
@@ -15239,12 +15766,15 @@
     },
     "/v1/widget/tickets": {
       "post": {
+        "description": "Mint a short-lived ticket bound to the caller's already-authorized scope.\n\nThe ticket never widens permissions: it lists the server-derived KB and\nprofile sets only, expires quickly, and carries no provider URL or secret.\nIssuing it is a real operation when the database is open; it does not probe\nor call any model runtime.",
         "operationId": "issue_ticket_v1_widget_tickets_post",
         "responses": {
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WidgetTicket"
+                }
               }
             },
             "description": "Successful Response"

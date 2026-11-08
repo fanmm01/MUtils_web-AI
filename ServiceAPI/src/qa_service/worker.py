@@ -1,8 +1,8 @@
 """Background worker entry point (A1 owner).
 
-The worker consumes persisted import jobs: claim → execute → persist events and
-the resulting snapshot. It refuses to start when no migrated database exists
-rather than pretending to consume a queue.
+The worker consumes persisted jobs (import, model install, model verification):
+claim → execute → persist events and the resulting state. It refuses to start
+when no migrated database exists rather than pretending to consume a queue.
 """
 
 from __future__ import annotations
@@ -28,15 +28,8 @@ SUPPORTED_KINDS: tuple[JobKind, ...] = (
 LEASE_SECONDS = 120
 
 
-def dispatch(job_kind: JobKind) -> None:
-    """Model job kinds belong to P3; refuse them explicitly."""
-    if job_kind in {JobKind.MODEL_INSTALL, JobKind.MODEL_VERIFY}:
-        raise NotImplementedError(f"job kind {job_kind.value} is implemented in P3")
-    raise NotImplementedError(f"job kind {job_kind.value} has no dispatcher")
-
-
 async def run_once(container: Container, *, worker_id: str | None = None) -> str | None:
-    """Claim and execute at most one import job. Returns the job id, if any."""
+    """Claim and execute at most one job. Returns the job id, if any."""
     from datetime import UTC, datetime, timedelta
 
     from qa_contracts.operations import JobEvent
@@ -55,9 +48,17 @@ async def run_once(container: Container, *, worker_id: str | None = None) -> str
     jobs = container.jobs
     assert jobs is not None
     await jobs.recover(datetime.now(UTC))
+    # Converge installs left unknown by a dead worker: if the runtime catalog
+    # now has the model, the transfer did finish. Absence proves nothing, so
+    # those stay unknown until an operator explicitly resumes them.
+    await _reconcile_unknown_installs(bundle, jobs)
     lease_until = datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)
     assigned_worker = worker_id or uuid.uuid4().hex
     job = await jobs.claim(JobKind.IMPORT.value, assigned_worker, lease_until)
+    if job is None:
+        job = await jobs.claim(JobKind.MODEL_INSTALL.value, assigned_worker, lease_until)
+    if job is None:
+        job = await jobs.claim(JobKind.MODEL_VERIFY.value, assigned_worker, lease_until)
     if job is None:
         return None
     await jobs.append_event(
@@ -96,7 +97,59 @@ async def run_once(container: Container, *, worker_id: str | None = None) -> str
             pass
 
 
+async def _reconcile_unknown_installs(bundle, jobs) -> None:
+    from qa_contracts.models import TransferHandle
+    from qa_contracts.operations import JobEventV2
+
+    models = bundle.models
+    if models is None:
+        return
+    for job in await jobs.list_state(JobKind.MODEL_INSTALL.value, JobState.OUTCOME_UNKNOWN):
+        payload = await jobs.payload(job.job_id)
+        handle = TransferHandle(
+            handle_id=str(payload.get("handle_id", "")),
+            target_id=str(payload.get("target_id", "")),
+            model_ref=str(payload.get("model_ref", "")),
+        )
+        try:
+            state = await models.reconcile_install(handle)
+        except Exception:
+            continue
+        if state.phase != "completed" or state.outcome_unknown:
+            continue
+        # Presence in the catalog is the proof; persist the model so the model
+        # page and /readyz can see what reconciliation just concluded.
+        try:
+            await models.inspect_model(handle.model_ref)
+        except Exception:
+            continue
+        try:
+            await jobs.update_with_event(
+                job.model_copy(
+                    update={
+                        "state": JobState.SUCCEEDED,
+                        "progress": 1.0,
+                        "error_code": None,
+                    }
+                ),
+                job.revision,
+                JobEventV2(
+                    job_id=job.job_id,
+                    seq=1,
+                    event="job.completed",
+                    progress=1.0,
+                    diagnostic="reconciled on worker start: the model is present",
+                ),
+            )
+        except Conflict:
+            continue
+
+
 async def _execute_claimed_job(bundle, jobs, job, cancelled) -> str:
+    if job.kind == JobKind.MODEL_INSTALL:
+        return await _execute_model_install(bundle, jobs, job, cancelled)
+    if job.kind == JobKind.MODEL_VERIFY:
+        return await _execute_model_verify(bundle, jobs, job)
     payload = await jobs.payload(job.job_id)
     files: dict[str, object] = {}
     source_id = str(payload.get("source_id", ""))
@@ -148,6 +201,108 @@ async def _execute_claimed_job(bundle, jobs, job, cancelled) -> str:
     )
 
 
+async def _execute_model_verify(bundle, jobs, job) -> str:
+    """Recover a verification job left queued after the route enqueued it.
+
+    The verify route normally performs the role checks synchronously and writes
+    the terminal state itself, so this path only runs when that request died in
+    between; re-running the checks is safe because verification has no write
+    side effects on the model.
+    """
+    from qa_contracts.models import AccessScope, InferencePolicy, ModelRole
+
+    models = bundle.models
+    if models is None:
+        return await _finish(
+            jobs, job, JobState.FAILED, error_code="PROVIDER_UNAVAILABLE",
+            event="job.failed", diagnostic="no model runtime is configured",
+        )
+    payload = await jobs.payload(job.job_id)
+    roles = [ModelRole(role) for role in payload.get("roles", [])]
+    access = AccessScope(
+        principal_id="local-operator",
+        can_manage_models=True,
+        allowed_policies=[InferencePolicy.LOCAL_ONLY],
+    )
+    try:
+        verification = await models.verify_model(
+            str(payload.get("model_id", "")), roles, access
+        )
+    except Exception:
+        return await _finish(
+            jobs, job, JobState.FAILED, error_code="VERIFICATION_FAILED",
+            event="job.failed", diagnostic="role verification could not run",
+        )
+    if verification.failed_roles:
+        return await _finish(
+            jobs, job, JobState.FAILED, error_code="VERIFICATION_FAILED",
+            event="job.failed", diagnostic="one or more roles failed verification",
+        )
+    return await _finish(
+        jobs, job, JobState.SUCCEEDED, progress=1.0, event="job.completed"
+    )
+
+
+async def _execute_model_install(bundle, jobs, job, cancelled) -> str:
+    """Follow the persisted pull handle; never claim success without final identity."""
+    from qa_contracts.models import TransferHandle
+    from qa_contracts.operations import JobEvent
+
+    models = bundle.models
+    if models is None:
+        return await _finish(
+            jobs, job, JobState.FAILED, error_code="PROVIDER_UNAVAILABLE",
+            event="job.failed", diagnostic="no model runtime is configured",
+        )
+    payload = await jobs.payload(job.job_id)
+    handle = TransferHandle(
+        handle_id=str(payload.get("handle_id", "")),
+        target_id=str(payload.get("target_id", "")),
+        model_ref=str(payload.get("model_ref", "")),
+    )
+    progress = 0.0
+    try:
+        async for state in models.follow(handle):
+            if await cancelled():
+                return await _cancel_install(jobs, job, models, handle)
+            if state.total_bytes and state.bytes_downloaded is not None:
+                progress = min(
+                    0.99, state.bytes_downloaded / max(state.total_bytes, 1)
+                )
+            await jobs.append_event(
+                job.job_id,
+                JobEvent(
+                    job_id=job.job_id, seq=1, event="job.progress",
+                    progress=progress, phase=state.phase,
+                    bytes_downloaded=state.bytes_downloaded,
+                    total_bytes=state.total_bytes,
+                ),
+            )
+            if state.phase == "completed":
+                break
+    except Exception:
+        if await cancelled():
+            # A cancel while the stream broke still needs the runtime's answer,
+            # not a failure claim that hides an in-flight transfer.
+            return await _cancel_install(jobs, job, models, handle)
+        return await _finish(
+            jobs, job, JobState.FAILED, error_code="PROVIDER_UNAVAILABLE",
+            event="job.failed", diagnostic="model transfer failed",
+        )
+    try:
+        await models.inspect_model(handle.model_ref)
+    except Exception:
+        return await _finish(
+            jobs, job, JobState.FAILED, error_code="MODEL_CHANGED",
+            event="job.failed", diagnostic="model identity could not be confirmed after pull",
+        )
+    return await _finish(
+        jobs, job, JobState.SUCCEEDED, progress=1.0,
+        diagnostics=[], event="job.completed",
+        result_version_id=None,
+    )
+
+
 async def _finish(
     jobs: object,
     job: object,
@@ -185,6 +340,48 @@ async def _finish(
     return result.job_id
 
 
+async def _cancel_install(jobs: object, job: object, models: object, handle: object) -> str:
+    """Ask the runtime to cancel; only *confirmed* cancellation is claimed.
+
+    Ollama documents no verified request-level cancel, so ``outcome_unknown`` is
+    the honest terminal state: partially downloaded layers may exist and the
+    caller must reconcile rather than replay or assume a clean stop.
+    """
+    from qa_contracts.operations import JobEventV2
+
+    current = await jobs.get(job.job_id)
+    if current.state != JobState.CANCEL_REQUESTED:
+        raise Conflict("cancel requested", f"state {current.state.value}")
+    try:
+        result = await models.cancel_install(handle)
+    except Exception:
+        result = None
+    state = getattr(result, "state", "outcome_unknown")
+    if state == "cancelled":
+        return await _confirm_cancel(jobs, job)
+    unknown = await jobs.update_with_event(
+        current.model_copy(
+            update={
+                "state": JobState.OUTCOME_UNKNOWN,
+                "worker_id": None,
+                "lease_until": None,
+            }
+        ),
+        current.revision,
+        JobEventV2(
+            job_id=job.job_id,
+            seq=1,
+            event="job.outcome_unknown",
+            diagnostic=(
+                "runtime could not confirm transfer cancellation; "
+                "reconcile the model before retrying"
+            ),
+        ),
+        worker_id=job.worker_id,
+    )
+    return unknown.job_id
+
+
 async def _confirm_cancel(jobs: object, job: object) -> str:
     from qa_contracts.operations import JobEvent
 
@@ -216,7 +413,20 @@ def _manifest(payload: dict[str, object]):  # type: ignore[no-untyped-def]
 def run_worker(container: Container, stop_signal: threading.Event) -> None:
     async def loop() -> None:
         while not stop_signal.is_set():
-            worked = await run_once(container)
+            try:
+                worked = await run_once(container)
+            except Exception:  # noqa: BLE001 - one bad job must not kill the loop
+                # ``_execute_claimed_job`` handles APIError; anything else (a
+                # transport timeout in an adapter, an unexpected provider shape)
+                # used to escape and exit the whole worker, leaving every later
+                # job queued forever while the API process kept accepting work.
+                import logging
+
+                logging.getLogger("qa_service.worker").exception(
+                    "worker cycle failed; the job lease expires and it is retried"
+                )
+                await asyncio.sleep(1.0)
+                continue
             if worked is None:
                 await asyncio.sleep(1.0)
 

@@ -164,6 +164,61 @@
   background: var(--qa-warn-bg);
 }
 
+.qa-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qa-answer-body {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f2f4f8;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.qa-typing {
+  margin: 0;
+  color: #6b7280;
+}
+
+.qa-citation-box {
+  font-size: 13px;
+}
+
+.qa-citations {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.qa-citations blockquote {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 3px solid #cbd5e1;
+  color: #374151;
+  overflow-wrap: anywhere;
+}
+
+.qa-citation-meta {
+  margin: 2px 0 0;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.qa-message-refusal {
+  border: 1px solid var(--qa-warn-border);
+  background: var(--qa-warn-bg);
+}
+
+.qa-cancel {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
 .qa-status:empty {
   display: none;
 }

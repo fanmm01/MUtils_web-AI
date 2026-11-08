@@ -1,0 +1,11 @@
+[
+  {
+    "case_id": "case_answerable_install",
+    "kb_id": "kb_product",
+    "version_id": "ver_product_1",
+    "revision_id": "rev_install_1",
+    "chunk_id": "chunk_install_1",
+    "locator": {"kind": "markdown_lines", "start_line": 1, "end_line": 3},
+    "document_key": "doc_install"
+  }
+]

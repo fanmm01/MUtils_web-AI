@@ -58,9 +58,12 @@ def test_queued_job_can_be_cancelled_immediately(api: TestClient) -> None:
     assert response.json()["state"] == "cancelled"
     events = api.get(f"/v1/jobs/{job_id}/events").json()
     assert [event["event"] for event in events] == ["job.cancelled"]
-    assert api.get(
+    streamed = api.get(
         f"/v1/jobs/{job_id}/events", headers={"Accept": "text/event-stream"}
-    ).status_code == 501
+    )
+    assert streamed.status_code == 200
+    assert "text/event-stream" in streamed.headers["content-type"]
+    assert "event: job.cancelled" in streamed.text
 
     again = api.post(f"/v1/jobs/{job_id}/cancel")
     assert again.status_code == 409
@@ -550,3 +553,46 @@ async def test_cancel_after_seal_does_not_commit_snapshot_or_baseline(
     assert outcome.snapshot is None
     assert await snapshots.list(kb.kb_id) == []
     assert await sources.has_baseline("src_race") is False
+
+
+def test_worker_lease_handover_keeps_one_owner_and_audit(api: TestClient) -> None:
+    """A second worker cannot steal an unexpired lease; after expiry it can."""
+    from datetime import UTC, datetime, timedelta
+
+    job_id = _prepare_running_job(api)
+    jobs = api.app.state.container.jobs
+    assert jobs is not None
+    first = asyncio.run(
+        jobs.claim(JobKind.IMPORT.value, "worker-a", datetime.now(UTC) + timedelta(seconds=60))
+    )
+    assert first is not None and first.state == JobState.RUNNING
+    revision_after_claim = first.revision
+
+    # worker-b is starved while the lease is valid.
+    assert asyncio.run(
+        jobs.claim(JobKind.IMPORT.value, "worker-b", datetime.now(UTC) + timedelta(seconds=60))
+    ) is None
+    assert api.get(f"/v1/jobs/{job_id}").json()["worker_id"] == "worker-a"
+
+    # A stale write from the old worker cannot land after takeover.
+    recovered = asyncio.run(jobs.recover(datetime.now(UTC) + timedelta(seconds=61)))
+    assert [job.job_id for job in recovered] == [job_id]
+    second = asyncio.run(
+        jobs.claim(JobKind.IMPORT.value, "worker-b", datetime.now(UTC) + timedelta(seconds=60))
+    )
+    assert second is not None and second.worker_id == "worker-b"
+    assert second.revision > revision_after_claim
+    with pytest.raises(Conflict):
+        from qa_contracts.operations import JobEvent
+
+        asyncio.run(
+            jobs.update_with_event(
+                first.model_copy(update={"state": JobState.SUCCEEDED, "progress": 1.0}),
+                revision_after_claim,
+                JobEvent(job_id=job_id, seq=1, event="job.completed"),
+                worker_id="worker-a",
+            )
+        )
+    current = api.get(f"/v1/jobs/{job_id}").json()
+    assert current["state"] == JobState.RUNNING.value
+    assert current["worker_id"] == "worker-b"

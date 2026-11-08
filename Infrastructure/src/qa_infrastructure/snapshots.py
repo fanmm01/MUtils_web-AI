@@ -16,6 +16,7 @@ import os
 import shutil
 from pathlib import Path
 
+from qa_contracts.answers import CitationMetadata
 from qa_contracts.base import ID
 from qa_contracts.errors import Conflict, NotFound, ResourceGone
 from qa_contracts.knowledge import Chunk, Revision, SearchScope, Snapshot, SnapshotState
@@ -28,6 +29,7 @@ from .sqlite import SQLiteStore
 CHUNKS_FILE = "chunks.jsonl"
 MANIFEST_FILE = "snapshot.json"
 REVISION_DIR = "revisions"
+CITATION_METADATA_FILE = "citation-metadata.json"
 
 
 class FileSnapshotStore:
@@ -66,6 +68,48 @@ class FileSnapshotStore:
 
     async def write_revision(self, handle: ID, revision: Revision) -> None:
         await asyncio.to_thread(self._write_revision_sync, handle, revision)
+
+    async def write_sealed_file(
+        self, handle: ID, relative_path: str, payload: bytes
+    ) -> None:
+        parts = relative_path.split("/")
+        if (
+            not parts
+            or any(part in {"", ".", ".."} for part in parts)
+            or "\\" in relative_path
+            or ":" in relative_path
+            or relative_path == MANIFEST_FILE
+        ):
+            raise ValueError("sealed file path must be a safe relative path")
+        await asyncio.to_thread(self._write_sealed_file_sync, handle, parts, payload)
+
+    def _write_sealed_file_sync(self, handle: ID, parts: list[str], payload: bytes) -> None:
+        target = self._staging(handle).joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+
+    async def read_sealed_file(
+        self, kb_id: ID, version_id: ID, relative_path: str
+    ) -> bytes:
+        parts = relative_path.split("/")
+        if (
+            not parts
+            or any(part in {"", ".", ".."} for part in parts)
+            or "\\" in relative_path
+            or ":" in relative_path
+        ):
+            raise ValueError("sealed file path must be a safe relative path")
+        if not await self.verify(kb_id, version_id):
+            raise ResourceGone("snapshot files")
+        directory = self.version_dir(kb_id, version_id)
+        manifest = json.loads((directory / MANIFEST_FILE).read_text(encoding="utf-8"))
+        if relative_path not in manifest.get("digests", {}):
+            raise NotFound("sealed snapshot file")
+        path = directory.joinpath(*parts)
+        try:
+            return await asyncio.to_thread(path.read_bytes)
+        except FileNotFoundError as exc:
+            raise NotFound("sealed snapshot file") from exc
 
     def _write_revision_sync(self, handle: ID, revision: Revision) -> None:
         target = self._staging(handle) / REVISION_DIR
@@ -188,6 +232,26 @@ class FileSnapshotStore:
         return path
 
 
+class SnapshotCitationMetadataWriter:
+    """Build the sealed historical citation-label sidecar for one KB snapshot."""
+
+    def __init__(self, *, knowledge: SQLiteKnowledgeRepository) -> None:
+        self._knowledge = knowledge
+
+    async def build(self, kb_id: ID, labels: dict[str, CitationMetadata]) -> bytes:
+        await self._knowledge.get(kb_id)
+        entries = {
+            revision_id: metadata.model_dump(mode="json")
+            for revision_id, metadata in sorted(labels.items())
+            if metadata.revision_id == revision_id
+        }
+        if set(entries) != set(labels):
+            raise ResourceGone("citation metadata revision map")
+        return json.dumps(
+            entries, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+
+
 class PublishedSnapshotReader:
     """The authorized read port A2 consumes; resolves each request once."""
 
@@ -251,6 +315,8 @@ class PublishedSnapshotReader:
             keyword_profile=snapshot.keyword_profile,
             index_ref=snapshot.keyword_index_ref,
             embedding_profile=snapshot.embedding_profile,
+            vector_index_ref=snapshot.vector_index_ref,
+            embedding_fingerprint=snapshot.embedding_fingerprint,
         )
 
     async def load_chunks(
@@ -321,6 +387,103 @@ class PublishedSnapshotReader:
             raise NotFound("published version")
         if not await self._files.verify(snapshot.kb_id, snapshot.version_id):
             raise ResourceGone("snapshot files")
+
+
+class PublishedRevisionEvidenceReader:
+    """RevisionEvidenceReader adapter over immutable published snapshots."""
+
+    def __init__(self, snapshots: PublishedSnapshotReader) -> None:
+        self._snapshots = snapshots
+
+    async def load_chunks(
+        self, chunk_ids: list[ID], scope: ResolvedScope, access: AccessScope
+    ) -> list[Chunk]:
+        if not isinstance(scope, ResolvedScope) or not chunk_ids:
+            raise NotFound("pinned evidence chunks")
+        if len({target.kb_id for target in scope.targets}) != len(scope.targets):
+            raise ValueError("evidence scope contains duplicate knowledge bases")
+        chunks: list[Chunk] = []
+        seen: set[tuple[str, str, str]] = set()
+        for target in scope.targets:
+            if target.kb_id not in access.kb_ids:
+                from qa_contracts.errors import PermissionDenied
+
+                raise PermissionDenied("read retrieval evidence")
+            await self._snapshots.resolve(target.kb_id, target.version_id, access)
+            rows = await self._snapshots._files.load_chunks(
+                target.kb_id, target.version_id, chunk_ids
+            )
+            for chunk in rows:
+                key = (chunk.kb_id, chunk.version_id, chunk.chunk_id)
+                if key in seen:
+                    raise ResourceGone("duplicate pinned evidence chunks")
+                if (chunk.kb_id, chunk.version_id) != (
+                    target.kb_id,
+                    target.version_id,
+                ):
+                    raise ResourceGone("pinned evidence chunks")
+                seen.add(key)
+                chunks.append(chunk)
+        return chunks
+
+    async def _revision_row(self, revision_id: ID):
+        reader = self._snapshots
+        reader._require_wired()
+        row = await reader._store.fetchone(
+            "SELECT documents.kb_id, revisions.document_id FROM revisions"
+            " JOIN documents ON revisions.document_id = documents.document_id"
+            " WHERE revisions.revision_id = ?",
+            (revision_id,),
+        )
+        if row is None:
+            raise NotFound("revision")
+        return row
+
+    async def _load_revision(
+        self, revision_id: ID, scope: ResolvedScope, access: AccessScope
+    ) -> tuple[Revision, Snapshot]:
+        row = await self._revision_row(revision_id)
+        target = next((item for item in scope.targets if item.kb_id == row["kb_id"]), None)
+        if target is None:
+            from qa_contracts.errors import PermissionDenied
+
+            raise PermissionDenied("read pinned revision")
+        if target.kb_id not in access.kb_ids:
+            from qa_contracts.errors import PermissionDenied
+
+            raise PermissionDenied("read pinned revision")
+        snapshot = await self._snapshots.resolve(target.kb_id, target.version_id, access)
+        if snapshot.document_revisions.get(row["document_id"]) != revision_id:
+            raise ResourceGone("revision is not in the pinned snapshot")
+        revision = await self._snapshots._files.load_revision(
+            target.kb_id, target.version_id, revision_id
+        )
+        return revision, snapshot
+
+    async def load_revision(
+        self, revision_id: ID, scope: ResolvedScope, access: AccessScope
+    ) -> Revision:
+        revision, _ = await self._load_revision(revision_id, scope, access)
+        return revision
+
+    async def load_citation_metadata(
+        self, revision_id: ID, scope: ResolvedScope, access: AccessScope
+    ) -> CitationMetadata:
+        revision, _ = await self._load_revision(revision_id, scope, access)
+        row = await self._revision_row(revision_id)
+        target = next(item for item in scope.targets if item.kb_id == row["kb_id"])
+        raw = await self._snapshots._files.read_sealed_file(
+            target.kb_id, target.version_id, CITATION_METADATA_FILE
+        )
+        entries = json.loads(raw.decode("utf-8"))
+        value = entries.get(revision_id) if isinstance(entries, dict) else None
+        if not isinstance(value, dict):
+            raise ResourceGone("historical citation metadata")
+        metadata = CitationMetadata.model_validate(value)
+        if metadata.revision_id != revision_id or metadata.revision_digest != revision.digest():
+            raise ResourceGone("historical citation metadata")
+        return metadata
+
 
 
 def _safe(value: str) -> str:

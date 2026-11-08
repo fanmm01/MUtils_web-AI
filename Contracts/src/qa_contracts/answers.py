@@ -9,9 +9,11 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, Field, TypeAdapter, model_validator
 
 from .base import ID, ContractModel, utc_now
-from .models import EffectiveInference, InferenceBinding, InferenceSelection
+from .models import AccessScope, EffectiveInference, InferenceBinding, InferenceSelection
 from .selection import (
+    AutoSelection,
     EffectiveSelection,
+    ExplicitSelection,
     HistoryPolicy,
     ResolvedScope,
     RetrievalSelection,
@@ -34,12 +36,144 @@ class SearchRequest(ContractModel):
     top_k: int = Field(default=10, ge=1, le=100)
 
 
+class PinnedRequestContext(ContractModel):
+    """Server-derived immutable request identity passed from API into the core."""
+
+    session_id: ID | None = None
+    answer_id: ID | None = None
+    principal_id: ID
+    scope_revision: int = Field(ge=0)
+    inference_revision: int = Field(ge=0)
+    effective_selection: EffectiveSelection
+    effective_inference: EffectiveInference
+    access: AccessScope
+
+    @model_validator(mode="after")
+    def _principal_and_policy_authorized(self) -> PinnedRequestContext:
+        _assert_access_principal(self.principal_id, self.access)
+        _assert_inference_access(self.effective_inference, self.access)
+        return self
+
+    def assert_scope_authorized(self, scope: ResolvedScope) -> None:
+        _assert_scope_access(scope, self.principal_id, self.access, self.effective_selection)
+
+
+def _assert_access_principal(principal_id: ID, access: AccessScope) -> None:
+    if principal_id != access.principal_id:
+        raise ValueError("request principal must match the server-derived access scope")
+
+
+def _assert_inference_access(effective: EffectiveInference, access: AccessScope) -> None:
+    if effective.selection.profile_id is not None and (
+        effective.selection.profile_id not in access.allowed_profile_ids
+    ):
+        raise ValueError("inference profile is outside the server-authorized profile set")
+    if effective.profile_revision is None:
+        raise ValueError("pinned inference must include its immutable profile revision")
+    if effective.selection.policy not in access.allowed_policies:
+        raise ValueError("inference policy is outside the server-authorized policy set")
+
+
+def _assert_scope_access(
+    scope: ResolvedScope,
+    principal_id: ID,
+    access: AccessScope,
+    selection: EffectiveSelection,
+) -> None:
+    _assert_access_principal(principal_id, access)
+    selected_ids = {target.kb_id for target in scope.targets}
+    if not selected_ids <= set(access.kb_ids):
+        raise ValueError("resolved scope escapes the server-authorized KB set")
+    if selection.source == "request" and isinstance(selection.selection, ExplicitSelection):
+        requested = {target.kb_id: target.version_id for target in selection.selection.targets}
+        for target in scope.targets:
+            if target.kb_id not in requested or (
+                requested[target.kb_id] is not None
+                and requested[target.kb_id] != target.version_id
+            ):
+                raise ValueError("resolved scope differs from explicitly requested KB versions")
+
+
+class PinnedSearchCall(ContractModel):
+    request: SearchRequest
+    context: PinnedRequestContext
+    resolved_scope: ResolvedScope
+    binding: InferenceBinding
+
+    @model_validator(mode="after")
+    def _call_is_pinned(self) -> PinnedSearchCall:
+        self.context.assert_scope_authorized(self.resolved_scope)
+        if self.binding.policy != self.context.effective_inference.selection.policy:
+            raise ValueError("search binding must use the pinned inference policy")
+        if self.context.session_id is not None:
+            raise ValueError("stateless search request must not be pinned to a session")
+        if (
+            self.request.selection is not None
+            and self.request.selection != self.context.effective_selection.selection
+        ):
+            raise ValueError("search selection must equal the server-pinned request selection")
+        if (
+            self.request.inference is not None
+            and self.request.inference != self.context.effective_inference.selection
+        ):
+            raise ValueError("search inference must equal the server-pinned request inference")
+        return self
+
+
+class PinnedAnswerCall(ContractModel):
+    generation: GenerationRequest
+    context: PinnedAnswerContext
+    request: PinnedRequestContext
+    resolved_scope: ResolvedScope
+    binding: InferenceBinding
+
+    @model_validator(mode="after")
+    def _call_is_pinned(self) -> PinnedAnswerCall:
+        self.request.assert_scope_authorized(self.resolved_scope)
+        if self.context.session_id != self.request.session_id:
+            raise ValueError("answer session must match the pinned request session")
+        if self.request.answer_id != self.context.answer_id:
+            raise ValueError("answer ID must match the server-pinned request")
+        if self.context.answer_id != self.generation.answer_id:
+            raise ValueError("answer context must pin the generation answer ID")
+        if self.binding.policy != self.request.effective_inference.selection.policy:
+            raise ValueError("answer binding policy must equal the pinned inference policy")
+        if self.generation.binding_id != self.binding.binding_id:
+            raise ValueError("generation must use the pinned inference binding")
+        if (
+            self.context.principal_id != self.request.principal_id
+            or self.context.access != self.request.access
+        ):
+            raise ValueError("answer history must match the pinned request principal and access")
+        if (
+            self.context.resolved_scope.scope_id != self.resolved_scope.scope_id
+            or self.context.resolved_scope.targets != self.resolved_scope.targets
+            or self.context.resolved_scope.policy_version != self.resolved_scope.policy_version
+        ):
+            raise ValueError("answer history scope must equal the pinned call scope")
+        if (self.context.scope_revision, self.context.inference_revision) != (
+            self.request.scope_revision, self.request.inference_revision
+        ):
+            raise ValueError("answer history revisions must equal the pinned request revisions")
+        if self.generation.session_id != self.context.session_id:
+            raise ValueError("generation session must equal the pinned answer session")
+        if self.generation.scope_revision != self.request.scope_revision:
+            raise ValueError("generation scope revision must equal the pinned request revision")
+        if self.generation.inference_revision != self.request.inference_revision:
+            raise ValueError("generation inference revision must equal the pinned request revision")
+        if self.generation.answer_id != self.context.answer_id:
+            raise ValueError("generation answer ID must equal the pinned answer context")
+        return self
+
+
 class Hit(ContractModel):
-    """One retrieved chunk; provenance is always per-knowledge-base."""
+    """One retrieved chunk; identity hashes bind evidence to an immutable revision."""
 
     kb_id: ID
     version_id: ID
+    revision_id: ID
     chunk_id: ID
+    content_hash: str = Field(min_length=1)
     text: str
     score: float
     locator: Locator | None = None
@@ -136,13 +270,25 @@ class PinnedAnswerContext(ContractModel):
     session_id: ID
     scope_revision: int = Field(ge=0)
     inference_revision: int = Field(ge=0)
+    principal_id: ID
+    answer_id: ID
     resolved_scope: ResolvedScope
+    effective_inference: EffectiveInference
+    access: AccessScope
     current_segment_id: ID
     turns: list[PinnedTurn] = Field(default_factory=list)
     carry_user_questions: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _only_current_scope(self) -> PinnedAnswerContext:
+        _assert_access_principal(self.principal_id, self.access)
+        _assert_inference_access(self.effective_inference, self.access)
+        _assert_scope_access(
+            self.resolved_scope,
+            self.principal_id,
+            self.access,
+            EffectiveSelection(selection=AutoSelection(mode="auto")),
+        )
         if any(
             turn.segment_id != self.current_segment_id
             or turn.resolved_scope != self.resolved_scope
@@ -191,10 +337,26 @@ class Citation(ContractModel):
     kb_id: ID
     version_id: ID
     revision_id: ID
+    revision_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     quote: str
     locator: Locator | None = None
-    content_hash: str
+    content_hash: str = Field(min_length=1)
     detail_path: str
+
+
+class CitationMetadata(ContractModel):
+    """Authorized historical display labels for one immutable revision."""
+
+    revision_id: ID
+    revision_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    kb_name: str = Field(min_length=1)
+    document_title: str = Field(min_length=1)
+
+
+class CitationCheckResult(ContractModel):
+    supported: bool
+    reason: str = ""
+    verified_citations: list[Citation] = Field(default_factory=list)
 
 
 class CitationDetail(ContractModel):
@@ -221,9 +383,21 @@ class VerifiedSentence(ContractModel):
 
 class GenerationRequest(ContractModel):
     generation_id: ID
-    prompt: str
-    max_tokens: int = Field(default=1024, ge=1)
+    answer_id: ID
+    session_id: ID
+    scope_revision: int = Field(ge=0)
+    inference_revision: int = Field(ge=0)
     binding_id: ID
+    # The original authorized user question; never inferred from `prompt`.
+    question: str = Field(min_length=1)
+    prompt: str = Field(min_length=1)
+    max_tokens: int = Field(default=1024, ge=1)
+
+    @model_validator(mode="after")
+    def _generation_identity_is_separate(self) -> GenerationRequest:
+        if self.generation_id == self.answer_id:
+            raise ValueError("generation_id must identify a model call, not the answer")
+        return self
 
 
 class EvidenceDecision(ContractModel):

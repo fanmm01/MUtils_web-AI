@@ -3,7 +3,8 @@
  * Every server call goes through @qa/client; nothing here fabricates a response.
  */
 
-import type { Client, RetrievalSelection } from "@qa/client";
+import { subscribeAnswer } from "@qa/client";
+import type { AnswerEventV2, Client, InferenceSelection, RetrievalSelection } from "@qa/client";
 import { createKnowledgeSelector, type KnowledgeSelector } from "./selector.js";
 import {
   canSubmit,
@@ -15,8 +16,9 @@ import {
   type WidgetState,
 } from "./state.js";
 import {
-  createInferencePlaceholder,
+  createInferenceSelector,
   createWidgetView,
+  type InferenceSelector,
   type WidgetPosition,
   type WidgetView,
 } from "./view.js";
@@ -36,9 +38,12 @@ export class WidgetController {
   private readonly client: Client;
   private readonly view: WidgetView;
   private readonly selector: KnowledgeSelector | null;
+  private readonly inference: InferenceSelector | null;
   private readonly cleanups: Array<() => void> = [];
   private readonly lifetime = new AbortController();
   private catalogRequested = false;
+  private inferenceLoaded = false;
+  private answerAbort: AbortController | null = null;
 
   constructor(options: ControllerOptions) {
     this.client = options.client;
@@ -53,7 +58,11 @@ export class WidgetController {
         })
       : null;
     if (this.selector) this.view.scope.append(this.selector.element);
-    if (options.showInferenceSelector) this.view.scope.append(createInferencePlaceholder());
+    this.inference = options.showInferenceSelector ? createInferenceSelector() : null;
+    if (this.inference) {
+      this.view.scope.append(this.inference.element);
+      this.inference.onChange(() => void this.applyInference());
+    }
     this.bind();
     this.render();
   }
@@ -65,6 +74,10 @@ export class WidgetController {
     if (this.selector && !this.catalogRequested) {
       this.catalogRequested = true;
       void this.loadKnowledgeCatalog();
+    }
+    if (this.inference && !this.inferenceLoaded) {
+      this.inferenceLoaded = true;
+      void this.loadInferenceProfiles();
     }
   }
 
@@ -98,7 +111,7 @@ export class WidgetController {
   async send(text: string): Promise<void> {
     const question = text.trim();
     if (!canSubmit(this.state, question)) return;
-    this.dispatch({ type: "submit/start" });
+    this.dispatch({ type: "submit/start", question });
     try {
       let { sessionId } = this.state;
       if (!sessionId) {
@@ -112,22 +125,110 @@ export class WidgetController {
       }
       const response = await this.client.submitAnswer(
         sessionId,
-        { question },
+        {
+          question,
+          ...(this.inference ? { inference: this.state.inference ?? undefined } : {}),
+        },
         { idempotencyKey: newIdempotencyKey(), signal: this.lifetime.signal },
       );
       if (this.state.destroyed) return;
       const answerId = response.handle?.answer_id ?? response.answer?.answer_id;
       if (!answerId) throw new Error("服务响应缺少 answer_id");
-      this.view.appendMessage("user", question);
       this.view.input.value = "";
       this.dispatch({ type: "submit/accepted", answerId });
+      await this.subscribe(answerId, question);
     } catch (error) {
       this.dispatch({ type: "submit/failed", error: describeError(error) });
     }
   }
 
+  /** Cancel the in-flight answer on the server, then stop streaming locally. */
+  async cancelAnswer(): Promise<void> {
+    const answerId = this.state.answer?.answerId;
+    if (!answerId || !this.state.submitting) return;
+    this.view.cancel.disabled = true;
+    try {
+      await this.client.cancelAnswer(answerId, { signal: this.lifetime.signal });
+    } catch (error) {
+      this.dispatch({ type: "request/failed", error: describeError(error) });
+    } finally {
+      this.answerAbort?.abort();
+      this.answerAbort = null;
+      this.view.cancel.disabled = false;
+    }
+  }
+
+  private async subscribe(answerId: string, question: string): Promise<void> {
+    const local = new AbortController();
+    this.answerAbort = local;
+    const signal = AbortSignal.any
+      ? AbortSignal.any([this.lifetime.signal, local.signal])
+      : local.signal;
+    await subscribeAnswer(this.client, answerId, {
+      signal,
+      reconnect: true,
+      onEvent: (event) => {
+        if (!isAnswerEvent(event)) return;
+        this.dispatch({ type: "stream/event", event });
+      },
+      onError: (error) => {
+        if (signal.aborted) return;
+        this.dispatch({ type: "request/failed", error: describeError(error) });
+      },
+    }).catch((error) => {
+      if (signal.aborted) return;
+      this.dispatch({ type: "request/failed", error: describeError(error) });
+    });
+    void question;
+    if (this.answerAbort === local) this.answerAbort = null;
+  }
+
+  private inferenceProfiles: Array<{ profile_id: string; revision: string; policy_default: string }> = [];
+
+  private async loadInferenceProfiles(): Promise<void> {
+    if (this.state.destroyed || !this.inference) return;
+    try {
+      const page = await this.client.listProfiles({ signal: this.lifetime.signal });
+      this.inferenceProfiles = Array.isArray(page.items) ? page.items : [];
+      this.render();
+    } catch (error) {
+      if (this.state.destroyed) return;
+      this.dispatch({ type: "request/failed", error: describeError(error) });
+    }
+  }
+
+  private async applyInference(): Promise<void> {
+    if (!this.inference) return;
+    const inference: InferenceSelection | null = this.inference.read();
+    if (!inference) {
+      this.dispatch({ type: "selection/incomplete" });
+      return;
+    }
+    const { sessionId, inferenceRevision } = this.state;
+    if (!sessionId || inferenceRevision === null) {
+      // Before the first question the selection is used when creating the session.
+      this.state = { ...this.state, inference };
+      return;
+    }
+    try {
+      const updated = await this.client.setSessionInference(
+        sessionId,
+        { inference, expected_inference_revision: inferenceRevision },
+        { signal: this.lifetime.signal },
+      );
+      this.dispatch({
+        type: "inference/set",
+        inference: updated.inference,
+        inferenceRevision: updated.inference_revision,
+      });
+    } catch (error) {
+      this.dispatch({ type: "request/failed", error: describeError(error) });
+    }
+  }
+
   destroy(): void {
     if (this.state.destroyed) return;
+    this.answerAbort?.abort();
     this.dispatch({ type: "destroy" });
     this.lifetime.abort();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
@@ -167,9 +268,10 @@ export class WidgetController {
   }
 
   private bind(): void {
-    const { launcher, closeButton, form, input, root } = this.view;
+    const { launcher, closeButton, form, input, root, cancel } = this.view;
     this.listen(launcher, "click", () => (this.state.open ? this.close() : this.open()));
     this.listen(closeButton, "click", () => this.close());
+    this.listen(cancel, "click", () => void this.cancelAnswer());
     this.listen(form, "submit", (event) => {
       event.preventDefault();
       void this.send(input.value);
@@ -199,12 +301,20 @@ export class WidgetController {
   }
 
   private render(): void {
-    const { state, view, selector } = this;
+    const { state, view, selector, inference } = this;
     view.setOpen(state.open);
     view.renderStatus(state);
+    view.renderAnswer(state.answer);
     selector?.renderCatalog(state.catalog);
     selector?.renderEffective(state.selection);
+    if (inference) inference.render(state.inference, this.inferenceProfiles, state.inferenceRevision);
   }
+}
+
+function isAnswerEvent(event: unknown): event is AnswerEventV2 {
+  if (!event || typeof event !== "object") return false;
+  const candidate = event as { answer_id?: unknown; event?: unknown };
+  return typeof candidate.answer_id === "string" && typeof candidate.event === "string";
 }
 
 /** The SDK types the catalog loosely; keep only well-formed entries. */

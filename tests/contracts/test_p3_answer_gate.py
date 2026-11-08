@@ -10,17 +10,27 @@ from pydantic import ValidationError
 
 from qa_contracts.answers import (
     AnswerContext,
+    Citation,
+    GenerationRequest,
     HistorySegment,
+    PinnedAnswerCall,
     PinnedAnswerContext,
+    PinnedRequestContext,
+    PinnedSearchCall,
     PinnedTurn,
+    SearchRequest,
     parse_answer_event,
     validate_answer_event_sequence_v2,
 )
-from qa_contracts.operations import (
-    JobEvent,
-    parse_job_event,
-    validate_job_event_sequence_v2,
+from qa_contracts.models import (
+    InferenceBinding,
+    InferencePolicy,
+    ModelIdentity,
+    ModelRole,
+    RoleBinding,
 )
+from qa_contracts.operations import JobEvent, parse_job_event, validate_job_event_sequence_v2
+from qa_contracts.selection import ResolvedScope
 
 ROOT = Path(__file__).resolve().parents[2]
 V1_FIXTURE = ROOT / "Q&A_Assistant/tests/fixtures/answer-events.schema-v1.jsonl"
@@ -49,13 +59,17 @@ def _binding() -> dict[str, object]:
 
 
 def _scope() -> dict[str, object]:
-    return {"scope_id": "scope1", "targets": [{"kb_id": "kb1", "version_id": "v1"}]}
+    return {
+        "scope_id": "scope1", "policy_version": "p2-keyword",
+        "targets": [{"kb_id": "kb1", "version_id": "v1"}],
+    }
 
 
 def _citation() -> dict[str, object]:
     return {
         "citation_id": "c1", "chunk_id": "ch1", "kb_id": "kb1", "version_id": "v1",
-        "revision_id": "r1", "quote": "evidence", "content_hash": "sha256:1",
+        "revision_id": "r1", "revision_digest": "sha256:" + "a" * 64,
+        "quote": "evidence", "content_hash": "sha256:1",
         "detail_path": "/v1/answers/a1/citations/c1",
     }
 
@@ -100,6 +114,184 @@ def _parse_answer_events(events: list[dict[str, object]]) -> list[object]:
 
 def _job_event(name: str, seq: int, **extra: object) -> dict[str, object]:
     return {"schema_version": 2, "job_id": "j1", "seq": seq, "event": name, **extra}
+
+
+def _pinned_request(
+    *, access: dict[str, object] | None = None, scope_revision: int = 2,
+    inference_revision: int = 4, session_id: str | None = None,
+    answer_id: str | None = None, selection: dict[str, object] | None = None,
+) -> dict[str, object]:
+    return {
+        "session_id": session_id,
+        "answer_id": answer_id,
+        "principal_id": "p1",
+        "scope_revision": scope_revision,
+        "inference_revision": inference_revision,
+        "effective_selection": {
+            "selection": selection or {
+                "mode": "explicit",
+                "targets": [{"kb_id": "kb1", "version_id": "v1"}],
+            },
+            "source": "request",
+        },
+        "effective_inference": {
+            "selection": {"policy": "local_only", "profile_id": "profile1"},
+            "profile_revision": "profile-rev1",
+        },
+        "access": access or {
+            "principal_id": "p1", "kb_ids": ["kb1"],
+            "allowed_policies": ["local_only"], "allowed_profile_ids": ["profile1"],
+        },
+    }
+
+
+def _binding_model() -> InferenceBinding:
+    identity = ModelIdentity(
+        model_id="generator", exact_tag="gen:1", digest="sha256:" + "a" * 64,
+        identity_status="resolved", runtime_target_id="runtime1",
+    )
+    return InferenceBinding(
+        binding_id="binding1", policy=InferencePolicy.LOCAL_ONLY,
+        roles=[RoleBinding(role=ModelRole.GENERATOR, policy=InferencePolicy.LOCAL_ONLY,
+                           identity=identity, runtime_target_id="runtime1")],
+    )
+
+
+def _pinned_answer_context(
+    *, scope_revision: int = 2, inference_revision: int = 4,
+    principal_id: str = "p1", session_id: str = "s1", answer_id: str = "answer1",
+    resolved_scope: dict[str, object] | None = None,
+    effective_inference: dict[str, object] | None = None,
+    access: dict[str, object] | None = None,
+) -> dict[str, object]:
+    return {
+        "session_id": session_id, "scope_revision": scope_revision,
+        "inference_revision": inference_revision, "principal_id": principal_id,
+        "answer_id": answer_id, "resolved_scope": resolved_scope or _scope(),
+        "effective_inference": effective_inference or {
+            "selection": {"policy": "local_only", "profile_id": "profile1"},
+            "profile_revision": "profile-rev1",
+        },
+        "access": access or _pinned_request()["access"],
+        "current_segment_id": "segment1",
+    }
+
+
+def _generation(
+    *, generation_id: str = "call1", answer_id: str = "answer1", session_id: str = "s1",
+    scope_revision: int = 2, inference_revision: int = 4, binding_id: str = "binding1",
+    question: str = "what does the user ask?",
+) -> dict[str, object]:
+    return {
+        "generation_id": generation_id, "answer_id": answer_id, "session_id": session_id,
+        "scope_revision": scope_revision, "inference_revision": inference_revision,
+        "binding_id": binding_id, "question": question,
+        "prompt": "server-assembled prompt",
+    }
+
+
+def test_pinned_call_contracts_bind_access_scope_revisions_and_answer_identity() -> None:
+    context = PinnedRequestContext.model_validate(_pinned_request())
+    scope = ResolvedScope.model_validate(_scope())
+    binding = _binding_model()
+    selection = _pinned_request()["effective_selection"]["selection"]
+    pinned_search = PinnedSearchCall(
+        request=SearchRequest(question="what?", selection=selection),
+        context=context, resolved_scope=scope, binding=binding,
+    )
+    assert pinned_search.context.scope_revision == 2
+    with pytest.raises(ValidationError):
+        PinnedRequestContext.model_validate(_pinned_request(access={
+            "principal_id": "other", "kb_ids": ["kb1"],
+        }))
+    with pytest.raises(ValidationError):
+        PinnedRequestContext.model_validate(_pinned_request(access={
+            "principal_id": "p1", "kb_ids": ["kb1"],
+            "allowed_policies": [], "allowed_profile_ids": ["profile1"],
+        }))
+    with pytest.raises(ValidationError):
+        PinnedSearchCall(
+            request=SearchRequest(question="what?"),
+            context=PinnedRequestContext.model_validate(_pinned_request(access={
+                "principal_id": "p1", "kb_ids": ["outside"],
+                "allowed_policies": ["local_only"], "allowed_profile_ids": ["profile1"],
+            })),
+            resolved_scope=scope, binding=binding,
+        )
+    for omitted in ("revision_digest", "content_hash"):
+        with pytest.raises(ValidationError):
+            Citation.model_validate({
+                key: value for key, value in _citation().items() if key != omitted
+            })
+    with pytest.raises(ValidationError):
+        PinnedSearchCall(
+            request=SearchRequest(question="what?"),
+            context=context.model_copy(update={"session_id": "s1"}),
+            resolved_scope=scope, binding=binding,
+        )
+    with pytest.raises(ValidationError):
+        PinnedSearchCall(
+            request=SearchRequest(question="what?", inference={"policy": "configured"}),
+            context=context, resolved_scope=scope, binding=binding,
+        )
+    configured_request = PinnedRequestContext.model_validate(
+        _pinned_request(
+            access={
+                "principal_id": "p1", "kb_ids": ["kb1"],
+                "allowed_policies": ["local_only", "configured"],
+                "allowed_profile_ids": ["profile1"],
+            }
+        )
+        | {"effective_inference": {
+            "selection": {"policy": "configured", "profile_id": "profile1"},
+            "profile_revision": "profile-rev1",
+        }}
+    )
+    with pytest.raises(ValidationError):
+        PinnedSearchCall(
+            request=SearchRequest(question="what?"), context=configured_request,
+            resolved_scope=scope, binding=binding,
+        )
+    version_mismatch = PinnedRequestContext.model_validate(_pinned_request(selection={
+        "mode": "explicit", "targets": [{"kb_id": "kb1", "version_id": "v2"}],
+    }))
+    with pytest.raises(ValidationError):
+        PinnedSearchCall(
+            request=SearchRequest(question="what?"), context=version_mismatch,
+            resolved_scope=scope, binding=binding,
+        )
+    answer_context = PinnedAnswerContext.model_validate(_pinned_answer_context())
+    pinned_request = _pinned_request(answer_id="answer1", session_id="s1")
+    request = PinnedRequestContext.model_validate(pinned_request)
+    call = PinnedAnswerCall(
+        generation=GenerationRequest.model_validate(_generation()), context=answer_context,
+        request=request, resolved_scope=scope, binding=binding,
+    )
+    assert call.generation.generation_id != call.generation.answer_id
+    assert call.generation.question != call.generation.prompt
+    assert call.generation.question == "what does the user ask?"
+    bad_calls = [
+        {"generation": _generation(question="")},
+        {"generation": _generation(answer_id="wrong")},
+        {"generation": _generation(session_id="wrong")},
+        {"generation": _generation(scope_revision=99)},
+        {"generation": _generation(inference_revision=99)},
+        {"generation": _generation(binding_id="wrong")},
+        {"generation": _generation(generation_id="answer1")},
+        {"request": _pinned_request(answer_id="other", session_id="s1")},
+        {"context": _pinned_answer_context(scope_revision=99)},
+        {"context": _pinned_answer_context(inference_revision=99)},
+        {"context": _pinned_answer_context(session_id="other")},
+    ]
+    base = {
+        "generation": _generation(), "context": _pinned_answer_context(),
+        "request": pinned_request,
+        "resolved_scope": _scope(), "binding": binding.model_dump(mode="json"),
+    }
+    for patch in bad_calls:
+        candidate = {**base, **patch}
+        with pytest.raises(ValidationError):
+            PinnedAnswerCall.model_validate(candidate)
 
 
 def test_persisted_v1_answers_and_jobs_are_still_decoded_as_v1() -> None:
@@ -204,9 +396,35 @@ def test_turn_segments_reject_cross_scope_answers_and_allow_only_user_questions(
     assert AnswerContext(segments=[segment], current_segment_id="seg1").segments[0] == segment
     assert PinnedAnswerContext(
         session_id="s1", scope_revision=2, inference_revision=4,
-        resolved_scope=parsed.resolved_scope, current_segment_id="seg1", turns=[parsed],
-        carry_user_questions=["still allowed?"],
+        principal_id="p1", answer_id="a1", resolved_scope=parsed.resolved_scope,
+        effective_inference={"selection": {"policy": "local_only"}, "profile_revision": "r1"},
+        access={"principal_id": "p1", "kb_ids": ["kb1"], "allowed_policies": ["local_only"]},
+        current_segment_id="seg1", turns=[parsed], carry_user_questions=["still allowed?"],
     ).carry_user_questions == ["still allowed?"]
+    with pytest.raises(ValidationError):
+        PinnedAnswerContext(
+            session_id="s1", scope_revision=2, inference_revision=4,
+            principal_id="p1", answer_id="a1", resolved_scope=parsed.resolved_scope,
+            effective_inference={"selection": {"policy": "local_only"}, "profile_revision": "r1"},
+            access={"principal_id": "other", "kb_ids": ["kb1"]},
+            current_segment_id="seg1", turns=[parsed],
+        )
+    with pytest.raises(ValidationError):
+        PinnedAnswerContext(
+            session_id="s1", scope_revision=2, inference_revision=4,
+            principal_id="p1", answer_id="a1", resolved_scope=parsed.resolved_scope,
+            effective_inference={"selection": {"policy": "local_only"}, "profile_revision": "r1"},
+            access={"principal_id": "p1", "kb_ids": ["kb-other"]},
+            current_segment_id="seg1", turns=[parsed],
+        )
+    with pytest.raises(ValidationError):
+        PinnedAnswerContext(
+            session_id="s1", scope_revision=2, inference_revision=4,
+            principal_id="p1", resolved_scope=parsed.resolved_scope,
+            effective_inference={"selection": {"policy": "local_only"}},
+            access={"principal_id": "p1", "kb_ids": ["kb1"]},
+            current_segment_id="seg1", turns=[parsed],
+        )
     with pytest.raises(ValidationError):
         HistorySegment(segment_id="seg2", resolved_scope=parsed.resolved_scope, turns=[parsed])
     with pytest.raises(ValidationError):

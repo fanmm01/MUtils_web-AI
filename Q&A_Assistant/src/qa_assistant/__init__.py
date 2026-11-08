@@ -7,6 +7,7 @@ from .generation import GroundedGenerator, SentenceBuffer
 from .model_binding import InferenceBindingValidator
 from .retrieval import FederatedRetriever, HybridRetriever
 from .routing import KnowledgeRouter
+from .selection_retrieval import SelectedRetrieval
 from .service import QAService
 
 __all__ = [
@@ -20,5 +21,6 @@ __all__ = [
     "InferenceBindingValidator",
     "KnowledgeRouter",
     "QAService",
+    "SelectedRetrieval",
     "SentenceBuffer",
 ]

@@ -1,0 +1,562 @@
+"""Model runtime orchestration for A1: discovery, catalog, inference profiles.
+
+The service composes the frozen ports over the SQLite model repositories and the
+Ollama adapter. Construction never touches the network: only an explicit
+``discover`` call probes allow-listed endpoints, and ordinary listing reads
+persisted observations. Installation is preview → explicit confirmation →
+worker pull; nothing is downloaded by an ordinary request.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from qa_contracts.errors import (
+    ModelChanged,
+    NotFound,
+    PermissionDenied,
+    ProviderUnavailable,
+)
+from qa_contracts.models import (
+    AccessScope,
+    DiscoveryReport,
+    DiscoveryRequest,
+    InferencePolicy,
+    InferenceProfile,
+    ModelQuery,
+    ModelRef,
+    ProfileSummary,
+    PutInferenceProfile,
+    RuntimeStatus,
+)
+from qa_infrastructure.ollama import (
+    InferenceGuard,
+    OllamaDiscovery,
+    OllamaInstaller,
+    OllamaRuntime,
+)
+
+from .container import Container
+
+
+class ModelRuntimeService:
+    """Application-layer wiring between routes and the model ports."""
+
+    def __init__(
+        self,
+        *,
+        repository: object,
+        call_repository: object,
+        runtime: OllamaRuntime,
+        discovery: OllamaDiscovery,
+        installer: OllamaInstaller,
+        guard: InferenceGuard,
+        targets: list,
+        jobs: object | None = None,
+    ) -> None:
+        self._repository = repository
+        self._calls = call_repository
+        self._runtime = runtime
+        self._discovery = discovery
+        self._installer = installer
+        self._guard = guard
+        self._targets = list(targets)
+        self._jobs = jobs
+
+    @classmethod
+    def from_container(cls, container: Container) -> ModelRuntimeService | None:
+        settings = container.settings
+        if not settings.runtime_endpoints or container.model_repository is None:
+            return None
+        targets = [target for target in settings.runtime_targets if target.configured]
+        runtime = OllamaRuntime(
+            targets=targets,
+            endpoints=settings.runtime_endpoints,
+        )
+        # The guard enforces the server's own policy allow-list. Building it
+        # without an AccessScope left the allow-list branch unreachable, so a
+        # direct runtime caller could pass a policy the server never granted.
+        guard = InferenceGuard(
+            targets=targets,
+            runtime=runtime,
+            access=AccessScope(
+                principal_id="server",
+                kb_ids=[],
+                can_manage_kb=False,
+                can_manage_models=False,
+                allowed_policies=[InferencePolicy.LOCAL_ONLY],
+                allowed_profile_ids=[],
+            ),
+        )
+        runtime.set_guard(guard)
+        discovery = OllamaDiscovery(
+            targets=targets,
+            endpoints=settings.runtime_endpoints,
+            runtime=runtime,
+        )
+        installer = OllamaInstaller(
+            targets=targets,
+            endpoints=settings.runtime_endpoints,
+            # Reconcile needs catalog access; without the runtime it can only
+            # ever answer "unknown" and resumed installs would never resolve.
+            runtime=runtime,
+        )
+        return cls(
+            repository=container.model_repository,
+            call_repository=container.model_call_repository,
+            runtime=runtime,
+            discovery=discovery,
+            installer=installer,
+            guard=guard,
+            targets=targets,
+            jobs=container.jobs,
+        )
+
+    async def discover(
+        self, request: DiscoveryRequest, access: AccessScope
+    ) -> DiscoveryReport:
+        if not access.can_manage_models:
+            raise PermissionDenied("model discovery")
+        report = await self._discovery.discover(request, self._targets, access)
+        await self._repository.save_discovery(report)
+        # Enumerate and persist the observed catalog for each probed target so
+        # ordinary listing stays offline; the report itself keeps only statuses.
+        from qa_contracts.models import ModelQuery
+
+        for status in report.runtimes:
+            from qa_contracts.models import RuntimeTarget
+
+            target = next(
+                (item for item in self._targets if item.target_id == status.target_id),
+                None,
+            )
+            if target is None or status.running != "present":
+                continue
+            del RuntimeTarget
+            observed = await self._runtime.list_models(target, ModelQuery())
+            for model in observed:
+                await self._repository.save_model(model)
+        return report
+
+    async def list_runtimes(self) -> list[RuntimeStatus]:
+        return await self._repository.list_runtimes()
+
+    async def list_models(self, query: ModelQuery):
+        return await self._repository.list_models(query)
+
+    async def get_model(self, model_id: str) -> ModelRef:
+        return await self._repository.get_model(model_id)
+
+    def follow(self, handle: object):
+        return self._installer.follow(handle)
+
+    async def cancel_install(self, handle: object):
+        """Ask the installer to stop a transfer; never invent a clean stop."""
+        return await self._installer.cancel(handle)
+
+    async def reconcile_install(self, handle: object):
+        """Re-read transfer state after a restart; unknown is a valid answer."""
+        from qa_contracts.models import InstallPlan
+
+        plan = InstallPlan(
+            preview_id="reconcile",
+            target_id=getattr(handle, "target_id", ""),
+            model_ref=getattr(handle, "model_ref", ""),
+        )
+        return await self._installer.reconcile(plan, handle)
+
+    async def resume_install(self, plan: object, state: object):
+        """Restart an interrupted pull after reconciliation.
+
+        Ollama's pull is content-addressed and skips blobs already present, so
+        re-issuing it continues the transfer; this is the runtime's own
+        continuation semantics, not a fabricated "resume" flag.
+        """
+        return await self._installer.resume(plan, state)
+
+    async def inspect_model(self, model_ref: str):
+        """Re-read the runtime and persist the observed model identity."""
+        from qa_contracts.models import ModelQuery
+
+        target_id = self._targets[0].target_id if self._targets else None
+        if target_id is None:
+            raise ProviderUnavailable("no configured runtime target")
+        target = next(item for item in self._targets if item.target_id == target_id)
+        observed = await self._runtime.list_models(target, ModelQuery(limit=200))
+        match = next((item for item in observed if item.exact_tag == model_ref), None)
+        if match is None:
+            raise ProviderUnavailable("model is not present after transfer")
+        await self._repository.save_model(match)
+        return match
+
+    async def preview_install(self, request, access: AccessScope):
+        if not access.can_manage_models:
+            raise PermissionDenied("model installation")
+        preview = await self._installer.preview(request, self._targets, access)
+        await self._repository.save_preview(preview)
+        return preview
+
+    async def list_profiles(self, access: AccessScope) -> list[ProfileSummary]:
+        if not access.can_manage_models and not access.allowed_profile_ids:
+            raise PermissionDenied("list inference profiles")
+        return (await self._repository.list_profiles(access)).items
+
+    async def get_profile(
+        self, profile_id: str, revision: str | None
+    ) -> InferenceProfile:
+        return await self._repository.get_profile(profile_id, revision)
+
+    async def confirm_install(
+        self, request, access: AccessScope, *, principal_id: str, idempotency_key: str = ""
+    ):
+        """Validate a persisted preview, mint a transfer handle and enqueue the job."""
+        from qa_contracts.models import (
+            InstallConfirmation,
+            InstallPlan,
+        )
+        from qa_contracts.operations import JobCommand, JobKind
+
+        if not access.can_manage_models:
+            raise PermissionDenied("model installation")
+        jobs = getattr(self, "_jobs", None)
+        if jobs is None:
+            from qa_contracts.errors import ProviderUnavailable
+
+            raise ProviderUnavailable("job repository is not wired")
+        if idempotency_key:
+            existing = await jobs.find_by_idempotency(
+                JobKind.MODEL_INSTALL.value, idempotency_key
+            )
+            if existing is not None:
+                payload = await jobs.payload(existing.job_id)
+                if (
+                    payload.get("preview_id") != request.preview_id
+                    or payload.get("preview_hash") != request.preview_hash
+                ):
+                    from qa_contracts.errors import Conflict
+
+                    raise Conflict(
+                        "idempotency key", "reused with a different install confirmation"
+                    )
+                return existing
+        preview = await self._repository.get_preview(request.preview_id)
+        if preview.principal_id != principal_id:
+            raise PermissionDenied("model installation")
+        from qa_contracts.base import utc_now
+        from qa_contracts.models import ModelIdentity, ModelRef
+
+        observed = None
+        if preview.expected_identity is not None:
+            ref = ModelRef(
+                model_id=preview.expected_identity.model_id,
+                runtime_target_id=preview.target_id,
+                exact_tag=preview.expected_identity.exact_tag,
+                identity_status=preview.expected_identity.identity_status,
+                digest=preview.expected_identity.digest,
+            )
+            observed = await self._runtime.inspect(ref)
+        try:
+            preview.assert_confirmable(
+                principal_id,
+                utc_now(),
+                InstallConfirmation(
+                    preview_id=request.preview_id,
+                    preview_hash=request.preview_hash,
+                    confirmed=True,
+                ),
+                observed_identity=(
+                    ModelIdentity(
+                        model_id=observed.model_id,
+                        exact_tag=observed.exact_tag,
+                        digest=observed.digest,
+                        identity_status=observed.identity_status,
+                        runtime_target_id=observed.runtime_target_id,
+                    )
+                    if observed is not None
+                    else None
+                ),
+            )
+        except ModelChanged:
+            raise
+        except ValueError as error:
+            from qa_contracts.errors import Conflict
+
+            raise Conflict("install preview", str(error)) from error
+        plan = InstallPlan(
+            preview_id=preview.preview_id,
+            target_id=preview.target_id,
+            model_ref=preview.model_ref,
+        )
+        handle = await self._installer.start(
+            plan,
+            preview,
+            InstallConfirmation(
+                preview_id=request.preview_id,
+                preview_hash=request.preview_hash,
+                confirmed=True,
+            ),
+            access,
+            "",
+            "",
+        )
+        jobs = getattr(self, "_jobs", None)
+        if jobs is None:
+            from qa_contracts.errors import ProviderUnavailable
+
+            raise ProviderUnavailable("job repository is not wired")
+        # Two confirmations for the same target/model while a transfer is still
+        # active must not start a second pull; return the existing job instead.
+        active = await jobs.list_active(JobKind.MODEL_INSTALL.value)
+        for job in active:
+            payload = await jobs.payload(job.job_id)
+            if (
+                payload.get("target_id") == preview.target_id
+                and payload.get("model_ref") == preview.model_ref
+            ):
+                return job
+        return await jobs.enqueue(
+            JobCommand(
+                kind=JobKind.MODEL_INSTALL,
+                payload={
+                    "preview_id": preview.preview_id,
+                    "preview_hash": request.preview_hash,
+                    "target_id": preview.target_id,
+                    "model_ref": preview.model_ref,
+                    "handle_id": handle.handle_id,
+                },
+                idempotency_key=idempotency_key or None,
+            ),
+            f"install-{preview.preview_id}",
+        )
+
+    async def verify_model(
+        self, model_id: str, roles: list, access: AccessScope
+    ) -> object:
+        """Verify each requested role against the current runtime identity."""
+        from qa_contracts.models import (
+            ExecutionLocation,
+            InferencePolicy,
+            ModelRole,
+            ModelVerification,
+            RoleBinding,
+        )
+
+        if not access.can_manage_models:
+            raise PermissionDenied("verify model")
+        model = await self._repository.get_model(model_id)
+        from qa_contracts.models import ModelIdentity
+
+        identity = ModelIdentity(
+            model_id=model.model_id,
+            exact_tag=model.exact_tag,
+            digest=model.digest,
+            identity_status=model.identity_status,
+            runtime_target_id=model.runtime_target_id,
+        )
+        verified: list = []
+        failed: list = []
+        for role in roles:
+            binding = RoleBinding(
+                role=role,
+                policy=InferencePolicy.LOCAL_ONLY,
+                identity=identity,
+                location=ExecutionLocation.LOCAL,
+                runtime_target_id=model.runtime_target_id,
+            )
+            try:
+                await self._guard.check(binding)
+                if role == ModelRole.EMBEDDER:
+                    await self._runtime.embed(model.exact_tag, ["verify"], binding, dimensions=1)
+                elif role == ModelRole.GENERATOR:
+                    from qa_contracts.answers import GenerationRequest
+
+                    async for _fragment in self._runtime.stream(
+                        GenerationRequest(
+                            generation_id="call_verify_generator",
+                            answer_id="answer_verify",
+                            session_id="session_verify",
+                            scope_revision=0,
+                            inference_revision=0,
+                            binding_id="verify",
+                            question="verify",
+                            prompt="Reply with OK.",
+                            max_tokens=1,
+                        ),
+                        binding,
+                    ):
+                        break
+                verified.append(role)
+            except Exception:
+                failed.append(role)
+        result = ModelVerification(
+            model_id=model_id,
+            target_id=model.runtime_target_id,
+            runtime_version=None,
+            verified_roles=verified,
+            failed_roles=failed,
+        )
+        # The tested identity is storage metadata, not part of the frozen DTO.
+        await self._repository.save_verification(result, model_digest=model.digest)
+        return result
+
+    async def build_binding(self, profile_id: str, active_scopes: list | None = None) -> object:
+        """Materialize one immutable binding from a persisted profile revision.
+
+        When the caller knows which published snapshots may be searched,
+        ``active_scopes`` supplies their pinned embedding profiles; every scope
+        with a vector index gets a ``CandidateEmbedder`` so a real HTTP search or
+        answer can embed its query. Without it the binding contains no embedder
+        and any vector-backed scope fails closed with MODEL_CAPABILITY_MISSING.
+        """
+        from qa_contracts.models import (
+            CandidateEmbedder,
+            ExecutionLocation,
+            InferenceBinding,
+            ModelRole,
+            RoleBinding,
+        )
+
+        profile = await self._repository.get_profile(profile_id, None)
+        roles = []
+        for role, identity in profile.roles.items():
+            runtime_target_id = identity.runtime_target_id
+            if runtime_target_id is None:
+                raise ProviderUnavailable("profile role has no configured runtime target")
+            target = next(
+                (item for item in self._targets if item.target_id == runtime_target_id),
+                None,
+            )
+            if target is None or not target.configured:
+                raise ProviderUnavailable("profile role target is not configured")
+            roles.append(
+                RoleBinding(
+                    role=role,
+                    policy=profile.policy_default,
+                    identity=identity,
+                    location=ExecutionLocation.LOCAL,
+                    runtime_target_id=runtime_target_id,
+                )
+            )
+        candidates: list[CandidateEmbedder] = []
+        if active_scopes is not None:
+            embedder = profile.roles.get(ModelRole.EMBEDDER)
+            if embedder is not None:
+                seen: set[tuple[str, str]] = set()
+                for scope in active_scopes:
+                    fingerprint = getattr(scope, "embedding_fingerprint", None)
+                    if getattr(scope, "vector_index_ref", None) is None or fingerprint is None:
+                        continue
+                    key = (scope.kb_id, scope.version_id)
+                    if key in seen:
+                        continue
+                    # The persisted snapshot pins its own identity; a profile
+                    # embedding a different model/digest cannot query it. Skip
+                    # with an explicit diagnostic instead of disappearing into
+                    # a later MODEL_CAPABILITY_MISSING with no explanation.
+                    if embedder != fingerprint.identity:
+                        import logging
+
+                        logging.getLogger("qa_service.models").warning(
+                            "skipping embedder candidate for %s/%s: snapshot identity"
+                            " %r does not match profile identity %r",
+                            scope.kb_id,
+                            scope.version_id,
+                            fingerprint.identity,
+                            embedder,
+                        )
+                        continue
+                    seen.add(key)
+                    candidates.append(
+                        CandidateEmbedder(
+                            kb_id=scope.kb_id,
+                            version_id=scope.version_id,
+                            fingerprint=fingerprint.fingerprint(),
+                            binding=RoleBinding(
+                                role=ModelRole.EMBEDDER,
+                                policy=profile.policy_default,
+                                identity=embedder,
+                                location=ExecutionLocation.LOCAL,
+                                runtime_target_id=embedder.runtime_target_id,
+                            ),
+                        )
+                    )
+        return InferenceBinding(
+            binding_id=f"binding_{uuid.uuid4().hex}",
+            profile_revision=profile.revision,
+            policy=profile.policy_default,
+            roles=roles,
+            candidate_embedders=candidates,
+        )
+
+    async def put_profile(
+        self,
+        req: PutInferenceProfile,
+        access: AccessScope,
+        profile_id: str | None = None,
+    ) -> InferenceProfile:
+        if not access.can_manage_models:
+            raise PermissionDenied("create inference profile")
+        resolved = profile_id or req.profile_id or f"profile_{uuid.uuid4().hex}"
+        existing: InferenceProfile | None = None
+        try:
+            existing = await self._repository.get_profile(resolved, None)
+        except NotFound:
+            existing = None
+        if existing is None:
+            if req.expected_revision is not None:
+                raise NotFound("inference profile")
+            profile = InferenceProfile(
+                profile_id=resolved,
+                revision=f"rev_{uuid.uuid4().hex}",
+                roles=dict(req.roles),
+                rewriter_enabled=req.rewriter_enabled,
+                policy_default=req.policy_default,
+            )
+            return await self._repository.put_profile(profile, None)
+        return await self._update_profile(resolved, req)
+
+    async def _update_profile(
+        self, profile_id: str, req: PutInferenceProfile
+    ) -> InferenceProfile:
+        expected = req.expected_revision
+        if expected is None:
+            from qa_contracts.errors import ValidationFailed
+
+            raise ValidationFailed(
+                [{"field": "expected_revision", "reason": "is required to update"}]
+            )
+        profile = InferenceProfile(
+            profile_id=profile_id,
+            revision=f"rev_{uuid.uuid4().hex}",
+            roles=dict(req.roles),
+            rewriter_enabled=req.rewriter_enabled,
+            policy_default=req.policy_default,
+        )
+        return await self._repository.put_profile(profile, expected)
+
+    async def disable_profile(
+        self, profile_id: str, expected_revision: str, access: AccessScope
+    ) -> InferenceProfile:
+        if not access.can_manage_models:
+            raise PermissionDenied("disable inference profile")
+        return await self._repository.disable_profile(profile_id, expected_revision)
+
+    def swap_transport(self, transport: object) -> None:
+        """Test seam: replace the HTTP transport without recreating the guard."""
+        self._runtime.swap_transport(transport)
+        if hasattr(self._installer, "_transport"):
+            self._installer._transport = transport
+
+
+def build_model_runtime(container: Container) -> ModelRuntimeService | None:
+    """Build (or return the cached) runtime service; no DB open, no network.
+
+    A single instance is cached on the container so a swapped test transport
+    and every later request share the same guard and repositories.
+    """
+    existing = container.model_runtime
+    if existing is not None:
+        return existing  # type: ignore[return-value]
+    service = ModelRuntimeService.from_container(container)
+    container.model_runtime = service
+    return service

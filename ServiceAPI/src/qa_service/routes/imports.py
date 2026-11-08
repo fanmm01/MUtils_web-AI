@@ -9,7 +9,6 @@ from fastapi import APIRouter, Header, Request
 
 from qa_contracts.errors import (
     ErrorDetail,
-    FeatureNotImplemented,
     PermissionDenied,
     ValidationFailed,
 )
@@ -26,7 +25,7 @@ from qa_contracts.knowledge import (
     UploadManifest,
 )
 
-from ..deps import ContainerDep, PrincipalDep, services_for
+from ..deps import ContainerDep, PrincipalDep, ScopeDep, services_for
 
 router = APIRouter(tags=["imports"])
 
@@ -106,9 +105,10 @@ async def resolve_import_conflicts(
     body: ResolveImportConflicts,
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> ImportResolution:
-    """P3 Gate wire contract only; the A1 atomic resolver is not implemented."""
+    """Freeze one explicit conflict decision set; it writes no documents."""
     _require_kb(kb_id, body.kb_id)
     if preview_id != body.preview_id:
         raise ValidationFailed([ErrorDetail(field="preview_id", reason="must match the URL")])
@@ -118,30 +118,28 @@ async def resolve_import_conflicts(
         )
     if not principal.is_admin:
         raise PermissionDenied("resolve import conflicts")
-    del container
-    raise FeatureNotImplemented("import conflict resolution")
+    services = await services_for(container)
+    return await services.imports.resolve(body, scope, idempotency_key)
 
 
 @router.post("/v1/kbs/{kb_id}/imports", response_model=ChangeReceipt, status_code=202)
 async def import_documents(
-    kb_id: str, body: ImportRequest, container: ContainerDep
+    kb_id: str, body: ImportRequest, container: ContainerDep, scope: ScopeDep
 ) -> ChangeReceipt:
     _require_kb(kb_id, body.kb_id)
-    if body.resolution_id is not None:
-        raise FeatureNotImplemented("import conflict resolution")
     services = await services_for(container)
     manifest = await _manifest_for(services, body)
-    job = await services.imports.apply(body, manifest)
+    job = await services.imports.apply(body, manifest, scope)
     return ChangeReceipt(kb_id=kb_id, job_id=job.job_id, requires_publish=True)
 
 
 @router.post("/v1/sources/{source_id}/sync", response_model=ChangeReceipt, status_code=202)
 async def sync_source(
-    source_id: str, body: Selection, container: ContainerDep
+    source_id: str, body: Selection, container: ContainerDep, scope: ScopeDep
 ) -> ChangeReceipt:
     services = await services_for(container)
     source = await services.sources.get(source_id)
-    job = await services.imports.sync(source, body)
+    job = await services.imports.sync(source, body, scope)
     return ChangeReceipt(
         kb_id=source.kb_id, job_id=job.job_id, requires_publish=True
     )

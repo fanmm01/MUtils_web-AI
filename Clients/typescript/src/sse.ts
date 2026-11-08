@@ -152,7 +152,8 @@ function isTerminal(event: SSEEvent): boolean {
   return (
     event.event === "job.completed" ||
     event.event === "job.failed" ||
-    event.event === "job.cancelled"
+    event.event === "job.cancelled" ||
+    event.event === "job.outcome_unknown"
   );
 }
 

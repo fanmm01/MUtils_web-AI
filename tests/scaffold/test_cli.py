@@ -52,6 +52,34 @@ def test_help_lists_management_qa_and_model_commands() -> None:
         assert command in models_help.output
 
 
+def test_content_help_lists_import_resolve() -> None:
+    result = runner.invoke(app, ["content", "--help"])
+    assert result.exit_code == 0
+    assert "import-resolve" in result.output
+
+
+def test_import_resolve_requires_idempotency_key() -> None:
+    result = runner.invoke(
+        app,
+        [
+            "content",
+            "import-resolve",
+            "--kb",
+            "kb1",
+            "--source",
+            "src1",
+            "--preview-id",
+            "p1",
+            "--preview-hash",
+            "h1",
+            "--decisions-json",
+            "[]",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "idempotency" in result.output.lower()
+
+
 def test_install_has_no_bypass_confirmation_command() -> None:
     """There is no command that downloads a model without a preview reference."""
     result = runner.invoke(app, ["models", "--help"])
@@ -173,3 +201,42 @@ def test_search_sends_selection_and_policy(monkeypatch: pytest.MonkeyPatch) -> N
     assert body["selection"]["targets"][1] == {"kb_id": "kb_ops"}
     assert body["inference"] == {"profile_id": "local", "policy": "local_only"}
     assert recorded[-1]["headers"]["idempotency-key"] == "key-1"
+
+
+def test_jobs_resume_help_and_arguments() -> None:
+    result = runner.invoke(app, ["jobs", "resume", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "resume" in result.output.lower()
+
+
+def test_feedback_commands_are_exposed() -> None:
+    for name in ("submit", "issues", "issue", "resolve", "retest"):
+        result = runner.invoke(app, ["feedback", name, "--help"])
+        assert result.exit_code == 0, (name, result.output)
+
+
+def test_feedback_resolve_sends_expected_revision(monkeypatch) -> None:
+    """The CLI must forward the CAS token instead of silently resolving blind."""
+    import qa_cli.main as cli
+
+    captured: dict = {}
+
+    class FakeClient:
+        def resolve_issue(self, issue_id, body):
+            captured["args"] = (issue_id, body)
+            return {"issue_id": issue_id, **body}
+
+    monkeypatch.setattr(cli, "_client", lambda ctx: FakeClient())
+    result = runner.invoke(
+        app,
+        [
+            "feedback", "resolve", "issue_1",
+            "--expected-revision", "3",
+            "--note", "补库后复核",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    issue_id, body = captured["args"]
+    assert issue_id == "issue_1"
+    assert body["expected_revision"] == 3
+    assert body["note"] == "补库后复核"

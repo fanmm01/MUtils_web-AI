@@ -1,0 +1,82 @@
+{
+  "report_version": 1,
+  "report_id": "report_fixture_1",
+  "dataset": {
+    "manifest_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "cases_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "qrels_hash": null,
+    "split": "smoke",
+    "licensed": false,
+    "case_count": 2
+  },
+  "scope": {
+    "published_versions": {"kb_product": "ver_1"},
+    "embedding_fingerprints": [],
+    "profile_revisions": [],
+    "model_digests": [],
+    "policy": "local_only",
+    "mode": "keyword"
+  },
+  "environment": {
+    "os": "windows-11",
+    "python": "3.12",
+    "runtime_version": null,
+    "started_at": "2026-11-08T00:00:00Z",
+    "finished_at": "2026-11-08T00:00:01Z",
+    "live": false
+  },
+  "summary": {
+    "answered_cases": 1,
+    "unanswerable_cases": 1,
+    "positive_recall": [{"k": 10, "value": 1.0}],
+    "mrr_at_10": 1.0,
+    "ndcg_at_10": 1.0,
+    "required_kb_recall": 1.0,
+    "citation_mechanical_validity": 1.0,
+    "refusal_accuracy": 1.0,
+    "latency_p50_ms": 12.0,
+    "latency_p95_ms": 20.0
+  },
+  "cases": [
+    {
+      "case_id": "case_answerable_1",
+      "question": "安装步骤是什么？",
+      "answerable": true,
+      "required_kb_ids": ["kb_product"],
+      "predicted_kb_ids": ["kb_product"],
+      "retrieved": [
+        {
+          "kb_id": "kb_product",
+          "version_id": "ver_1",
+          "revision_id": "rev_1",
+          "chunk_id": "chunk_1",
+          "locator": "install.md#L1-L3",
+          "score": 0.9,
+          "quote": null
+        }
+      ],
+      "answer_text": "运行安装程序。",
+      "citation_ids": ["chunk_1"],
+      "refused": false,
+      "failure_category": "none",
+      "latency_ms": 12.0,
+      "notes": ""
+    },
+    {
+      "case_id": "case_unanswerable_1",
+      "question": "支持哪些云厂商？",
+      "answerable": false,
+      "required_kb_ids": [],
+      "predicted_kb_ids": [],
+      "retrieved": [],
+      "answer_text": "",
+      "citation_ids": [],
+      "refused": true,
+      "failure_category": "none",
+      "latency_ms": 20.0,
+      "notes": ""
+    }
+  ],
+  "skipped": [],
+  "withheld_reason": ""
+}

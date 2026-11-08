@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+
 from fastapi import APIRouter, Request
+from fastapi.responses import StreamingResponse
 
 from qa_contracts.answers import (
     Answer,
+    AnswerHandle,
+    AnswerTerminal,
     AskRequest,
     AskResponse,
     CitationDetail,
@@ -16,47 +22,115 @@ from qa_contracts.answers import (
     SubmitAnswer,
     Turn,
 )
+from qa_contracts.errors import ErrorDetail, ValidationFailed
 from qa_contracts.selection import SessionSelection, UpdateSessionSelection
 
-from ..deps import ContainerDep, PrincipalDep, read_idempotency_key
-from ..services import not_implemented
+from ..deps import (
+    ContainerDep,
+    PrincipalDep,
+    ScopeDep,
+    read_idempotency_key,
+    services_for,
+)
 
 router = APIRouter(tags=["answers"])
+
+#: Live SSE polls persisted events; kept short so a delta reaches the client
+#: promptly without busy-waiting on SQLite.
+SSE_POLL_SECONDS = 0.1
+#: An idle stream emits a comment rather than inventing a terminal event.
+SSE_IDLE_SECONDS = 15.0
 
 
 @router.post("/v1/search", response_model=SearchResult)
 async def search(
-    body: SearchRequest, container: ContainerDep, principal: PrincipalDep
+    body: SearchRequest,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> SearchResult:
-    return await not_implemented(container, "search", principal, body)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.search(body, principal, scope)
 
 
 @router.post("/v1/ask", response_model=AskResponse)
 async def ask(
-    body: AskRequest, request: Request, container: ContainerDep, principal: PrincipalDep
+    body: AskRequest,
+    request: Request,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> AskResponse:
-    return await not_implemented(container, "ask", principal, body, read_idempotency_key(request))
+    services = await services_for(container)
+    assert services.conversations is not None
+    session_id = body.session_id
+    if session_id is None:
+        created = await services.conversations.create(
+            CreateSession(selection=body.selection, inference=body.inference), principal
+        )
+        session_id = created.session_id
+    accepted = await services.conversations.accept(
+        session_id,
+        SubmitAnswer(
+            question=body.question,
+            selection=body.selection,
+            inference=body.inference,
+        ),
+        principal,
+        scope,
+        key=read_idempotency_key(request),
+    )
+    if accepted.status != AnswerTerminal.PENDING:
+        return AskResponse(answer=accepted)
+    # ``wait_seconds`` is a bound, not a promise: run in the background and give
+    # the caller either the finished answer or a durable handle to poll/stream.
+    services.conversations.start(accepted.answer_id, scope)
+    deadline = asyncio.get_running_loop().time() + body.wait_seconds
+    while asyncio.get_running_loop().time() < deadline:
+        current = await services.conversations.get_answer(accepted.answer_id, principal)
+        if current.status != AnswerTerminal.PENDING:
+            return AskResponse(answer=current)
+        await asyncio.sleep(0.05)
+    current = await services.conversations.get_answer(accepted.answer_id, principal)
+    if current.status != AnswerTerminal.PENDING:
+        return AskResponse(answer=current)
+    return AskResponse(
+        handle=AnswerHandle(
+            answer_id=accepted.answer_id,
+            session_id=session_id,
+            status=current.status,
+            poll_url=f"/v1/answers/{accepted.answer_id}",
+            events_url=f"/v1/answers/{accepted.answer_id}/events",
+        )
+    )
 
 
 @router.post("/v1/sessions", response_model=Session, status_code=201)
 async def create_session(
     body: CreateSession, container: ContainerDep, principal: PrincipalDep
 ) -> Session:
-    return await not_implemented(container, "sessions", principal, body)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.create(body, principal)
 
 
 @router.get("/v1/sessions/{session_id}/history", response_model=list[Turn])
 async def history(
     session_id: str, container: ContainerDep, principal: PrincipalDep
 ) -> list[Turn]:
-    return await not_implemented(container, "sessions", principal, session_id)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.history(session_id, principal)
 
 
 @router.get("/v1/sessions/{session_id}/selection", response_model=SessionSelection)
 async def get_session_selection(
     session_id: str, container: ContainerDep, principal: PrincipalDep
 ) -> SessionSelection:
-    return await not_implemented(container, "selection", principal, session_id)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.get_selection(session_id, principal)
 
 
 @router.patch("/v1/sessions/{session_id}/selection", response_model=SessionSelection)
@@ -66,7 +140,9 @@ async def update_session_selection(
     container: ContainerDep,
     principal: PrincipalDep,
 ) -> SessionSelection:
-    return await not_implemented(container, "selection", principal, session_id, body)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.update_selection(session_id, body, principal)
 
 
 @router.post("/v1/sessions/{session_id}/answers", response_model=AskResponse, status_code=202)
@@ -76,41 +152,72 @@ async def submit_answer(
     request: Request,
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> AskResponse:
-    return await not_implemented(
-        container, "ask", principal, session_id, body, read_idempotency_key(request)
+    """Accept an answer and generate it in the background.
+
+    The 202 response is a durable ``pending`` answer. ``GET /v1/answers/{id}/events``
+    streams persisted events live until one terminal event arrives, and a
+    reconnect with ``Last-Event-ID`` resumes without re-running generation.
+    """
+    services = await services_for(container)
+    assert services.conversations is not None
+    answer = await services.conversations.accept(
+        session_id,
+        body,
+        principal,
+        scope,
+        key=read_idempotency_key(request),
     )
+    if answer.status == AnswerTerminal.PENDING:
+        services.conversations.start(answer.answer_id, scope)
+    return AskResponse(answer=answer)
 
 
 @router.get("/v1/answers/{answer_id}", response_model=Answer)
 async def get_answer(
     answer_id: str, container: ContainerDep, principal: PrincipalDep
 ) -> Answer:
-    return await not_implemented(container, "ask", principal, answer_id)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.get_answer(answer_id, principal)
 
 
 @router.post("/v1/answers/{answer_id}/cancel", response_model=Answer)
 async def cancel_answer(
     answer_id: str, container: ContainerDep, principal: PrincipalDep
 ) -> Answer:
-    return await not_implemented(container, "ask", principal, answer_id)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.cancel(answer_id, principal)
 
 
 @router.get(
     "/v1/answers/{answer_id}/citations/{citation_id}", response_model=CitationDetail
 )
 async def get_citation(
-    answer_id: str, citation_id: str, container: ContainerDep, principal: PrincipalDep
+    answer_id: str,
+    citation_id: str,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> CitationDetail:
-    return await not_implemented(container, "ask", principal, answer_id, citation_id)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.get_citation(
+        answer_id, citation_id, principal, scope
+    )
 
 
 @router.get(
     "/v1/answers/{answer_id}/events",
     responses={
         200: {
-            "description": "Reserved P3 answer SSE; this build returns 501",
-            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+            "description": "Persisted answer event replay (JSON) or SSE replay",
+            "content": {
+                "application/json": {"schema": {"type": "array"}},
+                "text/event-stream": {"schema": {"type": "string"}},
+            },
         }
     },
 )
@@ -119,7 +226,74 @@ async def answer_events(
     request: Request,
     container: ContainerDep,
     principal: PrincipalDep,
-) -> None:
-    # Pre-flight check happens before the stream opens; SSE itself is P3.
-    del request
-    return await not_implemented(container, "ask", principal, answer_id)
+):
+    services = await services_for(container)
+    assert services.conversations is not None
+    after = 0
+    header = request.headers.get("Last-Event-ID")
+    if header:
+        try:
+            after = int(header)
+        except ValueError as exc:
+            raise ValidationFailed(
+                [ErrorDetail(field="Last-Event-ID", reason="must be an integer")]
+            ) from exc
+    events = await services.conversations.answer_events(answer_id, principal, after)
+    accept = request.headers.get("Accept", "")
+    if "text/event-stream" in accept.lower():
+        async def stream():
+            seen = after
+            pending = list(events)
+            idle_since = asyncio.get_running_loop().time()
+            terminal_seen = False
+            while True:
+                for event in pending:
+                    seen = event.seq
+                    payload = json.dumps(
+                        event.model_dump(mode="json"),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    yield (
+                        f"id: {event.seq}\n"
+                        f"event: {event.event}\n"
+                        f"data: {payload}\n\n"
+                    )
+                    if event.event in {
+                        "answer.completed",
+                        "answer.refused",
+                        "answer.failed",
+                        "answer.cancelled",
+                    }:
+                        terminal_seen = True
+                if terminal_seen:
+                    return
+                answer = await services.conversations.get_answer(answer_id, principal)
+                if answer.status != AnswerTerminal.PENDING:
+                    # The terminal state is durable but its event write may have
+                    # raced; drain one final time and then stop.
+                    pending = await services.conversations.answer_events(
+                        answer_id, principal, seen
+                    )
+                    if pending:
+                        continue
+                    return
+                if asyncio.get_running_loop().time() - idle_since > SSE_IDLE_SECONDS:
+                    # An idle keep-alive comment keeps intermediaries open without
+                    # inventing a terminal event the server has not observed.
+                    idle_since = asyncio.get_running_loop().time()
+                    yield ": keep-alive\n\n"
+                await asyncio.sleep(SSE_POLL_SECONDS)
+                pending = await services.conversations.answer_events(
+                    answer_id, principal, seen
+                )
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    return [
+        {"id": event.seq, "event": event.event, "data": event.model_dump(mode="json")}
+        for event in events
+    ]

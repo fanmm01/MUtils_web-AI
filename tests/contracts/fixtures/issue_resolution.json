@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "method": "PATCH",
+  "path": "/v1/issues/issue_1",
+  "headers": {},
+  "body": {
+    "status": "resolved",
+    "note": "补库后原题复测通过",
+    "expected_revision": 1,
+    "linked_version_id": "ver_2",
+    "linked_revision_id": "rev_2",
+    "retest_answer_id": "answer_2"
+  }
+}

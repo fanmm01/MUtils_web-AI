@@ -1,0 +1,26 @@
+{
+  "corpus_id": "synthetic-protocol-fixture",
+  "license_approved": true,
+  "documents": [
+    {
+      "document_key": "doc_install",
+      "kb_id": "kb_product",
+      "path": "docs/install.md",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "format": "md",
+      "version_id": "ver_product_1",
+      "license": "synthetic fixture authored for protocol tests (not business corpus)",
+      "group": "source_product_docs"
+    },
+    {
+      "document_key": "doc_faq",
+      "kb_id": "kb_faq",
+      "path": "docs/faq.md",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "format": "md",
+      "version_id": "ver_faq_1",
+      "license": "synthetic fixture authored for protocol tests (not business corpus)",
+      "group": "source_faq_docs"
+    }
+  ]
+}

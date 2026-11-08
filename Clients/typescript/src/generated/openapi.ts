@@ -334,14 +334,38 @@ export interface paths {
         };
         /**
          * Job Events
-         * @description Persisted event replay as JSON.
-         *
-         *     The streaming form is P3; until then a client can poll this endpoint and get
-         *     the same persisted events with stable sequence numbers.
+         * @description Persisted event replay as JSON, or SSE when negotiated.
          */
         get: operations["job_events_v1_jobs__job_id__events_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/jobs/{job_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Job
+         * @description Continue an install whose outcome is unknown after a worker or cancel.
+         *
+         *     Ollama exposes no transfer-status endpoint, so the only safe continuation is:
+         *     reconcile against the runtime catalog, and if the model is already present
+         *     mark the old job completed; otherwise issue a new pull. Ollama's pull skips
+         *     content-addressed blobs it already holds, so the new pull continues from the
+         *     missing layers instead of re-downloading finished ones. A job whose outcome
+         *     is not ``outcome_unknown`` cannot be resumed.
+         */
+        post: operations["resume_job_v1_jobs__job_id__resume_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -448,7 +472,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve Import Conflicts
-         * @description P3 Gate wire contract only; the A1 atomic resolver is not implemented.
+         * @description Freeze one explicit conflict decision set; it writes no documents.
          */
         post: operations["resolve_import_conflicts_v1_kbs__kb_id__imports__preview_id__resolve_post"];
         delete?: never;
@@ -793,7 +817,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Submit Answer */
+        /**
+         * Submit Answer
+         * @description Accept an answer and generate it in the background.
+         *
+         *     The 202 response is a durable ``pending`` answer. ``GET /v1/answers/{id}/events``
+         *     streams persisted events live until one terminal event arrives, and a
+         *     reconnect with ``Last-Event-ID`` resumes without re-running generation.
+         */
         post: operations["submit_answer_v1_sessions__session_id__answers_post"];
         delete?: never;
         options?: never;
@@ -1018,7 +1049,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Issue Ticket */
+        /**
+         * Issue Ticket
+         * @description Mint a short-lived ticket bound to the caller's already-authorized scope.
+         *
+         *     The ticket never widens permissions: it lists the server-derived KB and
+         *     profile sets only, expires quickly, and carries no provider URL or secret.
+         *     Issuing it is a real operation when the database is open; it does not probe
+         *     or call any model runtime.
+         */
         post: operations["issue_ticket_v1_widget_tickets_post"];
         delete?: never;
         options?: never;
@@ -1206,6 +1245,8 @@ export interface components {
             locator?: components["schemas"]["Locator"] | null;
             /** Quote */
             quote: string;
+            /** Revision Digest */
+            revision_digest: string;
             /** Revision Id */
             revision_id: string;
             /** Version Id */
@@ -1392,6 +1433,8 @@ export interface components {
         Feedback: {
             /** Answer Id */
             answer_id: string;
+            /** Answer Revision Id */
+            answer_revision_id?: string | null;
             /**
              * Comment
              * @default
@@ -1407,10 +1450,19 @@ export interface components {
             /** Principal Id */
             principal_id: string;
             /**
+             * Question
+             * @default
+             */
+            question?: string;
+            /**
              * Rating
              * @enum {string}
              */
             rating: "like" | "dislike";
+            /** Request Hash */
+            request_hash?: string | null;
+            /** @default user_dislike */
+            source?: components["schemas"]["FeedbackSource"];
         };
         /** FeedbackInput */
         FeedbackInput: {
@@ -1419,12 +1471,20 @@ export interface components {
              * @default
              */
             comment?: string;
+            /** Idempotency Key */
+            idempotency_key?: string | null;
             /**
              * Rating
              * @enum {string}
              */
             rating: "like" | "dislike";
         };
+        /**
+         * FeedbackSource
+         * @description How the feedback/issue originated; never inferred from the client.
+         * @enum {string}
+         */
+        FeedbackSource: "user_dislike" | "refused_answer" | "manual_report";
         /**
          * ForkDocument
          * @description Fork the manual copy; server allocates the new document ID.
@@ -1474,14 +1534,18 @@ export interface components {
         HistoryPolicy: "reset_on_scope_change" | "carry_user_questions";
         /**
          * Hit
-         * @description One retrieved chunk; provenance is always per-knowledge-base.
+         * @description One retrieved chunk; identity hashes bind evidence to an immutable revision.
          */
         Hit: {
             /** Chunk Id */
             chunk_id: string;
+            /** Content Hash */
+            content_hash: string;
             /** Kb Id */
             kb_id: string;
             locator?: components["schemas"]["Locator"] | null;
+            /** Revision Id */
+            revision_id: string;
             /** Score */
             score: number;
             /** Text */
@@ -1714,15 +1778,27 @@ export interface components {
             /** Target Id */
             target_id: string;
         };
-        /** Issue */
+        /**
+         * Issue
+         * @description A recorded problem that must stay traceable to the original answer.
+         *
+         *     ``answer_id``/``question`` are immutable provenance. Status may move
+         *     ``open -> linked -> resolved`` (and back to ``open`` when a resolution is
+         *     withdrawn); ``revision`` is the optimistic-concurrency token every update
+         *     must present.
+         */
         Issue: {
             /** Answer Id */
             answer_id: string;
+            /** Assigned Principal Id */
+            assigned_principal_id?: string | null;
             /**
              * Created At
              * Format: date-time
              */
             created_at?: string;
+            /** Feedback Id */
+            feedback_id?: string | null;
             /** Issue Id */
             issue_id: string;
             /** Linked Revision Id */
@@ -1731,18 +1807,41 @@ export interface components {
             linked_version_id?: string | null;
             /** Question */
             question: string;
+            /**
+             * Resolution Note
+             * @default
+             */
+            resolution_note?: string;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolved By */
+            resolved_by?: string | null;
+            /** Retest Answer Id */
+            retest_answer_id?: string | null;
+            /** Retest Requested At */
+            retest_requested_at?: string | null;
             /** Revision */
             revision: number;
+            /** @default user_dislike */
+            source?: components["schemas"]["FeedbackSource"];
             /** @default open */
             status?: components["schemas"]["IssueStatus"];
         };
         /** IssueResolution */
         IssueResolution: {
+            /** Expected Revision */
+            expected_revision?: number | null;
+            /** Linked Revision Id */
+            linked_revision_id?: string | null;
+            /** Linked Version Id */
+            linked_version_id?: string | null;
             /**
              * Note
              * @default
              */
             note?: string;
+            /** Retest Answer Id */
+            retest_answer_id?: string | null;
             /**
              * Status
              * @default resolved
@@ -1818,10 +1917,11 @@ export interface components {
         };
         /**
          * JobEventEnvelope
-         * @description P2 JSON replay; distinct from the future SSE representation.
+         * @description P2 JSON replay; the SSE representation is emitted separately on the same URL.
          */
         JobEventEnvelope: {
-            data: components["schemas"]["JobEvent"];
+            /** Data */
+            data: components["schemas"]["JobEvent"] | components["schemas"]["JobEventV2"];
             /** Event */
             event: string;
             /** Id */
@@ -1832,6 +1932,42 @@ export interface components {
          * @enum {string}
          */
         JobEventType: "job.accepted" | "job.progress" | "job.completed" | "job.failed" | "job.cancelled";
+        /**
+         * JobEventV2
+         * @description New install/recovery states never overload the persisted v1 event enum.
+         */
+        JobEventV2: {
+            /** Bytes Downloaded */
+            bytes_downloaded?: number | null;
+            /** Diagnostic */
+            diagnostic?: string | null;
+            /**
+             * Event
+             * @enum {string}
+             */
+            event: "job.accepted" | "job.progress" | "job.cancel_requested" | "job.outcome_unknown" | "job.completed" | "job.failed" | "job.cancelled";
+            /** Job Id */
+            job_id: string;
+            /** Phase */
+            phase?: string | null;
+            /** Progress */
+            progress?: number | null;
+            /**
+             * Schema Version
+             * @default 2
+             * @constant
+             */
+            schema_version?: 2;
+            /** Seq */
+            seq: number;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp?: string;
+            /** Total Bytes */
+            total_bytes?: number | null;
+        };
         /** JobFileDiagnostic */
         JobFileDiagnostic: {
             /**
@@ -2240,6 +2376,8 @@ export interface components {
         };
         /** RetestRequest */
         RetestRequest: {
+            /** Expected Issue Revision */
+            expected_issue_revision?: number | null;
             inference?: components["schemas"]["InferenceSelection"] | null;
             /** Selection */
             selection?: (components["schemas"]["ExplicitSelection"] | components["schemas"]["AutoSelection"]) | null;
@@ -2674,6 +2812,22 @@ export interface components {
             /** Right */
             right: string;
         };
+        /** WidgetTicket */
+        WidgetTicket: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Kb Ids */
+            kb_ids?: string[];
+            /** Profile Ids */
+            profile_ids?: string[];
+            /** Session Id */
+            session_id?: string | null;
+            /** Ticket */
+            ticket: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -2711,6 +2865,7 @@ export type ExecutionLocation = components['schemas']['ExecutionLocation'];
 export type ExplicitSelection = components['schemas']['ExplicitSelection'];
 export type Feedback = components['schemas']['Feedback'];
 export type FeedbackInput = components['schemas']['FeedbackInput'];
+export type FeedbackSource = components['schemas']['FeedbackSource'];
 export type ForkDocument = components['schemas']['ForkDocument'];
 export type HTTPValidationError = components['schemas']['HTTPValidationError'];
 export type Health = components['schemas']['Health'];
@@ -2735,6 +2890,7 @@ export type Job = components['schemas']['Job'];
 export type JobEvent = components['schemas']['JobEvent'];
 export type JobEventEnvelope = components['schemas']['JobEventEnvelope'];
 export type JobEventType = components['schemas']['JobEventType'];
+export type JobEventV2 = components['schemas']['JobEventV2'];
 export type JobFileDiagnostic = components['schemas']['JobFileDiagnostic'];
 export type JobKind = components['schemas']['JobKind'];
 export type JobState = components['schemas']['JobState'];
@@ -2798,6 +2954,7 @@ export type UseSource = components['schemas']['UseSource'];
 export type ValidationError = components['schemas']['ValidationError'];
 export type VerifyModelRequest = components['schemas']['VerifyModelRequest'];
 export type VersionDiff = components['schemas']['VersionDiff'];
+export type WidgetTicket = components['schemas']['WidgetTicket'];
 export type $defs = Record<string, never>;
 export interface operations {
     health_healthz_get: {
@@ -3359,13 +3516,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Reserved P3 answer SSE; this build returns 501 */
+            /** @description Persisted answer event replay (JSON) or SSE replay */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": unknown[];
                     "text/event-stream": string;
                 };
             };
@@ -5411,15 +5568,127 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Persisted JSON replay; SSE is not yet implemented */
+            /** @description Persisted JSON replay, or SSE when Accept negotiates it */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["JobEventEnvelope"][];
-                    /** @description Reserved for negotiated P3 SSE; currently returns 501 */
+                    /** @description SSE replay of persisted events; Last-Event-ID resumes */
                     "text/event-stream": string;
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
+    resume_job_v1_jobs__job_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
                 };
             };
             /** @description Error response */
@@ -11239,7 +11508,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["WidgetTicket"];
                 };
             };
             /** @description Error response */

@@ -16,8 +16,7 @@ from qa_contracts.operations import (
     RetestRequest,
 )
 
-from ..deps import ContainerDep, PrincipalDep
-from ..services import not_implemented
+from ..deps import ContainerDep, PrincipalDep, ScopeDep, services_for
 
 router = APIRouter(tags=["feedback"])
 
@@ -26,7 +25,9 @@ router = APIRouter(tags=["feedback"])
 async def submit_feedback(
     answer_id: str, body: FeedbackInput, container: ContainerDep, principal: PrincipalDep
 ) -> Feedback:
-    return await not_implemented(container, "feedback", principal, answer_id, body)
+    services = await services_for(container)
+    assert services.feedback is not None
+    return await services.feedback.submit(answer_id, body, principal)
 
 
 @router.get("/v1/issues", response_model=list[Issue])
@@ -35,23 +36,36 @@ async def list_issues(
     container: ContainerDep,
     principal: PrincipalDep,
 ) -> list[Issue]:
-    return await not_implemented(container, "feedback", principal, query)
+    services = await services_for(container)
+    assert services.feedback is not None
+    return await services.feedback.list(query, principal)
 
 
 @router.get("/v1/issues/{issue_id}", response_model=Issue)
 async def get_issue(issue_id: str, container: ContainerDep, principal: PrincipalDep) -> Issue:
-    return await not_implemented(container, "feedback", principal, issue_id)
+    services = await services_for(container)
+    assert services.feedback is not None
+    return await services.feedback.get(issue_id, principal)
 
 
 @router.patch("/v1/issues/{issue_id}", response_model=Issue)
 async def resolve_issue(
     issue_id: str, body: IssueResolution, container: ContainerDep, principal: PrincipalDep
 ) -> Issue:
-    return await not_implemented(container, "feedback", principal, issue_id, body)
+    services = await services_for(container)
+    assert services.feedback is not None
+    return await services.feedback.resolve(issue_id, body, principal)
 
 
 @router.post("/v1/issues/{issue_id}/retest", response_model=AskResponse, status_code=202)
 async def retest_issue(
-    issue_id: str, body: RetestRequest, container: ContainerDep, principal: PrincipalDep
+    issue_id: str,
+    body: RetestRequest,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> AskResponse:
-    return await not_implemented(container, "feedback", principal, issue_id, body)
+    services = await services_for(container)
+    assert services.feedback is not None
+    answer = await services.feedback.retest(issue_id, body, principal, scope)
+    return AskResponse(answer=answer)

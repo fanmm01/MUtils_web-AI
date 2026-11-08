@@ -9,7 +9,7 @@ import pytest
 
 from qa_client import Client, QAError
 from qa_client.files import collect_upload, upload_directory
-from qa_client.sse import decode_sse, resume_cursor
+from qa_client.sse import SSEEvent, decode_sse, resume_cursor
 
 
 def _client(handler) -> Client:
@@ -207,6 +207,90 @@ def test_upload_rejects_missing_requested_files(tmp_path) -> None:
         collect_upload(root, ["missing.txt"])
 
 
+def test_upload_rejects_a_file_as_root_and_an_empty_source(tmp_path) -> None:
+    file_root = tmp_path / "file.txt"
+    file_root.write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError, match="must be a directory"):
+        collect_upload(file_root)
+
+    directory = tmp_path / "upload"
+    directory.mkdir()
+    (directory / "doc.md").write_text("x", encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail(f"unexpected request: {request.method} {request.url}")
+
+    with pytest.raises(ValueError, match="source_id"):
+        upload_directory(_client(handler), directory, source_id="")
+    with pytest.raises(ValueError, match="list of paths"):
+        upload_directory(
+            _client(handler), directory,
+            {"relative_paths": "doc.md"}, source_id="s1",
+        )
+    with pytest.raises(ValueError, match="explicit relative_paths"):
+        upload_directory(
+            _client(handler), directory,
+            {"include_globs": ["*.md"]}, source_id="s1",
+        )
+
+
+def test_upload_rejects_a_batch_that_the_server_did_not_accept(tmp_path) -> None:
+    root = tmp_path / "upload"
+    root.mkdir()
+    (root / "doc.md").write_text("document", encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(202, json={"batch_id": ""})
+
+    with pytest.raises(RuntimeError, match="not accepted"):
+        upload_directory(_client(handler), root, source_id="s1")
+
+
+def test_upload_detects_a_file_changed_after_the_manifest(tmp_path) -> None:
+    root = tmp_path / "upload"
+    root.mkdir()
+    target = root / "doc.md"
+    target.write_text("document", encoding="utf-8")
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/v1/uploads":
+            target.write_text("tampered", encoding="utf-8")
+            return httpx.Response(202, json={"batch_id": "b1"})
+        pytest.fail("a changed file must never be uploaded")
+
+    with pytest.raises(ValueError, match="changed after the manifest"):
+        upload_directory(_client(handler), root, source_id="s1")
+    assert calls == ["/v1/uploads"]
+
+
+def test_upload_with_kb_previews_and_applies_the_import(tmp_path) -> None:
+    root = tmp_path / "upload"
+    root.mkdir()
+    (root / "doc.md").write_text("document", encoding="utf-8")
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/v1/uploads":
+            return httpx.Response(202, json={"batch_id": "b1"})
+        if request.url.path.endswith("/complete"):
+            return httpx.Response(200, json={"complete": True, "scan_status": "succeeded"})
+        if request.url.path.endswith("/preview"):
+            return httpx.Response(202, json={"preview_hash": "h1", "added": ["doc.md"]})
+        if request.url.path.endswith("/imports"):
+            return httpx.Response(202, json={"job_id": "j1"})
+        return httpx.Response(200, json={})
+
+    result = upload_directory(
+        _client(handler), root, source_id="s1", kb_id="kb1"
+    )
+    assert result["job_id"] == "j1"
+    assert result["preview_hash"] == "h1"
+    assert ("POST", "/v1/kbs/kb1/imports") in calls
+
+
 def test_sse_handles_utf8_split_and_heartbeat() -> None:
     payload = (
         'id: 1\nevent: answer.delta\ndata: {"text":"你好"}\n\n'
@@ -226,3 +310,29 @@ def test_sse_multiline_data_joined() -> None:
     raw = b'data: {"a":\ndata: 1}\n\n'
     events = list(decode_sse([raw]))
     assert events[0].data == '{"a":\n1}'
+
+
+def test_sse_invalid_id_and_retry_do_not_poison_the_stream() -> None:
+    raw = b"id: not-a-number\nretry: soon\nevent: x\ndata: 1\n\n"
+    events = list(decode_sse([raw]))
+    assert events == [SSEEvent(id=None, event="x", data="1", retry=None)]
+
+
+def test_sse_trailing_event_without_blank_line_and_crlf() -> None:
+    raw = b'id: 3\r\nevent: answer.completed\r\ndata: {"text":"done"}'
+    events = list(decode_sse([raw]))
+    assert len(events) == 1
+    assert events[0].id == 3
+    assert events[0].event == "answer.completed"
+    assert events[0].json() == {"text": "done"}
+
+
+def test_sse_ignores_a_trailing_comment_without_data() -> None:
+    assert list(decode_sse([b": keep-alive"])) == []
+    assert list(decode_sse([b": keep-alive\n\n"])) == []
+
+
+def test_sse_unknown_fields_are_ignored_and_empty_data_is_json_safe() -> None:
+    events = list(decode_sse([b"event: ping\ndata:\n\n"]))
+    assert events[0].event == "ping"
+    assert events[0].json() == {}

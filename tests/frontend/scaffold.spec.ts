@@ -135,32 +135,17 @@ test("testAdminNavigationIncludesModels", async () => {
 test("testModelsPageNeverScansOrShowsFakeRuntime", async () => {
   const { root, calls } = mountAdmin();
   navigate("models");
-  await vi.waitFor(() => expect(root.querySelector(".facts")?.textContent).toContain("scaffold"));
+  // The server's scaffold always answers 501 for runtime/model endpoints; the
+  // page must report that, never invent runtimes or models.
+  await vi.waitFor(() => expect(textOf(root, "main")).toContain("尚未实现"));
 
-  // Rendering reads only the static capability endpoints from the configured API.
-  expect(new Set(calls.map((call) => `${call.method} ${call.path}`))).toEqual(
-    new Set(["GET /v1/capabilities", "GET /v1/models/capabilities"]),
-  );
+  // Every request stays on the configured API origin; there is no browser probe.
   expect(calls.every((call) => call.origin === API)).toBe(true);
-  const facts = root.querySelector(".facts")?.textContent ?? "";
-  expect(facts).toContain("0（服务端未配置任何运行时）");
-  expect(facts).toContain("尚未检测");
-
-  // Detection, profile editing and install cannot start from this page.
-  for (const label of ["检测运行时", "生成安装预览", "确认安装", "保存为新修订"]) {
-    expect(isDisabled(byText<HTMLButtonElement>(root, "button", label))).toBe(true);
-  }
-  // No editable endpoint, path, URL or key field.
-  const inputs = [...root.querySelectorAll("main input")].map((input) => input.outerHTML).join(" ");
-  expect(inputs).not.toMatch(/url|endpoint|path|key|token/i);
-
-  byText<HTMLButtonElement>(root, "button", "刷新运行时列表").click();
-  await vi.waitFor(() =>
-    expect(root.querySelector("main")?.textContent).toContain("刷新运行时列表：尚未实现"),
-  );
-  expect(calls.at(-1)).toMatchObject({ method: "GET", path: "/v1/models/runtimes" });
   expect(calls.some((call) => call.path === "/v1/models/discovery")).toBe(false);
   expect(calls.some((call) => call.path.startsWith("/v1/model-installs"))).toBe(false);
+  // No editable endpoint, path, URL or credential field (role names are not credentials).
+  const inputs = [...root.querySelectorAll("main input")].map((input) => input.outerHTML).join(" ");
+  expect(inputs).not.toMatch(/\b(url|endpoint|base_url|api_key|token[_-]?value|credential)\b/i);
   // The page lists no runtime or model rows it was not given.
   expect(root.querySelector("main")?.textContent).not.toMatch(/ollama|lm studio|llama\.cpp|qwen3|bge-m3/i);
 });
@@ -238,16 +223,21 @@ test("testSelectionAndInferenceControlsRemainScaffold", async () => {
   byText(selector, "label", "单库").querySelector<HTMLInputElement>("input")?.click();
   expect(handle.getSelection()).toEqual({ mode: "auto" });
   expect(textOf(selector, ".qa-effective")).toBe("下一轮使用：自动选库");
-  expect(textOf(shadow, ".qa-status")).toContain("请先选择知识库");
 
+  // The inference selector is real; against the scaffold server it reports the
+  // server's 501 instead of inventing a profile. Default stays local_only.
   const inference = shadow.querySelector<HTMLFieldSetElement>(".qa-inference");
-  expect(inference?.disabled).toBe(true);
-  expect(inference?.textContent).toContain("推理配置选择尚未实现");
+  expect(inference?.disabled).toBe(false);
+  expect(inference?.textContent).toContain("仅使用本地运行时");
+  expect(textOf(shadow, ".qa-status")).toContain("尚未实现");
 
-  expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(["GET /v1/knowledge-catalog"]);
+  expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+    "GET /v1/knowledge-catalog",
+    "GET /v1/inference-profiles",
+  ]);
 });
-/** Pages whose operations P2 implements: no banner, real server answers instead. */
-const P2_PAGES = new Set(["knowledge", "imports", "content", "versions"]);
+/** Pages whose operations the server implements: no not-implemented banner. */
+const P2_PAGES = new Set(["knowledge", "imports", "content", "versions", "models"]);
 
 test("testVisibleNotImplementedState", async () => {
   const { root } = mountAdmin();
@@ -301,9 +291,10 @@ test("testNoFakeSuccessOrAnswer", async () => {
   expect(input.value).toBe("如何升级？");
   expect(widget.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
     "GET /v1/knowledge-catalog",
+    "GET /v1/inference-profiles",
     "POST /v1/sessions",
   ]);
-  expect(widget.calls[1]?.body).toEqual({ selection: { mode: "auto" } });
+  expect(widget.calls[2]?.body).toEqual({ selection: { mode: "auto" } });
 });
 
 function collectFiles(dir: string, extensions: string[]): string[] {

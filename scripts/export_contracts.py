@@ -47,7 +47,11 @@ def build_event_schema() -> dict[str, object]:
             "v1": "readable legacy replay; no v2-only events or required fields",
             "v2": "new answer revision rules and explicit job reconciliation events",
             "wire_selector": "schema_version in each persisted event",
-            "delivery": "contract only; answer SSE and Job SSE are not active",
+            "delivery": (
+                "answer and Job events are persisted then streamed as "
+                "text/event-stream when the client sends Accept; JSON replay "
+                "stays available on the same URL and Last-Event-ID resumes"
+            ),
         },
         "event_types_v2": {
             "answer": list(

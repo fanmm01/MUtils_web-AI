@@ -6,6 +6,7 @@
  */
 
 import { afterEach, expect, test, vi } from "vitest";
+import { mount as mountWidget, type WidgetHandle } from "@qa/widget";
 import { dispose, mount, navigate } from "../../WebUI/src/main.js";
 import { createFakeApi, type Call, type FakeApi } from "./fake-api.js";
 
@@ -26,9 +27,12 @@ function mountAdmin(
 
 afterEach(() => {
   dispose();
+  for (const handle of widgets.splice(0)) handle.destroy();
   document.body.replaceChildren();
   history.replaceState(null, "", "/");
 });
+
+const widgets: WidgetHandle[] = [];
 
 function find<T extends Element>(scope: ParentNode, selector: string, text?: string): T {
   const match = [...scope.querySelectorAll<T>(selector)].find(
@@ -111,6 +115,128 @@ function seedUploadSource(fake: FakeApi, kbId: string): string {
   fake.state.sources.set(id, { source_id: id, kb_id: kbId, kind: "upload", display_name: "资料目录", revision: "r1" });
   return id;
 }
+test("widget streams a grounded answer with citations, refusal and cancel", async () => {
+  const fake = createFakeApi();
+  const kb = fake.seedKB("问答库");
+  fake.seedVersion(kb.kb_id, "published", {}, true);
+  const handle = mountWidget({ client: fake.client });
+  widgets.push(handle);
+  const host = document.querySelector("qa-widget");
+  if (!host?.shadowRoot) throw new Error("widget shadow root missing");
+  const shadow = host.shadowRoot;
+  handle.open();
+  const input = shadow.querySelector<HTMLTextAreaElement>("textarea");
+  if (!input) throw new Error("widget input missing");
+
+  input.value = "怎么安装？";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(shadow.querySelector(".qa-answer-body")?.textContent).toContain("请先下载安装包"));
+  // The citation is rendered and points at the pinned revision.
+  const citation = shadow.querySelector(".qa-citations li");
+  expect(citation?.textContent).toContain("安装说明");
+  expect(citation?.textContent).toContain("rev1");
+  expect(shadow.querySelector<HTMLButtonElement>("textarea")?.disabled).toBe(false);
+  expect(callsTo(fake, "POST", /\/sessions$/)).toHaveLength(1);
+  expect(callsTo(fake, "POST", /\/answers$/).at(-1)?.body).toMatchObject({ question: "怎么安装？" });
+  // A second question uses the same session and the same answer route.
+  input.value = "请拒答";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(shadow.textContent).toContain("无法回答"));
+  expect(shadow.textContent).toContain("EVIDENCE_INSUFFICIENT");
+  expect(callsTo(fake, "POST", /\/sessions$/)).toHaveLength(1);
+  handle.destroy();
+});
+
+test("widget streams answer events only from the server", async () => {
+  const fake = createFakeApi();
+  const kb = fake.seedKB("流式库");
+  fake.seedVersion(kb.kb_id, "published", {}, true);
+  const handle = mountWidget({ client: fake.client });
+  widgets.push(handle);
+  const shadow = document.querySelector("qa-widget")?.shadowRoot;
+  if (!shadow) throw new Error("widget missing");
+  handle.open();
+  const input = shadow.querySelector<HTMLTextAreaElement>("textarea");
+  if (!input) throw new Error("input missing");
+  input.value = "如何安装";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(shadow.querySelector(".qa-citations li")).not.toBeNull());
+  const answer = [...fake.state.answers.values()][0];
+  expect(answer?.events.map((event) => event.event).slice(0, 7)).toEqual([
+    "answer.accepted", "inference.bound", "selection.resolved", "retrieval.completed",
+    "citation.ready", "answer.delta", "answer.completed",
+  ]);
+  // The UI's sentence text came from the server event, not a fabricated string.
+  expect(shadow.querySelector(".qa-answer-body")?.textContent).toContain("请先下载安装包。");
+});
+
+test("models page shows only server-observed state and verifies explicit roles", async () => {
+  const { fake, root } = mountAdmin({ setup: () => "#/models" });
+  fake.state.runtimes = [
+    {
+      target_id: "ollama", kind: "ollama", installed: "present", running: "present",
+      version: "0.17.5", observed_at: "2026-11-08T00:00:00Z",
+      evidence: [{ kind: "version", detail: "0.17.5" }],
+    },
+    {
+      target_id: "lmstudio", kind: "lm_studio", installed: "absent", running: "absent",
+      version: null, observed_at: "2026-11-08T00:00:00Z",
+    },
+  ];
+  fake.state.models = [
+    {
+      model_id: "m1", exact_tag: "qwen3:8b", runtime_target_id: "ollama", identity_status: "resolved",
+      digest: "sha256:" + "a".repeat(64), installed: "present", downloaded: "present", loaded: "unknown",
+      size_bytes: 4_900_000_000, verified_roles: ["generator"],
+    },
+    {
+      model_id: "m2", exact_tag: "bge-m3", runtime_target_id: "ollama", identity_status: "unresolved",
+      installed: "unknown", downloaded: "unknown", loaded: "unknown",
+    },
+  ];
+  fake.state.profiles = [{ profile_id: "local-default", revision: "r1", policy_default: "local_only" }];
+  navigate("models");
+  await waitText(root, "qwen3:8b");
+  // The runtime table refreshes asynchronously; wait for both server rows.
+  await vi.waitFor(() => {
+    const rows = [...root.querySelectorAll("tr[data-target-id]")].map((row) => row.textContent ?? "");
+    expect(rows.some((text) => text.includes("0.17.5"))).toBe(true);
+    expect(rows.some((text) => text.includes("lmstudio"))).toBe(true);
+  });
+  const runtimeRows = [...root.querySelectorAll("tr[data-target-id]")].map((row) => row.textContent ?? "");
+  const modelRows = [...root.querySelectorAll("tr[data-model-id]")].map((row) => row.textContent ?? "");
+  expect(modelRows.some((text) => text.includes("qwen3:8b") && text.includes("未知") && text.includes("生成"))).toBe(true);
+  // Unresolved identity and unknown facts are shown, not inferred away.
+  expect(modelRows.some((text) => text.includes("bge-m3") && text.includes("unresolved") && text.includes("未知"))).toBe(true);
+
+  // A discovery request names only the server-advertised targets.
+  click(root, "检测运行时");
+  await vi.waitFor(() => expect(callsTo(fake, "POST", "/v1/models/discovery")).toHaveLength(1));
+  expect(callsTo(fake, "POST", "/v1/models/discovery")[0]?.body).toEqual({ target_ids: ["ollama"] });
+
+  // Verification requires an explicit model + role and an idempotency key.
+  const select = find<HTMLSelectElement>(root, "select[name=verify_model]");
+  select.value = "m1";
+  find<HTMLInputElement>(root, "input[value=embedder]").click();
+  click(root, "验证所选角色");
+  await vi.waitFor(() => expect(callsTo(fake, "POST", /\/verifications$/)).toHaveLength(1));
+  const verify = callsTo(fake, "POST", /\/verifications$/)[0];
+  expect(verify?.headers["idempotency-key"]).toBeTruthy();
+  expect(verify?.body).toEqual({ roles: ["embedder"] });
+
+  // Install is two steps: preview writes nothing, confirm creates one job.
+  const target = find<HTMLSelectElement>(root, "select[name=target_id]");
+  target.value = "ollama";
+  const form = find<HTMLFormElement>(root, "form[aria-label=按需安装模型]");
+  fill(form, { model_ref: "qwen3:8b" });
+  form.requestSubmit();
+  await vi.waitFor(() => expect(root.querySelector("[aria-label=安装预览]")).not.toBeNull());
+  expect(callsTo(fake, "POST", "/v1/model-installs")).toHaveLength(0);
+  click(root, "确认安装");
+  await vi.waitFor(() => expect(callsTo(fake, "POST", "/v1/model-installs")).toHaveLength(1));
+  expect(callsTo(fake, "POST", "/v1/model-installs")[0]?.body).toMatchObject({ confirmed: true, preview_hash: expect.any(String) });
+});
+
 test("testSelectAndImportDirectory", async () => {
   const { fake, root } = mountAdmin();
   await waitText(root, "还没有知识库");
@@ -437,6 +563,111 @@ test("cancelling a job that already finished reports the race and refreshes", as
   await vi.waitFor(() => expect(card.textContent).toContain("任务已经结束，无法取消"));
   expect(card.dataset.state).toBe("succeeded");
 });
+test("import conflicts stay blocked until one explicit strategy is resolved", async () => {
+  let kbId = "";
+  const { fake, root } = mountAdmin({
+    setup: (fake) => {
+      kbId = fake.seedKB("冲突资料").kb_id;
+      seedUploadSource(fake, kbId);
+      return `#/imports?kb=${kbId}`;
+    },
+  });
+  await waitText(root, "上传本机目录 · 资料目录");
+  await upload(root, fake, { "a.md": "来源第一版", "b.md": "乙" });
+  await preview(root, fake);
+  const first = await confirmImport(root);
+  fake.runWorker();
+  await vi.waitFor(() => expect(first.dataset.state).toBe("succeeded"));
+
+  // Edit the imported document by hand; the next source sync must ask, not overwrite.
+  const a = [...fake.state.documents.values()].find((item) => item.path === "a.md");
+  if (!a) throw new Error("imported document missing");
+  await fake.client.updateDocument(a.doc.document_id, {
+    kb_id: kbId, title: "a.md", text: "手工修订版", expected_revision_id: a.doc.latest_revision_id,
+  });
+  await upload(root, fake, { "a.md": "来源第二版", "b.md": "乙" });
+  const result = await preview(root, fake);
+
+  expect(result.textContent).toContain("冲突");
+  expect(result.textContent).toContain("服务端报告的冲突");
+  const confirm = find<HTMLButtonElement>(result, "button", "确认导入");
+  expect(confirm.disabled).toBe(true);
+  const resolve = find<HTMLButtonElement>(result, "button", "生成冲突解决记录");
+  expect(resolve.disabled).toBe(true);
+
+  // No default strategy exists: choose one, then create the immutable resolution.
+  const strategies = [...result.querySelectorAll<HTMLInputElement>(".conflict-choice input[type=radio]")];
+  expect(strategies.map((input) => input.value)).toEqual(["keep_manual", "use_source", "fork_document"]);
+  expect(strategies.every((input) => !input.checked)).toBe(true);
+  find<HTMLInputElement>(result, "input[value=keep_manual]").click();
+  expect(resolve.disabled).toBe(false);
+  resolve.click();
+  await vi.waitFor(() => expect(callsTo(fake, "POST", /\/resolve$/)).toHaveLength(1));
+  const resolveCall = callsTo(fake, "POST", /\/resolve$/)[0];
+  expect(resolveCall?.headers["idempotency-key"]).toBeTruthy();
+  expect(resolveCall?.body).toMatchObject({
+    kb_id: kbId, source_id: "src_upload_1", expected_preview_hash: expect.any(String), decisions: [
+      expect.objectContaining({ strategy: "keep_manual", relative_path: "a.md" }),
+    ],
+  });
+  await vi.waitFor(() => expect(result.textContent).toContain("已生成冲突解决记录"));
+  expect(confirm.disabled).toBe(false);
+  // Resolving writes no documents: only the first, conflict-free import was submitted.
+  expect(callsTo(fake, "POST", /\/imports$/)).toHaveLength(1);
+
+  confirm.click();
+  await vi.waitFor(() => expect(callsTo(fake, "POST", /\/imports$/)).toHaveLength(2));
+  expect(callsTo(fake, "POST", /\/imports$/)[1]?.body).toMatchObject({ resolution_id: expect.stringMatching(/^resolution_/) });
+  const job = await vi.waitFor(() => find<HTMLElement>(root, "article.job"));
+  fake.runWorker();
+  await vi.waitFor(() => expect(job.dataset.state).toBe("succeeded"));
+
+  // keep_manual retained the manual text; the source bytes did not overwrite it.
+  const after = [...fake.state.documents.values()].find((item) => item.path === "a.md");
+  const revision = after?.revisions.find((item) => item.revision_id === after.doc.latest_revision_id);
+  expect(revision?.normalized_text).toBe("手工修订版");
+});
+
+test("a resolution created before a source change cannot be applied", async () => {
+  let kbId = "";
+  const { fake, root } = mountAdmin({
+    setup: (fake) => {
+      kbId = fake.seedKB("漂移资料").kb_id;
+      seedUploadSource(fake, kbId);
+      return `#/imports?kb=${kbId}`;
+    },
+  });
+  await waitText(root, "上传本机目录 · 资料目录");
+  await upload(root, fake, { "a.md": "来源第一版" });
+  await preview(root, fake);
+  const first = await confirmImport(root);
+  fake.runWorker();
+  await vi.waitFor(() => expect(first.dataset.state).toBe("succeeded"));
+
+  const a = [...fake.state.documents.values()].find((item) => item.path === "a.md");
+  if (!a) throw new Error("imported document missing");
+  await fake.client.updateDocument(a.doc.document_id, {
+    kb_id: kbId, title: "a.md", text: "手工修订版", expected_revision_id: a.doc.latest_revision_id,
+  });
+  await upload(root, fake, { "a.md": "来源第二版" });
+  const result = await preview(root, fake);
+  find<HTMLInputElement>(result, "input[value=use_source]").click();
+  click(result, "生成冲突解决记录");
+  await vi.waitFor(() => expect(result.textContent).toContain("已生成冲突解决记录"));
+
+  // Another client imports while the resolution is on screen: apply must be a 409.
+  const batch = await fake.client.beginUpload({
+    source_id: "src_upload_1",
+    files: [{ relative_path: "a.md", digest: await sha256Hex("来源第三版"), size: new TextEncoder().encode("来源第三版").length }],
+  });
+  await fake.client.putUploadFile(batch.batch_id, "a.md", new Blob(["来源第三版"]));
+  await fake.client.completeUpload(batch.batch_id);
+  click(result, "确认导入");
+  await vi.waitFor(() => expect(result.textContent).toContain("这份预览已失效"));
+  expect(callsTo(fake, "POST", /\/imports$/)).toHaveLength(2);
+  expect(find<HTMLButtonElement>(result, "button", "确认导入").disabled).toBe(true);
+});
+
 test("mirror deletion needs explicit consent; a partial upload never deletes; a stale preview is a 409", async () => {
   let kbId = "";
   const { fake, root } = mountAdmin({

@@ -1,0 +1,16 @@
+{
+  "manifest": "Evaluation/fixtures/manifest.example.json",
+  "cases": "Evaluation/fixtures/cases.example.jsonl",
+  "qrels": "Evaluation/fixtures/qrels.example.json",
+  "split": "smoke",
+  "published_versions": {"kb_product": "ver_product_1", "kb_faq": "ver_faq_1"},
+  "mode": "keyword",
+  "policy": "local_only",
+  "selection_mode": "auto",
+  "profile_id": null,
+  "base_url": null,
+  "recording": "Evaluation/fixtures/recording.example.json",
+  "outdir": "artifacts/evaluation/smoke",
+  "report_id": "report_smoke_fixture_1",
+  "max_cases": 0
+}

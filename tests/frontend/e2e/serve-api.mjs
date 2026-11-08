@@ -24,6 +24,12 @@ const dataDir = join(tmpdir(), `qa-admin-e2e-${port}`);
 rmSync(dataDir, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
 
+// The local venv can lack the workspace editable installs (a running qa-api.exe
+// blocks `uv sync`); the repo's source roots are the same packages the CLI runs.
+const sourceRoots = ["Contracts/src", "Q&A_Assistant/src", "KBManagement/src", "Infrastructure/src", "ServiceAPI/src"]
+  .map((path) => join(repo, path))
+  .join(process.platform === "win32" ? ";" : ":");
+
 const env = {
   ...process.env,
   QA_MODE: "operational",
@@ -33,6 +39,7 @@ const env = {
   QA_CHUNK_TARGET_TOKENS: "120",
   QA_CHUNK_OVERLAP_TOKENS: "20",
   PYTHONUTF8: "1",
+  PYTHONPATH: process.env.PYTHONPATH ? `${sourceRoots}${process.platform === "win32" ? ";" : ":"}${process.env.PYTHONPATH}` : sourceRoots,
 };
 
 const migrate = spawnSync(python, ["-m", "qa_service.migrate"], { env, cwd: repo, stdio: "inherit" });

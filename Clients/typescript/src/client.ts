@@ -219,6 +219,8 @@ export interface Client {
 
   getJob(jobId: Id, options?: RequestOptions): Promise<Job>;
   cancelJob(jobId: Id, options?: RequestOptions): Promise<Job>;
+  /** Continue an install whose outcome is unknown after a restart or cancel. */
+  resumeJob(jobId: Id, options?: RequestOptions): Promise<Job>;
   /** Persisted job events after `after` (JSON replay; distinct from negotiated SSE). */
   jobEvents(jobId: Id, after?: number, options?: RequestOptions): Promise<JobEventEnvelope[]>;
 
@@ -530,6 +532,8 @@ export function createClient(options: ClientOptions): Client {
     getJob: (jobId, o) => op("get", "/v1/jobs/{job_id}", { path: { job_id: jobId }, options: o }),
     cancelJob: (jobId, o) =>
       op("post", "/v1/jobs/{job_id}/cancel", { path: { job_id: jobId }, options: o }),
+    resumeJob: (jobId, o) =>
+      op("post", "/v1/jobs/{job_id}/resume", { path: { job_id: jobId }, options: o }),
     jobEvents: (jobId, after, o) =>
       op("get", "/v1/jobs/{job_id}/events", {
         path: { job_id: jobId },

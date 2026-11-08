@@ -460,6 +460,8 @@ export interface components {
             locator?: components["schemas"]["AnswerEventV2_Locator"] | null;
             /** Quote */
             quote: string;
+            /** Revision Digest */
+            revision_digest: string;
             /** Revision Id */
             revision_id: string;
             /** Version Id */

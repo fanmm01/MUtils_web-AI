@@ -23,13 +23,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from qa_contracts.answers import CitationMetadata
 from qa_contracts.base import ID, utc_now
-from qa_contracts.errors import Conflict, ErrorDetail, ValidationFailed
+from qa_contracts.errors import Conflict, ErrorDetail, NotFound, ResourceGone, ValidationFailed
 from qa_contracts.knowledge import (
     ChangeSet,
     Chunk,
     ChunkProfile,
+    ConflictDecision,
     ContentKind,
+    ForkDocument,
+    KeepManual,
     Locator,
     ParsedBlock,
     ParsedDocument,
@@ -61,6 +65,10 @@ class KeywordIndexWriterPort(Protocol):
     async def build_empty(self, kb_id: str, version_id: str, profile: str) -> str: ...
 
 
+class CitationMetadataWriterPort(Protocol):
+    async def build(self, kb_id: ID, labels: dict[str, CitationMetadata]) -> bytes: ...
+
+
 class ParserPort(Protocol):
     async def parse(
         self, kind: str, stream: object, options: object = ...
@@ -78,6 +86,13 @@ class BuildRequest:
     mode: str = "merge"
     #: A queued import is valid only against its confirmed preview baseline.
     expected_baseline_hash: str | None = None
+    #: An explicit conflict resolution; the worker re-validates it in-transaction.
+    resolution_id: str | None = None
+    decisions: list[ConflictDecision] = field(default_factory=list)
+    #: The server-side subject that owns the resolution; never taken from a body.
+    principal_id: str | None = None
+    #: The published version the resolution observed; a later publish must 409.
+    expected_active_version_id: str | None = None
     #: Cooperative cancellation; checked between files and before committing.
     should_cancel: Callable[[], Awaitable[bool]] | None = None
 
@@ -154,6 +169,13 @@ class IndexBuilder:
         keyword_profile: str = "zh-bm25-v1",
         store: object | None = None,
         qa_pairs: object | None = None,
+        resolutions: object | None = None,
+        citation_metadata_writer: CitationMetadataWriterPort | None = None,
+        vector_writer: object | None = None,
+        embedder: object | None = None,
+        embedding_profile: object | None = None,
+        embedding_binding: object | None = None,
+        vector_binding_factory: object | None = None,
     ) -> None:
         if chunk_profile is None:
             raise ValidationFailed(
@@ -177,6 +199,15 @@ class IndexBuilder:
         self._keyword_writer = keyword_writer
         self._store = store
         self._qa_pairs = qa_pairs
+        self._resolutions = resolutions
+        self._citation_metadata_writer = citation_metadata_writer
+        self._vector_writer = vector_writer
+        self._embedder = embedder
+        self._embedding_profile = embedding_profile
+        self._embedding_binding = embedding_binding
+        # Called once per build with the resolved profile so the role binding
+        # always carries the current persisted model identity, not a startup copy.
+        self._vector_binding_factory = vector_binding_factory
         self.chunk_profile = chunk_profile
         self.keyword_profile = keyword_profile
 
@@ -204,6 +235,19 @@ class IndexBuilder:
         )
         outcome = BuildOutcome(snapshot=None)
         from_source = change is not None
+        # Explicit decisions replace the default "conflict means fail" rule for
+        # exactly the paths they name; unresolved paths still fail closed.
+        decided = {item.relative_path: item for item in request.decisions}
+        keep_paths = {
+            path for path, item in decided.items() if isinstance(item, KeepManual)
+        }
+        fork_paths = {
+            path for path, item in decided.items() if isinstance(item, ForkDocument)
+        }
+        # ``use_source`` needs no special handling: the source revision is written
+        # and becomes the document's latest revision, so the path behaves exactly
+        # like a normal modified file. ``keep_manual`` and ``fork_document`` must
+        # not write the source revision over the manual one.
 
         if await self._cancelled(request):
             outcome.cancelled = True
@@ -212,7 +256,7 @@ class IndexBuilder:
 
         if from_source and base and not (
             change.added or change.modified or change.removed
-        ) and not await self._source_has_manual_edits(request, change):
+        ) and not await self._source_has_manual_edits(request, change, decided):
             base_snapshot = await self._snapshots.get(base)
             if not await self._files.verify(base_snapshot.kb_id, base_snapshot.version_id):
                 raise Conflict("verified active snapshot", "snapshot files are incomplete")
@@ -229,6 +273,7 @@ class IndexBuilder:
         )
         chunks: list[Chunk] = []
         document_revisions: dict[str, str] = {}
+        citation_labels: dict[str, CitationMetadata] = {}
         indexed_files: list[str] = []
         pending_revisions: list[Revision] = []
         expected_revisions: dict[str, str | None] = {}
@@ -236,20 +281,29 @@ class IndexBuilder:
             base_chunks = await self._chunks_by_revision(base)
             if from_source:
                 await self._index_source_base(
-                    request, handle, version_id, base_chunks, chunks,
-                    document_revisions, outcome, change,
+                    request, handle, version_id, base, base_chunks, chunks,
+                    document_revisions, citation_labels, outcome, change, keep_paths,
                 )
             else:
                 await self._index_repository(
-                    request, handle, version_id, base_chunks, chunks,
-                    document_revisions, outcome,
+                    request, handle, version_id, base, base_chunks, chunks,
+                    document_revisions, citation_labels, outcome,
                 )
+            fork_records: list[tuple[str, Revision]] = []
             for path in sorted(change.added + change.modified) if from_source else []:
                 if await self._cancelled(request):
                     await self._files.discard(handle)
                     outcome.cancelled = True
                     outcome.reason = "cancelled before building a snapshot"
                     return outcome
+                if path in keep_paths:
+                    # The decision keeps the manual bytes; the source revision is
+                    # recorded as a baseline fact only, never as document content.
+                    continue
+                if path in fork_paths:
+                    fork_records.append(
+                        (path, await self._fork_revision(request, path))
+                    )
                 parsed, revision = await self._parse_and_record(
                     request, path, outcome
                 )
@@ -272,6 +326,13 @@ class IndexBuilder:
                     continue
                 chunks.extend(new_chunks)
                 document_revisions[revision.document_id] = revision.revision_id
+                await self._citation_label(
+                    request.kb_id,
+                    base,
+                    revision,
+                    (revision.relative_path or revision.document_id).rsplit("/", 1)[-1],
+                    citation_labels,
+                )
                 indexed_files.append(path)
                 pending_revisions.append(revision)
                 expected_revisions[revision.document_id] = (
@@ -321,6 +382,9 @@ class IndexBuilder:
                     )
                     continue
                 document_revisions[document.document_id] = revision.revision_id
+                await self._citation_label(
+                    request.kb_id, base, revision, document.title, citation_labels
+                )
                 indexed_files.append(path)
                 outcome.reused_paths.append(path)
                 await self._files.write_revision(handle, revision)
@@ -330,6 +394,38 @@ class IndexBuilder:
                 document = await self._content.find_by_path(request.source_id, path)
                 if document is not None:
                     document_revisions.pop(document.document_id, None)
+
+            for path, fork in fork_records:
+                if await self._cancelled(request):
+                    await self._files.discard(handle)
+                    outcome.cancelled = True
+                    outcome.reason = "cancelled before building a snapshot"
+                    return outcome
+                fork_chunks = self._splitter.split(
+                    _stored_document(fork),
+                    kb_id=request.kb_id,
+                    version_id=version_id,
+                    revision_id=fork.revision_id,
+                    profile=self.chunk_profile,
+                )
+                if not fork_chunks:
+                    outcome.diagnostics.append(
+                        JobFileDiagnostic(
+                            relative_path=f"{path} (forked copy)", status="failed",
+                            message="forked document has no indexable content",
+                        )
+                    )
+                    continue
+                chunks.extend(fork_chunks)
+                document_revisions[fork.document_id] = fork.revision_id
+                await self._citation_label(
+                    request.kb_id,
+                    base,
+                    fork,
+                    f"manual copy {fork.document_id}",
+                    citation_labels,
+                )
+                await self._files.write_revision(handle, fork)
 
             if any(item.status == "failed" for item in outcome.diagnostics):
                 await self._files.discard(handle)
@@ -350,6 +446,26 @@ class IndexBuilder:
                 return outcome
 
             await self._files.append_chunks(handle, chunks)
+            if self._citation_metadata_writer is not None:
+                await self._populate_citation_labels(
+                    request.kb_id, base, document_revisions, citation_labels
+                )
+                if set(citation_labels) != set(document_revisions.values()):
+                    await self._files.discard(handle)
+                    raise ValidationFailed(
+                        [
+                            ErrorDetail(
+                                field="citation_metadata",
+                                reason="labels do not cover revisions",
+                            )
+                        ]
+                    )
+                citation_metadata = await self._citation_metadata_writer.build(
+                    request.kb_id, citation_labels
+                )
+                await self._files.write_sealed_file(
+                    handle, "citation-metadata.json", citation_metadata
+                )
             if await self._cancelled(request):
                 # Last safe point: nothing has been sealed or committed yet.
                 await self._files.discard(handle)
@@ -386,6 +502,112 @@ class IndexBuilder:
                 vector_index="absent",
                 created_at=utc_now(),
             )
+            if self._vector_writer is not None:
+                if self._vector_binding_factory is not None:
+                    self._embedding_profile, self._embedding_binding = (
+                        await self._vector_binding_factory()
+                    )
+                if (
+                    self._embedder is None
+                    or self._embedding_profile is None
+                    or self._embedding_binding is None
+                ):
+                    raise ValidationFailed(
+                        [
+                            ErrorDetail(
+                                field="vector_index",
+                                reason="vector writer requires embedder, profile and binding",
+                            )
+                        ]
+                    )
+                profile = self._embedding_profile
+                texts = [chunk.text for chunk in chunks]
+                partial = getattr(self._embedder, "embed_partial", None)
+                if partial is None:
+                    vectors = await self._embedder.embed(
+                        texts,
+                        profile,
+                        self._embedding_binding,
+                    )
+                    unembeddable: list[int] = []
+                else:
+                    vectors, unembeddable = await partial(
+                        texts,
+                        profile,
+                        self._embedding_binding,
+                    )
+                if len(vectors) + len(unembeddable) != len(chunks):
+                    raise ValidationFailed(
+                        [
+                            ErrorDetail(
+                                field="vector_index",
+                                reason="embedder returned a different row count",
+                            )
+                        ]
+                    )
+                if unembeddable:
+                    # The runtime cannot embed these exact texts (local
+                    # runtimes reject a non-finite vector for some inputs). Keep
+                    # them keyword-searchable and say so; failing the whole
+                    # snapshot would block an entire corpus for a few chunks.
+                    dropped = set(unembeddable)
+                    by_revision: dict[str, int] = {}
+                    for index in sorted(dropped):
+                        by_revision[chunks[index].revision_id] = (
+                            by_revision.get(chunks[index].revision_id, 0) + 1
+                        )
+                    document_by_revision = {
+                        revision_id: document_id
+                        for document_id, revision_id in document_revisions.items()
+                    }
+                    for revision_id, count in sorted(by_revision.items()):
+                        path = document_by_revision.get(revision_id, revision_id)
+                        outcome.diagnostics.append(
+                            JobFileDiagnostic(
+                                relative_path=path,
+                                status="skipped",
+                                message=(
+                                    f"{count} chunk(s) have no vector because the"
+                                    " embedding runtime rejected them; keyword"
+                                    " search still covers this text"
+                                ),
+                            )
+                        )
+                    kept = [
+                        chunk
+                        for index, chunk in enumerate(chunks)
+                        if index not in dropped
+                    ]
+                else:
+                    kept = chunks
+                from qa_contracts.ports import VectorIndexBatch, VectorIndexRow
+
+                vector_ref = await self._vector_writer.build(
+                    VectorIndexBatch(
+                        kb_id=request.kb_id,
+                        version_id=version_id,
+                        profile=profile,
+                        rows=[
+                            VectorIndexRow(
+                                kb_id=chunk.kb_id,
+                                version_id=chunk.version_id,
+                                vector=vector,
+                                chunk_id=chunk.chunk_id,
+                                revision_id=chunk.revision_id,
+                                content_hash=chunk.content_hash,
+                            )
+                            for chunk, vector in zip(kept, vectors, strict=True)
+                        ],
+                    )
+                )
+                snapshot = snapshot.model_copy(
+                    update={
+                        "vector_index": "present",
+                        "vector_index_ref": vector_ref,
+                        "embedding_profile": profile.profile_key,
+                        "embedding_fingerprint": profile,
+                    }
+                )
             report = self.validate(snapshot)
             if not report.ok:
                 await self._files.discard(handle)
@@ -408,6 +630,7 @@ class IndexBuilder:
                 pending_revisions,
                 expected_revisions,
                 change,
+                [revision for _path, revision in fork_records],
             )
             if not committed:
                 # Cancelled inside the transaction: nothing was written. The
@@ -446,8 +669,12 @@ class IndexBuilder:
         )
 
     async def _source_has_manual_edits(
-        self, request: BuildRequest, change: ChangeSet
+        self,
+        request: BuildRequest,
+        change: ChangeSet,
+        decided: dict[str, ConflictDecision] | None = None,
     ) -> bool:
+        decided = decided or {}
         if request.source_id is None or not await self._sources.has_baseline(request.source_id):
             return False
         active_manifest = await self._sources.get_active_manifest(request.source_id)
@@ -455,10 +682,34 @@ class IndexBuilder:
             return False
         imported = {entry.relative_path for entry in active_manifest.files}
         revisions = await self._sources.get_baseline_revisions(request.source_id)
+        divergences = (
+            await self._resolutions.divergences(request.source_id)
+            if self._resolutions is not None
+            else {}
+        )
+        incoming = {
+            entry.relative_path: entry.digest
+            for entry in (request.manifest.files if request.manifest else [])
+        }
         for path in (change.unchanged + change.modified + change.removed):
             if path not in imported:
                 continue
+            if path in decided:
+                # The operator supplied an explicit decision for this path; its
+                # revision bindings are re-verified in ``_commit`` instead.
+                continue
             document = await self._content.find_by_path(request.source_id, path)
+            divergence = divergences.get(path)
+            if (
+                document is not None
+                and not document.deleted
+                and divergence is not None
+                and divergence.get("source_digest") == incoming.get(path)
+                and divergence.get("manual_revision_id") == document.latest_revision_id
+            ):
+                # An acknowledged keep_manual divergence: the manual revision is
+                # intentional for exactly these source bytes, not a new edit.
+                continue
             if document is None or document.deleted or (
                 revisions.get(path) != document.latest_revision_id
                 and not await self._sources.is_import_revision(
@@ -477,8 +728,14 @@ class IndexBuilder:
         pending_revisions: list[Revision],
         expected_revisions: dict[str, str | None],
         change: ChangeSet | None,
+        forks: list[Revision] | None = None,
     ) -> bool:
         """Write snapshot + baseline atomically; return False if cancelled first."""
+        forks = forks or []
+        decided = {item.relative_path: item for item in request.decisions}
+        keep_paths = {
+            path for path, item in decided.items() if isinstance(item, KeepManual)
+        }
         async with self._transaction():
             if await self._cancelled(request):
                 return False
@@ -487,22 +744,45 @@ class IndexBuilder:
                 current = ChangePlanner.diff(previous, request.manifest, request.mode)
                 if current != change:
                     raise Conflict("the previewed source baseline", "the baseline changed")
-                if await self._source_has_manual_edits(request, current):
+                if await self._source_has_manual_edits(request, current, decided):
                     raise Conflict(
                         "unchanged source document revisions",
                         "manual edits conflict with this import; resolve before applying",
                     )
+                if request.decisions:
+                    await self._require_decisions_still_current(request, previous)
                 if snapshot.parent_version_id != (
                     await self._knowledge.get(request.kb_id)
                 ).active_version_id:
                     raise Conflict(
                         "the active version at build start", "the active version changed"
                     )
+                if request.decisions and snapshot.parent_version_id != (
+                    request.expected_active_version_id
+                ):
+                    # The resolution pinned the published version it observed. A
+                    # publish between resolve/apply and the worker commit makes
+                    # that evidence stale, even if the job's own start happened
+                    # after the newer publish.
+                    raise Conflict(
+                        f"the resolved active version {request.expected_active_version_id}",
+                        f"active version {snapshot.parent_version_id}",
+                    )
                 if request.expected_baseline_hash is not None:
                     from .imports import baseline_hash
 
                     if baseline_hash(previous) != request.expected_baseline_hash:
                         raise Conflict("the previewed source baseline", "baseline changed")
+            # fork_document: the manual text becomes a standalone document; the
+            # source path below then receives the source revision normally.
+            for fork in forks:
+                await self._content.append_revision(
+                    fork.document_id,
+                    fork,
+                    None,
+                    kb_id=request.kb_id,
+                    title=f"manual copy {fork.document_id}",
+                )
             for revision in pending_revisions:
                 document = await self._content.find_by_path(
                     revision.source_id, revision.relative_path
@@ -521,11 +801,20 @@ class IndexBuilder:
             await self._snapshots.save(snapshot)
             if request.source_id is not None and request.manifest is not None:
                 baseline = _baseline_for(
-                    request.manifest, indexed_files, previous, request.mode
+                    request.manifest, indexed_files, previous, request.mode,
+                    acknowledged_paths=keep_paths,
                 )
                 await self._sources.save_manifest(
-                    request.source_id, snapshot.version_id, baseline
+                    request.source_id,
+                    snapshot.version_id,
+                    baseline,
+                    revision_overrides={
+                        path: decided[path].source_baseline_revision_id
+                        for path in keep_paths
+                        if isinstance(decided[path], KeepManual)
+                    },
                 )
+                await self._record_decisions(request, decided, keep_paths)
             for source in await self._sources.list(request.kb_id):
                 if source.source_id == request.source_id:
                     continue
@@ -536,18 +825,122 @@ class IndexBuilder:
                     )
         return True
 
+    async def _require_decisions_still_current(
+        self, request: BuildRequest, previous: SourceManifest | None
+    ) -> None:
+        """Re-check every decision binding inside the write transaction.
+
+        A decision that was valid at resolve/apply time can be stale by the time
+        the worker commits (a manual edit, another import, a rollback). Comparing
+        against live rows here is the last line of defence before any write.
+        """
+        assert request.source_id is not None
+        incoming = {
+            entry.relative_path: entry.digest
+            for entry in (request.manifest.files if request.manifest else [])
+        }
+        imported = (
+            {entry.relative_path: entry.digest for entry in previous.files}
+            if previous is not None else {}
+        )
+        revisions = await self._sources.get_baseline_revisions(request.source_id)
+        for decision in request.decisions:
+            document = await self._content.find_by_path(
+                request.source_id, decision.relative_path
+            )
+            if document is None or document.deleted:
+                raise Conflict(
+                    f"a manual document at {decision.relative_path}",
+                    "the document was removed or replaced",
+                )
+            latest = await self._content.latest_revision(document.document_id)
+            if (
+                document.document_id != decision.document_id
+                or latest.revision_id != decision.manual_revision_id
+                or revisions.get(decision.relative_path)
+                != decision.source_baseline_revision_id
+                or imported.get(decision.relative_path) != decision.source_baseline_digest
+                or incoming.get(decision.relative_path) != decision.incoming_source_digest
+            ):
+                raise Conflict(
+                    f"the resolved conflict on {decision.relative_path}",
+                    "manual or source state changed after resolution",
+                )
+
+    async def _record_decisions(
+        self,
+        request: BuildRequest,
+        decided: dict[str, ConflictDecision],
+        keep_paths: set[str],
+    ) -> None:
+        """Persist the durable effect of each decision (not just its revision)."""
+        if not decided:
+            return
+        assert request.source_id is not None
+        for path in keep_paths:
+            document = await self._content.find_by_path(request.source_id, path)
+            if document is None:
+                continue
+            if self._resolutions is not None:
+                document_detail = await self._content.latest_revision(document.document_id)
+                decision = decided[path]
+                await self._resolutions.save_divergence(
+                    resolution_id=request.resolution_id or "",
+                    kb_id=request.kb_id,
+                    source_id=request.source_id,
+                    relative_path=path,
+                    document_id=document.document_id,
+                    source_digest=decision.incoming_source_digest,
+                    manual_revision_id=document_detail.revision_id,
+                )
+        # use_source and fork_document both restore source ownership of the path.
+        if self._resolutions is not None:
+            for path in decided.keys() - keep_paths:
+                await self._resolutions.clear_divergence(request.source_id, path)
+
+    async def _fork_revision(self, request: BuildRequest, path: str) -> Revision:
+        """Create the standalone manual copy that ``fork_document`` promises.
+
+        The fork keeps the manual text and its locator mapping but drops the
+        source identity, so future source imports can never match it again. The
+        server allocates the ID; a client cannot choose the fork target.
+        """
+        assert request.source_id is not None
+        manual = await self._content.find_by_path(request.source_id, path)
+        if manual is None:
+            raise Conflict(f"a manual document at {path}", "no current document exists")
+        source = await self._content.latest_revision(manual.document_id)
+        return Revision(
+            revision_id=f"rev_{uuid.uuid4().hex}",
+            document_id=f"doc_{uuid.uuid4().hex}",
+            parent_revision_id=None,
+            content_kind=ContentKind.DOCUMENT,
+            source_id=None,
+            relative_path=None,
+            normalized_text=source.normalized_text,
+            diagnostics=list(source.diagnostics),
+        )
+
     async def _index_source_base(
         self,
         request: BuildRequest,
         handle: ID,
         version_id: ID,
+        base_version: str | None,
         base_chunks: dict[str, list[Chunk]],
         chunks: list[Chunk],
         document_revisions: dict[str, str],
+        citation_labels: dict[str, CitationMetadata],
         outcome: BuildOutcome,
         change: ChangeSet,
+        keep_paths: set[str] | None = None,
     ) -> None:
-        """Carry forward KB content outside the source delta being rebuilt."""
+        """Carry forward KB content outside the source delta being rebuilt.
+
+        ``keep_manual`` paths stay owned by their manual revision and are carried
+        forward untouched even though the source path is in the change set.
+        """
+        keep_paths = keep_paths or set()
         replaced_paths = set(change.added + change.modified + change.removed + change.unchanged)
         for document in await self._content.list_active_documents(request.kb_id):
             if await self._cancelled(request):
@@ -555,7 +948,12 @@ class IndexBuilder:
             if document.content_kind != ContentKind.DOCUMENT:
                 continue
             revision = await self._content.latest_revision(document.document_id)
-            if revision.source_id == request.source_id and revision.relative_path in replaced_paths:
+            same_source = revision.source_id == request.source_id
+            if (
+                same_source
+                and revision.relative_path in replaced_paths
+                and revision.relative_path not in keep_paths
+            ):
                 continue
             reused = _rebased_chunks(base_chunks.get(revision.revision_id), version_id)
             if reused is None:
@@ -576,6 +974,9 @@ class IndexBuilder:
                 )
                 continue
             document_revisions[document.document_id] = revision.revision_id
+            await self._citation_label(
+                request.kb_id, base_version, revision, document.title, citation_labels
+            )
             await self._files.write_revision(handle, revision)
             chunks.extend(reused)
         if self._qa_pairs is None:
@@ -603,6 +1004,9 @@ class IndexBuilder:
                 )
                 continue
             document_revisions[pair.qa_id] = revision.revision_id
+            await self._citation_label(
+                request.kb_id, base_version, revision, pair.question, citation_labels
+            )
             await self._files.write_revision(handle, revision)
             chunks.extend(reused)
 
@@ -611,9 +1015,11 @@ class IndexBuilder:
         request: BuildRequest,
         handle: ID,
         version_id: ID,
+        base_version: str | None,
         base_chunks: dict[str, list[Chunk]],
         chunks: list[Chunk],
         document_revisions: dict[str, str],
+        citation_labels: dict[str, CitationMetadata],
         outcome: BuildOutcome,
         *,
         excluded_source_paths: set[str] | None = None,
@@ -656,6 +1062,9 @@ class IndexBuilder:
                 )
                 continue
             document_revisions[document.document_id] = revision.revision_id
+            await self._citation_label(
+                request.kb_id, base_version, revision, document.title, citation_labels
+            )
             await self._files.write_revision(handle, revision)
             chunks.extend(reused)
         if self._qa_pairs is None:
@@ -684,8 +1093,89 @@ class IndexBuilder:
                 )
                 continue
             document_revisions[pair.qa_id] = revision.revision_id
+            await self._citation_label(
+                request.kb_id, base_version, revision, pair.question, citation_labels
+            )
             await self._files.write_revision(handle, revision)
             chunks.extend(reused)
+
+    async def _citation_label(
+        self,
+        kb_id: ID,
+        base_version: str | None,
+        revision: Revision,
+        title: str,
+        labels: dict[str, CitationMetadata],
+    ) -> None:
+        if base_version and hasattr(self._files, "read_sealed_file"):
+            try:
+                raw = await self._files.read_sealed_file(
+                    kb_id, base_version, "citation-metadata.json"
+                )
+                previous = __import__("json").loads(raw.decode("utf-8"))
+                entry = previous.get(revision.revision_id) if isinstance(previous, dict) else None
+                if isinstance(entry, dict):
+                    metadata = CitationMetadata.model_validate(entry)
+                    if metadata.revision_digest == revision.digest():
+                        labels[revision.revision_id] = metadata
+                        return
+            except (NotFound, ResourceGone, ValueError):
+                pass
+        labels[revision.revision_id] = CitationMetadata(
+            revision_id=revision.revision_id,
+            revision_digest=revision.digest(),
+            kb_name=(await self._knowledge.get(kb_id)).name,
+            document_title=title or revision.document_id,
+        )
+
+    async def _populate_citation_labels(
+        self,
+        kb_id: ID,
+        base_version: str | None,
+        document_revisions: dict[str, str],
+        labels: dict[str, CitationMetadata],
+    ) -> None:
+        previous: dict[str, object] = {}
+        if base_version and hasattr(self._files, "read_sealed_file"):
+            try:
+                raw = await self._files.read_sealed_file(
+                    kb_id, base_version, "citation-metadata.json"
+                )
+                import json
+
+                parsed = json.loads(raw.decode("utf-8"))
+                if isinstance(parsed, dict):
+                    previous = parsed
+            except (NotFound, ResourceGone, ValueError):
+                previous = {}
+        kb = await self._knowledge.get(kb_id)
+        for document_id, revision_id in document_revisions.items():
+            if revision_id in labels:
+                continue
+            revision = await self._content.latest_revision(document_id)
+            old = previous.get(revision_id)
+            if isinstance(old, dict):
+                metadata = CitationMetadata.model_validate(old)
+                if (
+                    metadata.revision_id == revision_id
+                    and metadata.revision_digest == revision.digest()
+                ):
+                    labels[revision_id] = metadata
+                    continue
+            document = await self._content.find(document_id)
+            if document is not None:
+                title = document.title
+            elif self._qa_pairs is not None:
+                pair = await self._qa_pairs.find(document_id)
+                title = pair.question if pair is not None else document_id
+            else:
+                title = document_id
+            labels[revision_id] = CitationMetadata(
+                revision_id=revision_id,
+                revision_digest=revision.digest(),
+                kb_name=kb.name,
+                document_title=title or document_id,
+            )
 
     def _transaction(self):  # type: ignore[no-untyped-def]
         if self._store is None:
@@ -945,13 +1435,20 @@ def _baseline_for(
     indexed_files: list[str],
     previous: SourceManifest | None = None,
     mode: str = "merge",
+    acknowledged_paths: set[str] | None = None,
 ) -> SourceManifest:
     """Preserve unscanned files and merge-mode omissions in the source baseline.
 
     Mirror may remove absent paths only after an unrestricted successful full
     scan. Merge leaves absent paths intact even when the scan was complete.
+
+    ``acknowledged_paths`` are ``keep_manual`` decisions: the operator saw the
+    new source bytes and chose the manual copy. The baseline records those bytes
+    so the *same* source state no longer conflicts, while the document keeps the
+    manual revision and the divergence record supplies the provenance.
     """
-    indexed = set(indexed_files)
+    acknowledged_paths = acknowledged_paths or set()
+    indexed = set(indexed_files) | acknowledged_paths
     merged = (
         {entry.relative_path: entry for entry in previous.files}
         if previous is not None

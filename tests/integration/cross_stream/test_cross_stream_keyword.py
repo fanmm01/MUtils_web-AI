@@ -19,8 +19,10 @@ from kb_management.imports import FileResolver, ImportService
 from kb_management.indexing import IndexBuilder, SnapshotPublisher
 from kb_management.parsers import ParserRegistry
 from kb_management.service import KBService
+from qa_assistant.evidence import EvidenceGuard
 from qa_assistant.retrieval import FederatedRetriever, HybridRetriever
 from qa_assistant.routing import KnowledgeRouter
+from qa_contracts.answers import Citation
 from qa_contracts.errors import PermissionDenied
 from qa_contracts.knowledge import (
     ChunkProfile,
@@ -34,6 +36,7 @@ from qa_contracts.knowledge import (
 from qa_contracts.models import InferenceBinding, InferencePolicy
 from qa_contracts.operations import AccessScope
 from qa_contracts.selection import (
+    AutoSelection,
     ExplicitSelection,
     KBTarget,
     ResolvedScope,
@@ -50,7 +53,12 @@ from qa_infrastructure.repositories import (
     SQLiteSnapshotRepository,
     SQLiteSourceRepository,
 )
-from qa_infrastructure.snapshots import FileSnapshotStore, PublishedSnapshotReader
+from qa_infrastructure.snapshots import (
+    FileSnapshotStore,
+    PublishedRevisionEvidenceReader,
+    PublishedSnapshotReader,
+    SnapshotCitationMetadataWriter,
+)
 from qa_infrastructure.sqlite import SQLiteStore
 
 
@@ -111,6 +119,7 @@ async def wired(tmp_path: Path):
         keyword_writer=BM25Index(index_root),
         chunk_profile=ChunkProfile(target_tokens=120, overlap_tokens=20),
         store=store,
+        citation_metadata_writer=SnapshotCitationMetadataWriter(knowledge=knowledge),
     )
     imports = ImportService(
         knowledge=knowledge,
@@ -141,6 +150,7 @@ async def wired(tmp_path: Path):
     reader = PublishedSnapshotReader(
         store=store, files=files, knowledge=knowledge, snapshots=snapshots
     )
+    evidence_reader = PublishedRevisionEvidenceReader(reader)
     retriever = HybridRetriever(keyword_reader=BM25Index(index_root))
     router = KnowledgeRouter(
         catalog=AuthorizedKnowledgeCatalog(source=knowledge.all),
@@ -152,6 +162,7 @@ async def wired(tmp_path: Path):
             "kb": kb,
             "snapshot": outcome.snapshot,
             "reader": reader,
+            "evidence_reader": evidence_reader,
             "router": router,
             "retriever": retriever,
             "files": files,
@@ -191,6 +202,90 @@ async def test_published_snapshot_is_selected_and_searched(wired) -> None:
         for hit in hits
     )
     assert any("安装" in hit.text for hit in hits)
+    revisions = {chunk.revision_id for chunk in (
+        await wired["files"].load_all_chunks(
+            wired["kb"].kb_id, wired["snapshot"].version_id
+        )
+    )}
+    assert revisions
+    for revision_id in revisions:
+        metadata = await wired["evidence_reader"].load_citation_metadata(
+            revision_id, scope, access
+        )
+        assert metadata.kb_name == "产品"
+        assert metadata.revision_digest.startswith("sha256:")
+
+
+async def test_auto_selection_and_search_need_no_generation_model(wired) -> None:
+    access = wired["access"]
+    prepared = await wired["router"].prepare(
+        "安装步骤",
+        AutoSelection(max_kbs=1),
+        RoutingContext(),
+        access,
+    )
+    result = await wired["router"].select(
+        "安装步骤", prepared, RoutingContext(), _binding()
+    )
+
+    assert result.status.value == "resolved"
+    assert result.targets[0].kb_id == wired["kb"].kb_id
+    scope = ResolvedScope(scope_id="auto-scope", targets=result.targets)
+    hits = await FederatedRetriever(
+        retriever=wired["retriever"], snapshots=wired["reader"]
+    ).retrieve("安装步骤", scope, _binding(), 5, access=access)
+    assert hits
+
+
+async def test_published_snapshot_citation_detail_uses_immutable_revision_metadata(wired) -> None:
+    access = wired["access"]
+    scope = ResolvedScope(
+        scope_id="pinned-scope",
+        targets=[_pinned(wired["kb"].kb_id, wired["snapshot"].version_id)],
+    )
+    hits = await FederatedRetriever(
+        retriever=wired["retriever"], snapshots=wired["reader"]
+    ).retrieve("安装步骤", scope, _binding(), 5, access=access)
+    hit = hits[0]
+    revision = await wired["evidence_reader"].load_revision(
+        hit.revision_id, scope, access
+    )
+    metadata = await wired["evidence_reader"].load_citation_metadata(
+        hit.revision_id, scope, access
+    )
+    citation = Citation(
+        citation_id=hit.chunk_id,
+        chunk_id=hit.chunk_id,
+        kb_id=hit.kb_id,
+        version_id=hit.version_id,
+        revision_id=hit.revision_id,
+        revision_digest=revision.digest(),
+        quote=hit.text,
+        locator=hit.locator,
+        content_hash=hit.content_hash,
+        detail_path=f"/v1/answers/a/citations/{hit.chunk_id}",
+    )
+
+    detail = await EvidenceGuard(
+        snapshots=wired["evidence_reader"], support_checker=object()
+    ).resolve(citation, scope, access)
+
+    assert detail.citation == citation
+    assert detail.kb_name == "产品"
+    assert detail.document_title == "install.md"
+    assert metadata.revision_digest == revision.digest()
+    with pytest.raises(PermissionDenied):
+        await wired["evidence_reader"].load_citation_metadata(
+            hit.revision_id,
+            scope,
+            AccessScope(principal_id="p", kb_ids=[]),
+        )
+    with pytest.raises(PermissionDenied):
+        await wired["evidence_reader"].load_chunks(
+            [hit.chunk_id],
+            scope,
+            AccessScope(principal_id="p", kb_ids=[]),
+        )
 
 
 async def test_search_scope_comes_from_the_published_snapshot(wired) -> None:

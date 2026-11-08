@@ -5,7 +5,17 @@
  * only shows its answers.
  */
 
-import { QAError, type ImportPreview, type KnowledgeBase, type ManifestFile, type Selection as SourceSelection, type Source, type SourceManifest } from "@qa/client";
+import {
+  QAError,
+  type ImportConflict,
+  type ImportPreview,
+  type ImportResolution,
+  type KnowledgeBase,
+  type ManifestFile,
+  type Selection as SourceSelection,
+  type Source,
+  type SourceManifest,
+} from "@qa/client";
 import { dataTable, facts, idText, listOf, row } from "../components/data.js";
 import { watchJob } from "../components/jobs.js";
 import { kbContext, type KBContext } from "../components/kb-context.js";
@@ -357,10 +367,18 @@ export function submitImport(
   preview: ImportPreview,
   mode: ImportMode,
   selection: SourceSelection,
+  resolutionId: string | null = null,
 ) {
   return ctx.client.importDocuments(
     kb.kb_id,
-    { kb_id: kb.kb_id, source_id: source.source_id, mode, selection, expected_preview_hash: preview.preview_hash },
+    {
+      kb_id: kb.kb_id,
+      source_id: source.source_id,
+      mode,
+      selection,
+      expected_preview_hash: preview.preview_hash,
+      ...(resolutionId ? { resolution_id: resolutionId } : {}),
+    },
     { signal: ctx.signal },
   );
 }
@@ -425,6 +443,37 @@ function previewPanel(
   return { element, uploaded };
 }
 
+type ConflictStrategy = "keep_manual" | "use_source" | "fork_document";
+
+/** One source/manual conflict the server reported; the UI never invents its facts. */
+type ConflictDecision = ImportResolution["decisions"][number];
+
+const STRATEGY_LABEL: Record<ConflictStrategy, string> = {
+  keep_manual: "保留手工版",
+  use_source: "改用来源版",
+  fork_document: "另存为新文档",
+};
+
+const STRATEGY_NOTE: Record<ConflictStrategy, string> = {
+  keep_manual: "手工版保持为最新修订，同时记录来源差异；同一来源字节再次同步不会覆盖它。",
+  use_source: "来源修订成为最新修订，可以恢复来源所有权；手工旧修订仍保留历史。",
+  fork_document: "服务端新建一份独立手工文档，来源版继续按导入更新。",
+};
+
+/** Build a decision payload only from server-observed conflict fields. */
+function decisionFor(conflict: ImportConflict, strategy: ConflictStrategy): ConflictDecision {
+  return {
+    strategy,
+    source_id: conflict.source_id,
+    relative_path: conflict.relative_path,
+    document_id: conflict.document_id,
+    source_baseline_revision_id: conflict.source_baseline_revision_id,
+    manual_revision_id: conflict.manual_revision_id,
+    source_baseline_digest: conflict.source_baseline_digest,
+    incoming_source_digest: conflict.incoming_source_digest ?? null,
+  } as ConflictDecision;
+}
+
 function previewView(
   ctx: PageContext,
   kb: KnowledgeBase,
@@ -440,15 +489,105 @@ function previewView(
   const modified = preview.modified ?? [];
   const removed = preview.removed ?? [];
   const conflicts = preview.conflicts ?? [];
+  const conflictDetails = preview.conflict_details ?? [];
   const status = createStatusArea();
   const confirm = h("button", { type: "button" }, "确认导入");
   const deletionBox = h("input", { type: "checkbox", name: "confirm_removal" });
+  const choices = new Map<string, ConflictStrategy>();
+  const choiceSlot = h("div", {});
+  const resolveSlot = h("div", {});
   let submitted = false;
+  let resolution: ImportResolution | null = null;
   const needsDeletionConsent = mode === "mirror" && removed.length > 0;
+  const allChosen = (): boolean =>
+    conflictDetails.length > 0 &&
+    conflictDetails.every((conflict) => choices.has(conflict.relative_path));
   const update = (): void => {
-    confirm.disabled = submitted || conflicts.length > 0 || (needsDeletionConsent && !deletionBox.checked);
+    resolve.disabled = submitted || resolution !== null || !allChosen();
+    confirm.disabled = submitted || !importReady();
   };
+  /** Conflicts must be resolved explicitly; no silent default is allowed. */
+  const importReady = (): boolean => {
+    if (conflicts.length > 0 && conflictDetails.length === 0) return false;
+    if (conflictDetails.length > 0 && resolution === null) return false;
+    return !(needsDeletionConsent && !deletionBox.checked);
+  };
+  /** A preview whose conflicts lack structured details cannot be acted on here. */
+  const missingDetails = conflicts.length > 0 && conflictDetails.length === 0;
+  if (missingDetails) update();
   deletionBox.addEventListener("change", update);
+
+  const renderChoices = (): void => {
+    choiceSlot.replaceChildren();
+    if (conflictDetails.length === 0) return;
+    const list = h("div", { class: "conflict-choices" });
+    for (const conflict of conflictDetails) {
+      const current = choices.get(conflict.relative_path);
+      const group = h("fieldset", { class: "conflict-choice", "data-path": conflict.relative_path });
+      const legend = h("legend", {}, h("code", {}, conflict.relative_path));
+      for (const strategy of Object.keys(STRATEGY_LABEL) as ConflictStrategy[]) {
+        const radio = h("input", {
+          type: "radio",
+          name: `conflict:${conflict.relative_path}`,
+          value: strategy,
+        }) as HTMLInputElement;
+        radio.checked = current === strategy;
+        radio.addEventListener("change", () => {
+          if (!radio.checked) return;
+          choices.set(conflict.relative_path, strategy);
+          resolution = null;
+          resolveSlot.replaceChildren();
+          status.done("冲突策略已更改，请重新生成解决记录。");
+          update();
+        });
+        group.append(h("label", {}, radio, ` ${STRATEGY_LABEL[strategy]}`));
+      }
+      list.append(legend, group);
+    }
+    choiceSlot.append(list);
+  };
+
+  const resolve = button("生成冲突解决记录", () => void runResolve());
+  const runResolve = async (): Promise<void> => {
+    resolve.disabled = true;
+    // Read the active version now: another client may have edited and published
+    // since this preview was rendered. The server still verifies the value.
+    const current = await attempt(status, "读取当前活动版本", () =>
+      ctx.client.getKB(kb.kb_id, { signal: ctx.signal }),
+    );
+    if (!current.ok) {
+      resolve.disabled = false;
+      update();
+      return;
+    }
+    const body = {
+      kb_id: kb.kb_id,
+      source_id: source.source_id,
+      preview_id: preview.preview_id,
+      expected_preview_hash: preview.preview_hash,
+      expected_active_version_id: current.value.active_version_id ?? null,
+      decisions: conflictDetails.map((conflict) => decisionFor(conflict, choices.get(conflict.relative_path)!)),
+    };
+    const outcome = await attempt(status, "生成冲突解决记录", () =>
+      ctx.client.resolveImportConflicts(kb.kb_id, preview.preview_id, body, {
+        signal: ctx.signal,
+        idempotencyKey: newId("resolution"),
+      }),
+    );
+    if (!outcome.ok) {
+      if (isConflict(outcome.error)) {
+        status.element.append(
+          h("p", {}, "预览、来源基线、活动版本或手工修订已变化，这份冲突解决记录不能再生成。请重新生成预览。"),
+        );
+      }
+      resolve.disabled = false;
+      update();
+      return;
+    }
+    resolution = outcome.value;
+    status.ok(`已生成冲突解决记录。提交导入时会带上它；记录 ${formatExpiry(outcome.value.expires_at)} 过期。`);
+    update();
+  };
   update();
 
   const unchanged = added.length + modified.length + removed.length === 0;
@@ -466,21 +605,27 @@ function previewView(
     group("修改的文件", modified, "info"),
     group(mode === "mirror" ? "将从知识库删除的文件" : "来源中已不存在的文件（合并模式不删除）", removed, mode === "mirror" ? "danger" : "info"),
     group("冲突", conflicts, "danger"),
+    conflictDetails.length > 0 && conflictDetailsSection(conflictDetails, choiceSlot, resolveSlot),
     unchanged && note("与该来源上次成功导入的清单相比没有变化。"),
     mode === "mirror" && partial && note("这是部分上传：镜像模式只比较本次上传的文件，未勾选的文件不会因此被删除。"),
-    conflicts.length > 0 && note("存在冲突时不能提交；请处理冲突后重新生成预览。"),
+    conflicts.length > 0 && conflictDetails.length === 0 &&
+      note("服务端报告了冲突，但没有返回可操作的冲突详情。为避免静默覆盖手工修订，确认导入已禁用；请刷新服务端或重新生成预览。"),
     needsDeletionConsent &&
       h("label", { class: "consent" }, deletionBox, ` 我已核对上面 ${removed.length} 个将被删除的文件，确认按来源删除它们`),
-    toolbar(confirm),
+    toolbar(resolve, confirm),
     status.element,
   );
+  renderChoices();
+
   confirm.addEventListener("click", () => {
     submitted = true;
     update();
-    void attempt(status, "确认导入", () => submitImport(ctx, kb, source, preview, mode, selection)).then((outcome) => {
+    void attempt(status, "确认导入", () =>
+      submitImport(ctx, kb, source, preview, mode, selection, resolution?.resolution_id ?? null),
+    ).then((outcome) => {
       if (!outcome.ok) {
         if (isConflict(outcome.error)) {
-          status.element.append(h("p", {}, "预览之后来源文件、勾选范围、导入模式或上次导入的基线发生了变化，这份预览已失效。请重新生成预览。"));
+          status.element.append(h("p", {}, "预览之后来源文件、勾选范围、导入模式、冲突解决记录或上次导入的基线发生了变化，这份预览已失效。请重新生成预览。"));
         } else if (isNotFound(outcome.error)) {
           status.element.append(h("p", {}, "服务端找不到这份预览，请重新生成预览。"));
         } else {
@@ -498,6 +643,47 @@ function previewView(
     });
   });
   return element;
+}
+
+function conflictDetailsSection(
+  details: ImportConflict[],
+  choiceSlot: HTMLElement,
+  resolveSlot: HTMLElement,
+): HTMLElement {
+  const table = dataTable("服务端报告的冲突", ["路径", "文档", "当前手工修订", "来源基线修订", "新来源摘要"]);
+  table.setRows(
+    details.map((conflict) =>
+      row([
+        h("code", {}, conflict.relative_path),
+        idText(conflict.document_id),
+        idText(conflict.manual_revision_id),
+        idText(conflict.source_baseline_revision_id),
+        conflict.incoming_source_digest ? h("code", {}, shortDigest(conflict.incoming_source_digest)) : "同来源基线",
+      ]),
+    ),
+    "没有冲突。",
+  );
+  return section(
+    "冲突详情与处理",
+    table.element,
+    choiceSlot,
+    note(
+      Object.entries(STRATEGY_LABEL)
+        .map(([strategy, label]) => `${label}：${STRATEGY_NOTE[strategy as ConflictStrategy]}`)
+        .join(" "),
+    ),
+    resolveSlot,
+  );
+}
+
+function shortDigest(value: string): string {
+  return value.length > 18 ? `${value.slice(0, 10)}…${value.slice(-6)}` : value;
+}
+
+function formatExpiry(value: string | undefined): string {
+  if (!value) return "稍后";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : `至 ${date.toLocaleTimeString("zh-CN")}`;
 }
 
 function group(title: string, items: string[], tone: "info" | "danger"): HTMLElement | null {

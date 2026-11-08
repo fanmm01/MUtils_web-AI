@@ -7,20 +7,30 @@ concrete SQLite, file or model implementation. P1 ships placeholders only.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from math import isfinite
 from typing import BinaryIO, Protocol, runtime_checkable
 
+from pydantic import Field, model_validator
+
 from .answers import (
-    AnswerContext,
     AnswerEvent,
     AnswerEventV2,
+    CitationCheckResult,
     CitationDetail,
+    CitationMetadata,
     DraftFragment,
+    DraftSentence,
+    EvidenceDecision,
     GenerationRequest,
     Hit,
+    PinnedAnswerCall,
+    PinnedAnswerContext,
+    PinnedRequestContext,
+    PinnedSearchCall,
     SearchRequest,
     SearchResult,
 )
-from .base import ID, Page
+from .base import ID, ContractModel, Page
 from .knowledge import (
     Chunk,
     ChunkProfile,
@@ -32,8 +42,7 @@ from .knowledge import (
     UploadBatch,
     UploadManifest,
 )
-from .models import EmbeddingProfile, InferenceBinding, RoleBinding
-from .operations import AccessScope
+from .models import AccessScope, EmbeddingProfile, InferenceBinding, RoleBinding
 from .selection import CatalogQuery, KBDescriptor, KBTarget, PinnedKBTarget, ResolvedScope
 
 #: One row per input text, in input order.
@@ -103,9 +112,39 @@ class KeywordIndexWriter(Protocol):
 
 @runtime_checkable
 class VectorIndexWriter(Protocol):
-    async def build(
-        self, vectors: list[list[float]], mapping: list[ID], profile: EmbeddingProfile
-    ) -> str: ...
+    async def build(self, batch: VectorIndexBatch) -> str: ...
+
+
+class VectorIndexRow(ContractModel):
+    kb_id: ID
+    version_id: ID
+    vector: list[float] = Field(min_length=1)
+    chunk_id: ID
+    revision_id: ID
+    content_hash: str = Field(min_length=1)
+
+
+class VectorIndexBatch(ContractModel):
+    kb_id: ID
+    version_id: ID
+    profile: EmbeddingProfile
+    rows: list[VectorIndexRow] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_chunks(self) -> VectorIndexBatch:
+        keys = [(row.chunk_id, row.revision_id) for row in self.rows]
+        if any((row.kb_id, row.version_id) != (self.kb_id, self.version_id) for row in self.rows):
+            raise ValueError("vector rows must match the index batch KB and version")
+        if any(not row.content_hash.strip() for row in self.rows):
+            raise ValueError("vector rows require a non-empty content hash")
+        if len(keys) != len(set(keys)):
+            raise ValueError("vector batch must contain one row per chunk revision")
+        if any(len(row.vector) != self.profile.dimension for row in self.rows):
+            raise ValueError("all vector rows must match the frozen profile dimension")
+        if any(not isfinite(value) for row in self.rows for value in row.vector):
+            raise ValueError("vector values must be finite")
+        self.profile.fingerprint()
+        return self
 
 
 @runtime_checkable
@@ -183,15 +222,55 @@ class QAServicePort(Protocol):
     """The narrow surface the application layer consumes from the QA core."""
 
     async def search(
-        self, request: SearchRequest, scope: ResolvedScope, binding: InferenceBinding
+        self, request: SearchRequest, context: PinnedRequestContext,
+        scope: ResolvedScope, binding: InferenceBinding,
     ) -> SearchResult: ...
 
     def answer(
-        self, request: GenerationRequest, context: AnswerContext,
-        scope: ResolvedScope, binding: InferenceBinding
+        self, request: GenerationRequest, context: PinnedAnswerContext,
+        pinned: PinnedRequestContext, scope: ResolvedScope, binding: InferenceBinding,
     ) -> AsyncIterator[AnswerEvent | AnswerEventV2]: ...
 
 
 @runtime_checkable
+class RevisionEvidenceReader(Protocol):
+    """Load citation evidence under a server-derived scope and access grant."""
+
+    async def load_chunks(
+        self, chunk_ids: list[ID], scope: ResolvedScope, access: AccessScope
+    ) -> list[Chunk]: ...
+
+    async def load_revision(
+        self, revision_id: ID, scope: ResolvedScope, access: AccessScope
+    ) -> Revision: ...
+
+    async def load_citation_metadata(
+        self, revision_id: ID, scope: ResolvedScope, access: AccessScope
+    ) -> CitationMetadata: ...
+
+
+@runtime_checkable
+class EvidenceGuardPort(Protocol):
+    async def check_retrieval(
+        self,
+        hits: list[Hit],
+        question: str,
+        binding: RoleBinding,
+        evidence: RevisionEvidenceReader,
+        call: PinnedSearchCall,
+    ) -> EvidenceDecision: ...
+
+    async def validate(
+        self,
+        sentence: DraftSentence,
+        call: PinnedAnswerCall,
+        binding: RoleBinding,
+        evidence: RevisionEvidenceReader,
+    ) -> CitationCheckResult: ...
+
+
+@runtime_checkable
 class CitationResolver(Protocol):
-    async def resolve(self, citation_id: ID, scope: ResolvedScope) -> CitationDetail: ...
+    async def resolve(
+        self, citation_id: ID, scope: ResolvedScope, access: AccessScope
+    ) -> CitationDetail: ...

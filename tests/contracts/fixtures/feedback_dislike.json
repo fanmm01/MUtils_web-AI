@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "method": "POST",
+  "path": "/v1/answers/answer_1/feedback",
+  "headers": {},
+  "body": {
+    "rating": "dislike",
+    "comment": "引用与答案不一致",
+    "idempotency_key": "feedback-key-1"
+  }
+}

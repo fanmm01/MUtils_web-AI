@@ -5,14 +5,11 @@
  */
 
 import { h, renderSafeText } from "./render.js";
-import type { ErrorView } from "./state.js";
+import type { AnswerState, ErrorView } from "./state.js";
 import css from "./styles.css?inline";
 
-export type MessageRole = "notice" | "user";
+export type MessageRole = "notice" | "user" | "assistant" | "refusal";
 export type WidgetPosition = "bottom-right" | "bottom-left";
-
-export const NOT_IMPLEMENTED_NOTICE =
-  "问答功能尚未实现：当前为 P1 框架版本。提交的问题会发送到问答服务，插件如实显示服务端返回的结果。";
 
 export interface PanelParts {
   panel: HTMLElement;
@@ -22,6 +19,7 @@ export interface PanelParts {
   form: HTMLFormElement;
   input: HTMLTextAreaElement;
   send: HTMLButtonElement;
+  cancel: HTMLButtonElement;
   closeButton: HTMLButtonElement;
 }
 
@@ -37,6 +35,8 @@ export interface WidgetView extends PanelParts {
   launcher: HTMLButtonElement;
   setOpen(open: boolean): void;
   appendMessage(role: MessageRole, text: string): void;
+  /** Replace the streaming answer block (question + sentences + citations). */
+  renderAnswer(answer: AnswerState | null): void;
   resetMessages(): void;
   renderStatus(status: StatusView): void;
   remove(): void;
@@ -77,12 +77,14 @@ export function createPanel(id: string, title: string): PanelParts {
     placeholder: "输入问题，Enter 发送，Shift+Enter 换行",
   });
   const send = h("button", { type: "submit", class: "qa-send" }, "发送");
+  const cancel = h("button", { type: "button", class: "qa-cancel", hidden: true }, "取消回答");
   const form = h(
     "form",
     { class: "qa-composer" },
     h("label", { class: "qa-sr-only", for: inputId }, "问题"),
     input,
     send,
+    cancel,
   );
   const panel = h(
     "section",
@@ -91,33 +93,76 @@ export function createPanel(id: string, title: string): PanelParts {
       "header",
       { class: "qa-header" },
       h("h2", { id: titleId, class: "qa-title" }, title),
-      h("span", { class: "qa-badge" }, "框架版 · 尚未实现"),
       closeButton,
     ),
     h("div", { class: "qa-body" }, scope, messages, status),
     form,
   );
-  return { panel, scope, messages, status, form, input, send, closeButton };
+  return { panel, scope, messages, status, form, input, send, cancel, closeButton };
 }
 
-/** Disabled placeholder: the widget sends no inference field in P1. */
-export function createInferencePlaceholder(): HTMLElement {
-  return h(
-    "fieldset",
-    { class: "qa-inference", disabled: true },
-    h("legend", {}, "推理配置"),
-    h(
-      "label",
-      {},
-      "模型配置 ",
-      h("select", { "aria-label": "模型配置" }, h("option", {}, "服务端默认")),
-    ),
-    h(
-      "p",
-      { class: "qa-note", role: "note" },
-      "推理配置选择尚未实现：插件不发送 inference 字段，由服务端默认配置决定。",
-    ),
+/** Inference selector: local-only default or a server profile; next turn only. */
+export interface InferenceSelector {
+  element: HTMLElement;
+  render(
+    current: { policy?: string; profile_id?: string | null } | null,
+    profiles: Array<{ profile_id: string; revision: string; policy_default: string }>,
+    revision: number | null,
+  ): void;
+  read(): { policy: "local_only" | "configured"; profile_id: string | null } | null;
+  onChange(handler: () => void): void;
+}
+
+export function createInferenceSelector(): InferenceSelector {
+  const policy = h(
+    "select",
+    { name: "inference_policy", "aria-label": "推理策略" },
+    h("option", { value: "local_only" }, "仅本地（local_only）"),
+    h("option", { value: "configured" }, "按配置（configured）"),
   );
+  const profile = h("select", { name: "inference_profile", "aria-label": "推理配置" });
+  const note = h("p", { class: "qa-note", role: "note" });
+  const element = h(
+    "fieldset",
+    { class: "qa-inference" },
+    h("legend", {}, "推理配置"),
+    h("label", {}, "策略 ", policy),
+    h("label", {}, "配置 ", profile),
+    note,
+  );
+  let change: (() => void) | null = null;
+  const emit = (): void => change?.();
+  policy.addEventListener("change", emit);
+  profile.addEventListener("change", emit);
+  const sync = (): void => {
+    const configured = policy.value === "configured";
+    profile.disabled = !configured;
+    note.textContent = configured
+      ? "使用服务端推理配置；切换对下一轮问答生效。"
+      : "仅使用本地运行时；服务端不允许回退到远程模型。";
+  };
+  return {
+    element,
+    render(current, profiles, revision) {
+      policy.value = current?.policy === "configured" ? "configured" : "local_only";
+      profile.replaceChildren(
+        ...(profiles.length === 0
+          ? [h("option", { value: "" }, "（无可用配置）")]
+          : profiles.map((item) => h("option", { value: item.profile_id }, `${item.profile_id} @ ${item.revision}`))),
+      );
+      profile.value = current?.profile_id ?? profiles[0]?.profile_id ?? "";
+      note.dataset.revision = revision === null ? "" : String(revision);
+      sync();
+    },
+    read() {
+      const configured = policy.value === "configured";
+      if (configured && !profile.value) return null;
+      return { policy: configured ? "configured" : "local_only", profile_id: configured ? profile.value : null };
+    },
+    onChange(handler) {
+      change = handler;
+    },
+  };
 }
 
 export function renderMessage(role: MessageRole, text: string): HTMLElement {
@@ -141,7 +186,9 @@ export function createWidgetView(
   container.append(host);
 
   const resetMessages = (): void => {
-    parts.messages.replaceChildren(renderMessage("notice", NOT_IMPLEMENTED_NOTICE));
+    parts.messages.replaceChildren(
+      renderMessage("notice", "向我提问知识库中的内容；回答会附带引用，证据不足时会明确拒答。"),
+    );
   };
   resetMessages();
 
@@ -156,6 +203,45 @@ export function createWidgetView(
     },
     appendMessage(role, text) {
       parts.messages.append(renderMessage(role, text));
+    },
+    renderAnswer(answer) {
+      parts.messages.querySelector(".qa-answer")?.remove();
+      if (!answer) return;
+      const nodes: Array<HTMLElement> = [renderMessage("user", answer.question)];
+      const body = h("div", { class: "qa-answer-body" });
+      if (answer.sentences.length === 0 && answer.status === "pending") {
+        body.append(h("p", { class: "qa-typing" }, "正在检索并生成…"));
+      } else {
+        body.append(renderSafeText(answer.sentences.join("")));
+      }
+      if (answer.citations.length > 0) {
+        const list = h("ol", { class: "qa-citations" });
+        for (const citation of answer.citations) {
+          list.append(
+            h(
+              "li",
+              { "data-citation-id": citation.citation_id },
+              h("blockquote", {}, renderSafeText(citation.quote)),
+              h(
+                "p",
+                { class: "qa-citation-meta" },
+                `${citation.kb_id} · ${citation.revision_id}`,
+                citation.locator ? ` · ${citation.locator}` : "",
+              ),
+            ),
+          );
+        }
+        body.append(h("details", { class: "qa-citation-box" }, h("summary", {}, `引用（${answer.citations.length}）`), list));
+      }
+      nodes.push(h("div", { class: "qa-answer" }, body));
+      if (answer.status === "refused") {
+        nodes.push(renderMessage("refusal", `无法回答：${answer.refusalReason ?? "证据不足"}`));
+      } else if (answer.status === "failed") {
+        nodes.push(renderMessage("notice", `回答失败${answer.incomplete ? "（输出不完整）" : ""}：${answer.errorCode ?? "未知错误"}`));
+      } else if (answer.status === "cancelled") {
+        nodes.push(renderMessage("notice", "回答已取消。"));
+      }
+      parts.messages.append(h("div", { class: "qa-answer" }, ...nodes));
     },
     resetMessages,
     renderStatus({ info, error, submitting }) {
@@ -173,7 +259,8 @@ export function createWidgetView(
         if (info) box.append(info);
       }
       parts.send.disabled = submitting;
-      parts.send.textContent = submitting ? "提交中…" : "发送";
+      parts.send.textContent = submitting ? "生成中…" : "发送";
+      parts.cancel.hidden = !submitting;
     },
     remove() {
       host.remove();

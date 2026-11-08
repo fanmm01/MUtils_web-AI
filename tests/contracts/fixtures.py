@@ -39,6 +39,10 @@ REQUEST_FIXTURES = (
     "resolve_keep_manual.json",
     "resolve_use_source.json",
     "resolve_fork_document.json",
+    # P4 Contract Gate: feedback -> issue -> retest closure.
+    "feedback_dislike.json",
+    "issue_resolution.json",
+    "issue_retest.json",
 )
 
 FORBIDDEN_DISCOVERY_FIXTURES = (

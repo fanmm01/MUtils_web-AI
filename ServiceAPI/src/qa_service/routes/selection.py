@@ -14,8 +14,7 @@ from qa_contracts.selection import (
     SelectionResult,
 )
 
-from ..deps import ContainerDep, PrincipalDep
-from ..services import not_implemented
+from ..deps import ContainerDep, PrincipalDep, ScopeDep, services_for
 
 router = APIRouter(tags=["selection"])
 
@@ -25,14 +24,22 @@ async def list_retrievable_kbs(
     query: Annotated[CatalogQuery, Query()],
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> Page[KBDescriptor]:
-    return await not_implemented(container, "selection", principal, query)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.catalog(query, principal, scope)
 
 
 @router.post(
     "/v1/knowledge-selection/preview", response_model=SelectionResult, status_code=202
 )
 async def preview_selection(
-    body: SelectionPreviewRequest, container: ContainerDep, principal: PrincipalDep
+    body: SelectionPreviewRequest,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> SelectionResult:
-    return await not_implemented(container, "selection", principal, body)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.preview_selection(body, principal, scope)

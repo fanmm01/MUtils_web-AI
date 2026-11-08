@@ -9,7 +9,12 @@ from typing import get_type_hints
 import pytest
 from pydantic import ValidationError
 
-from qa_contracts.answers import GenerationRequest, SearchRequest
+from qa_contracts.answers import (
+    CitationCheckResult,
+    DraftSentence,
+    GenerationRequest,
+    SearchRequest,
+)
 from qa_contracts.base import utc_now
 from qa_contracts.errors import (
     InferencePolicyViolation,
@@ -40,7 +45,15 @@ from qa_contracts.models import (
     authorize_role_binding,
 )
 from qa_contracts.operations import AccessScope
-from qa_contracts.ports import Generator, QAServicePort, TokenCounter, VectorIndexWriter
+from qa_contracts.ports import (
+    EvidenceGuardPort,
+    Generator,
+    QAServicePort,
+    RevisionEvidenceReader,
+    TokenCounter,
+    VectorIndexBatch,
+    VectorIndexRow,
+)
 from qa_contracts.repositories import ImportResolutionRepository
 
 
@@ -234,7 +247,41 @@ def test_preview_expiry_subject_and_unknown_identity_do_not_imply_install_succes
 def test_ports_are_typed_without_model_runtime_imports() -> None:
     assert get_type_hints(Generator.stream)["request"] is GenerationRequest
     assert get_type_hints(TokenCounter.count)["request"] is GenerationRequest
-    assert get_type_hints(QAServicePort.search)["request"] is SearchRequest
-    assert get_type_hints(QAServicePort.search)["binding"] is InferenceBinding
-    assert get_type_hints(VectorIndexWriter.build)["profile"] is EmbeddingProfile
+    search_hints = get_type_hints(QAServicePort.search)
+    assert search_hints["request"] is SearchRequest
+    assert search_hints["context"].__name__ == "PinnedRequestContext"
+    answer_hints = get_type_hints(QAServicePort.answer)
+    assert answer_hints["context"].__name__ == "PinnedAnswerContext"
+    assert get_type_hints(EvidenceGuardPort.check_retrieval)["call"].__name__ == "PinnedSearchCall"
+    assert get_type_hints(EvidenceGuardPort.validate)["sentence"] is DraftSentence
+    assert get_type_hints(EvidenceGuardPort.validate)["return"] is CitationCheckResult
+    assert get_type_hints(RevisionEvidenceReader.load_revision)["access"] is AccessScope
     assert "resolve_authorized" in vars(ImportResolutionRepository)
+
+
+def test_vector_index_batch_pins_scope_and_validates_provenance_values() -> None:
+    profile = _embedding()
+    row = VectorIndexRow(
+        kb_id="kb1", version_id="v1", vector=[0.1] * profile.dimension,
+        chunk_id="chunk1", revision_id="rev1", content_hash="sha256:1",
+    )
+    assert VectorIndexBatch(kb_id="kb1", version_id="v1", profile=profile, rows=[row]).rows == [row]
+    invalid_profiles = [
+        _embedding(identity=None),
+        _embedding(digest=None, identity=None),
+    ]
+    for invalid_profile in invalid_profiles:
+        with pytest.raises(ValueError, match="resolved model identity"):
+            VectorIndexBatch(kb_id="kb1", version_id="v1", profile=invalid_profile, rows=[row])
+    invalid_rows = [
+        [row.model_copy(update={"kb_id": "kb2"})],
+        [row.model_copy(update={"version_id": "v2"})],
+        [row.model_copy(update={"vector": [0.1]})],
+        [row.model_copy(update={"vector": [float("nan")] * profile.dimension})],
+        [row.model_copy(update={"vector": [float("inf")] * profile.dimension})],
+        [row, row],
+        [row.model_copy(update={"content_hash": ""})],
+    ]
+    for rows in invalid_rows:
+        with pytest.raises((ValidationError, ValueError)):
+            VectorIndexBatch(kb_id="kb1", version_id="v1", profile=profile, rows=rows)

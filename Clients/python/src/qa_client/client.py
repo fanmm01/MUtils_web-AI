@@ -380,6 +380,10 @@ class Client:
     def cancel_job(self, job_id: str) -> dict[str, Any]:
         return self._post(f"/v1/jobs/{job_id}/cancel")
 
+    def resume_job(self, job_id: str) -> dict[str, Any]:
+        """Continue an install whose outcome is unknown; reconcile decides."""
+        return self._post(f"/v1/jobs/{job_id}/resume")
+
     def job_events(self, job_id: str, last_id: int | None = None) -> Iterator[dict[str, Any]]:
         headers = {"Last-Event-ID": str(last_id)} if last_id is not None else None
         return iter(self._get(f"/v1/jobs/{job_id}/events", headers=headers))
@@ -410,6 +414,19 @@ class Client:
 
     def list_issues(self, **query: Any) -> list[dict[str, Any]]:
         return self._get("/v1/issues", params=query)
+
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        return self._get(f"/v1/issues/{issue_id}")
+
+    def resolve_issue(
+        self, issue_id: str, body: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        return self._request("PATCH", f"/v1/issues/{issue_id}", json=body)
+
+    def retest_issue(
+        self, issue_id: str, body: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self._post(f"/v1/issues/{issue_id}/retest", json=dict(body or {}))
 
     def close(self) -> None:
         self._http.close()

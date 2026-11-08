@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import re
 import unicodedata
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from qa_contracts.answers import Hit
 from qa_contracts.errors import PermissionDenied, ValidationFailed
 from qa_contracts.models import InferenceBinding
 from qa_contracts.operations import AccessScope
-from qa_contracts.ports import KnowledgeCatalog, Reranker, SnapshotReader
 from qa_contracts.selection import (
     AutoSelection,
     CatalogQuery,
@@ -29,7 +30,24 @@ from qa_contracts.selection import (
     SelectionStatus,
 )
 
+if TYPE_CHECKING:
+    from qa_contracts.ports import KnowledgeCatalog, Reranker, SnapshotReader
+
 _TERM = re.compile(r"[㐀-鿿]+|[a-z0-9_]+(?:[-./][a-z0-9_]+)*")
+
+
+class _PinnedChunkReader:
+    def __init__(self, snapshots: SnapshotReader, scope: ResolvedScope) -> None:
+        if len(scope.targets) != 1:
+            raise PermissionDenied("probe pinned knowledge base")
+        self._snapshots = snapshots
+        self._scope = scope
+        self._target = scope.targets[0]
+
+    async def load_chunks(self, chunk_ids, scope, access):
+        if scope != self._scope or self._target.kb_id not in access.kb_ids:
+            raise PermissionDenied("probe pinned knowledge base")
+        return await self._snapshots.load_chunks(self._target, chunk_ids, access)
 
 
 def _terms(value: str) -> set[str]:
@@ -45,6 +63,8 @@ def _terms(value: str) -> set[str]:
 
 class KnowledgeRouter:
     """Prepare pins authorized snapshots; selection probes only that captured set."""
+
+    _MAX_PREPARED = 256
 
     def __init__(
         self,
@@ -67,10 +87,12 @@ class KnowledgeRouter:
         context: RoutingContext,
         access: AccessScope,
     ) -> PreparedSelection:
+        if not query.strip():
+            raise ValidationFailed()
+        self._prune_prepared()
         if (
             not isinstance(access, AccessScope)
             or not isinstance(context, RoutingContext)
-            or not query.strip()
         ):
             raise ValidationFailed()
         if isinstance(selection, ExplicitSelection):
@@ -137,6 +159,10 @@ class KnowledgeRouter:
         )
         return prepared
 
+    def _prune_prepared(self) -> None:
+        while len(self._prepared) >= self._MAX_PREPARED:
+            self._prepared.pop(next(iter(self._prepared)))
+
     @staticmethod
     def _validate_targets(requested: list[KBTarget], pinned: list[PinnedKBTarget]) -> None:
         if len(requested) != len(pinned) or any(
@@ -152,44 +178,137 @@ class KnowledgeRouter:
         prepared: PreparedSelection,
         context: RoutingContext,
         binding: InferenceBinding,
+        *,
+        full_retrieval_top_k: int | None = None,
     ) -> SelectionResult:
-        capture = self._prepared.get(prepared.prepared_id)
+        result, _ = await self.select_with_candidates(
+            query,
+            prepared,
+            context,
+            binding,
+            full_retrieval_top_k=full_retrieval_top_k,
+        )
+        return result
+
+    async def select_with_candidates(
+        self,
+        query: str,
+        prepared: PreparedSelection,
+        context: RoutingContext,
+        binding: InferenceBinding,
+        *,
+        full_retrieval_top_k: int | None = None,
+    ) -> tuple[SelectionResult, dict[str, list[Hit]] | None]:
+        capture = self._prepared.pop(prepared.prepared_id, None)
         if capture is None or capture[0] != prepared:
             raise PermissionDenied("use prepared knowledge selection")
         if capture[2] != context or capture[3] != query:
             raise PermissionDenied("use prepared knowledge selection")
         access = capture[1]
         if isinstance(prepared.requested, ExplicitSelection):
-            del self._prepared[prepared.prepared_id]
-            return SelectionResult(
-                status=SelectionStatus.RESOLVED,
-                mode="explicit",
-                targets=prepared.pinned_targets,
-                reason="explicit authorized targets pinned to immutable versions",
+            explicit_hits = (
+                await self._retrieve_candidates(
+                    query, prepared, binding, access, top_k=full_retrieval_top_k
+                )
+                if full_retrieval_top_k is not None
+                else None
+            )
+            return (
+                SelectionResult(
+                    status=SelectionStatus.RESOLVED,
+                    mode="explicit",
+                    targets=prepared.pinned_targets,
+                    reason="explicit authorized targets pinned to immutable versions",
+                ),
+                explicit_hits,
             )
         if not prepared.ranked:
-            del self._prepared[prepared.prepared_id]
-            return SelectionResult(
-                status=SelectionStatus.NO_MATCH,
-                mode="auto",
-                reason="no matching catalog description",
+            return (
+                SelectionResult(
+                    status=SelectionStatus.NO_MATCH,
+                    mode="auto",
+                    reason="no matching catalog description",
+                ),
+                None,
             )
         if {item.kb_id for item in prepared.ranked} != {
             item.kb_id for item in prepared.pinned_targets
         }:
             raise ValueError("unresolved ranked candidate")
         maximum = prepared.requested.max_kbs or 1
-        budget = ProbeBudget(max_kbs=len(prepared.pinned_targets), max_chunks_per_kb=5)
-        probes = await self.probe(
-            query,
-            ResolvedScope(scope_id=prepared.prepared_id, targets=prepared.pinned_targets),
-            budget,
-            binding,
-            access=access,
-        )
+        candidate_hits: dict[str, list[Hit]] | None = None
+        if full_retrieval_top_k is not None:
+            candidate_hits = await self._retrieve_candidates(
+                query, prepared, binding, access, top_k=full_retrieval_top_k
+            )
+            terms = _terms(query)
+            probes = [
+                ProbeResult(
+                    kb_id=target.kb_id,
+                    version_id=target.version_id,
+                    has_evidence=bool(candidate_hits[target.kb_id]),
+                    score=max(
+                        (
+                            len(terms & _terms(hit.text)) / len(terms)
+                            for hit in candidate_hits[target.kb_id]
+                        ),
+                        default=0,
+                    ),
+                )
+                for target in prepared.pinned_targets
+            ]
+        else:
+            budget = ProbeBudget(max_kbs=len(prepared.pinned_targets), max_chunks_per_kb=5)
+            probes = await self.probe(
+                query,
+                ResolvedScope(scope_id=prepared.prepared_id, targets=prepared.pinned_targets),
+                budget,
+                binding,
+                access=access,
+            )
         result = self.decide(prepared.ranked, probes, maximum)
-        self._prepared.pop(prepared.prepared_id, None)
-        return result
+        return result, candidate_hits
+
+    async def _retrieve_candidates(
+        self,
+        query: str,
+        prepared: PreparedSelection,
+        binding: InferenceBinding,
+        access: AccessScope,
+        *,
+        top_k: int,
+    ) -> dict[str, list[Hit]]:
+        results: dict[str, list[Hit]] = {}
+
+        async def _one(target: PinnedKBTarget) -> None:
+            search_scope = await self._snapshots.search_scope(target, access)
+            if (search_scope.kb_id, search_scope.version_id) != (
+                target.kb_id,
+                target.version_id,
+            ):
+                raise ValueError("snapshot reader changed the pinned target")
+            pinned_scope = ResolvedScope(
+                scope_id=prepared.prepared_id,
+                targets=[target],
+            )
+            hits = await self._retriever.retrieve(
+                query,
+                search_scope,
+                binding,
+                top_k,
+                access=access,
+                resolved_scope=pinned_scope,
+                evidence_reader=_PinnedChunkReader(self._snapshots, pinned_scope),
+            )
+            if len(hits) > top_k or any(
+                (hit.kb_id, hit.version_id) != (target.kb_id, target.version_id)
+                for hit in hits
+            ):
+                raise ValueError("candidate retrieval returned invalid evidence")
+            results[target.kb_id] = list(hits)
+
+        await asyncio.gather(*(_one(target) for target in prepared.pinned_targets))
+        return results
 
     async def rank_candidates(
         self,
@@ -252,8 +371,21 @@ class KnowledgeRouter:
             search_scope = await self._snapshots.search_scope(target, access)
             if (search_scope.kb_id, search_scope.version_id) != (target.kb_id, target.version_id):
                 raise ValueError("snapshot reader changed the pinned target")
+            pinned_scope = ResolvedScope(
+                scope_id=scope.scope_id,
+                targets=[target],
+                policy_version=scope.policy_version,
+                resolved_at=scope.resolved_at,
+            )
+            probe_reader = _PinnedChunkReader(self._snapshots, pinned_scope)
             hits = await self._retriever.retrieve(
-                query, search_scope, binding, budget.max_chunks_per_kb
+                query,
+                search_scope,
+                binding,
+                budget.max_chunks_per_kb,
+                access=access,
+                resolved_scope=pinned_scope,
+                evidence_reader=probe_reader,
             )
             if len(hits) > budget.max_chunks_per_kb:
                 raise ValueError("probe exceeded its per-KB chunk budget")

@@ -13,11 +13,12 @@ from collections import Counter
 from pathlib import Path
 
 from qa_contracts.answers import Hit
-from qa_contracts.base import ID
-from qa_contracts.errors import FeatureNotImplemented, NotFound
+from qa_contracts.errors import FeatureNotImplemented, NotFound, PermissionDenied
 from qa_contracts.knowledge import Chunk, SearchScope
-
-from . import unimplemented
+from qa_contracts.models import EmbeddingProfile
+from qa_contracts.operations import AccessScope
+from qa_contracts.ports import RevisionEvidenceReader, VectorIndexBatch
+from qa_contracts.selection import PinnedKBTarget, ResolvedScope
 
 # Keep hyphenated identifiers whole (e.g. ERR-404) while deriving adjacent
 # Han bigrams without depending on a runtime dictionary or model.
@@ -176,7 +177,9 @@ class BM25Index:
             Hit(
                 kb_id=chunk.kb_id,
                 version_id=chunk.version_id,
+                revision_id=chunk.revision_id,
                 chunk_id=chunk.chunk_id,
+                content_hash=chunk.content_hash,
                 text=chunk.text,
                 score=score,
                 locator=chunk.locator,
@@ -186,16 +189,273 @@ class BM25Index:
 
 
 class DenseIndex:
-    async def build(self, vectors: list[list[float]], mapping: list[ID]) -> str:
-        raise unimplemented("infrastructure.indexes.dense.build")
+    """Content-addressed exact cosine index over one immutable snapshot."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = root
+        self._memory: dict[str, bytes] = {}
+
+    async def build(self, batch: VectorIndexBatch) -> str:
+        if not isinstance(batch, VectorIndexBatch):
+            raise TypeError("dense index build requires a validated VectorIndexBatch")
+        profile = batch.profile
+        rows = batch.rows
+        fingerprint = profile.fingerprint()
+        if len({(row.kb_id, row.version_id) for row in rows}) != 1:
+            raise ValueError("one dense index must contain a single KB and version")
+        seen: set[tuple[str, str]] = set()
+        normalized: list[dict[str, object]] = []
+        for row in rows:
+            if len(row.vector) != profile.dimension or any(
+                not math.isfinite(value) for value in row.vector
+            ):
+                raise ValueError("dense vector does not match its frozen profile dimension")
+            key = (row.chunk_id, row.revision_id)
+            if key in seen:
+                raise ValueError("duplicate chunk revision in dense index")
+            seen.add(key)
+            vector = self._normalize(row.vector) if profile.normalized else row.vector
+            normalized.append(
+                {
+                    "kb_id": row.kb_id,
+                    "version_id": row.version_id,
+                    "vector": vector,
+                    "chunk_id": row.chunk_id,
+                    "revision_id": row.revision_id,
+                    "content_hash": row.content_hash,
+                }
+            )
+        payload = {
+            "kb_id": rows[0].kb_id,
+            "version_id": rows[0].version_id,
+            "profile": profile.model_dump(mode="json"),
+            "fingerprint": fingerprint,
+            "rows": normalized,
+        }
+        return self._store_payload(payload)
 
     async def search(self, vector: list[float], scope: SearchScope, k: int) -> list[Hit]:
-        raise unimplemented("infrastructure.indexes.dense.search")
+        if k < 1:
+            raise ValueError("top_k must be positive")
+        if not isinstance(scope, SearchScope) or scope.vector_index_ref is None:
+            raise ValueError("dense search requires a vector-pinned SearchScope")
+        raise FeatureNotImplemented(
+            "dense search requires per-request authorized chunk evidence port"
+        )
+
+    async def search_authorized(
+        self,
+        vector: list[float],
+        scope: SearchScope,
+        k: int,
+        *,
+        resolved_scope: ResolvedScope,
+        access: AccessScope,
+        evidence_reader: RevisionEvidenceReader,
+    ) -> list[Hit]:
+        """Hydrate ranked rows only through the caller's pinned evidence grant."""
+        if k < 1:
+            raise ValueError("top_k must be positive")
+        if not isinstance(scope, SearchScope) or scope.vector_index_ref is None:
+            raise ValueError("dense search requires a vector-pinned SearchScope")
+        if not isinstance(resolved_scope, ResolvedScope) or not isinstance(access, AccessScope):
+            raise PermissionDenied("retrieve knowledge base")
+        if scope.kb_id not in access.kb_ids:
+            raise PermissionDenied("retrieve knowledge base")
+        expected = [PinnedKBTarget(kb_id=scope.kb_id, version_id=scope.version_id)]
+        if resolved_scope.targets != expected:
+            raise ValueError("dense evidence scope must match its single pinned snapshot")
+        if not hasattr(evidence_reader, "load_chunks"):
+            raise FeatureNotImplemented("authorized revision evidence reader")
+
+        ranked = self._ranked_rows(vector, scope, k)
+        chunk_ids = [row[2] for row in ranked]
+        chunks = await evidence_reader.load_chunks(chunk_ids, resolved_scope, access)
+        by_id = {chunk.chunk_id: chunk for chunk in chunks}
+        if len(chunks) != len(by_id) or set(by_id) != set(chunk_ids):
+            raise ValueError("evidence reader returned a different dense chunk set")
+
+        hits: list[Hit] = []
+        for kb_id, version_id, chunk_id, revision_id, content_hash, score in ranked:
+            chunk = by_id[chunk_id]
+            if (
+                chunk.kb_id != kb_id
+                or chunk.version_id != version_id
+                or chunk.revision_id != revision_id
+                or chunk.content_hash != content_hash
+                or hashlib.sha256(chunk.text.encode("utf-8")).hexdigest() != content_hash
+            ):
+                raise ValueError("dense row does not match authorized immutable chunk provenance")
+            hits.append(
+                Hit(
+                    kb_id=chunk.kb_id,
+                    version_id=chunk.version_id,
+                    revision_id=chunk.revision_id,
+                    chunk_id=chunk.chunk_id,
+                    content_hash=chunk.content_hash,
+                    text=chunk.text,
+                    score=score,
+                    locator=chunk.locator,
+                )
+            )
+        return hits
+
+    def cosine_search(
+        self, vector: list[float], scope: SearchScope, k: int
+    ) -> list[tuple[str, str, str, str, float]]:
+        return [
+            (kb_id, version_id, chunk_id, revision_id, score)
+            for kb_id, version_id, chunk_id, revision_id, _, score
+            in self._ranked_rows(vector, scope, k)
+        ]
+
+    def _ranked_rows(
+        self, vector: list[float], scope: SearchScope, k: int
+    ) -> list[tuple[str, str, str, str, str, float]]:
+        if k < 1:
+            raise ValueError("top_k must be positive")
+        if not isinstance(scope, SearchScope) or scope.vector_index_ref is None:
+            raise ValueError("dense search requires a vector-pinned SearchScope")
+        payload = self._load_payload(scope.vector_index_ref)
+        profile = EmbeddingProfile.model_validate(payload["profile"])
+        if payload["fingerprint"] != profile.fingerprint() or (
+            payload["kb_id"], payload["version_id"]
+        ) != (scope.kb_id, scope.version_id):
+            raise ValueError("dense index does not match pinned vector snapshot")
+        if scope.embedding_fingerprint is None or (
+            scope.embedding_fingerprint.fingerprint() != profile.fingerprint()
+        ):
+            raise ValueError("dense index embedding profile differs from pinned scope")
+        if len(vector) != profile.dimension or any(not math.isfinite(value) for value in vector):
+            raise ValueError("query vector does not match the pinned profile dimension")
+        query = self._normalize(vector) if profile.normalized else vector
+        scored: list[tuple[float, int, dict[str, object]]] = []
+        for ordinal, row in enumerate(payload["rows"]):
+            score = sum(a * b for a, b in zip(query, row["vector"], strict=True))
+            scored.append((score, ordinal, row))
+        scored.sort(key=lambda item: (-item[0], item[1], item[2]["chunk_id"]))
+        return [
+            (
+                row["kb_id"], row["version_id"], row["chunk_id"], row["revision_id"],
+                row["content_hash"], score,
+            )
+            for score, _, row in scored[:k]
+        ]
+
+    @staticmethod
+    def _normalize(vector: list[float]) -> list[float]:
+        if not vector or any(not math.isfinite(value) for value in vector):
+            raise ValueError("vector must contain finite values")
+        norm = math.sqrt(sum(value * value for value in vector))
+        if norm == 0:
+            raise ValueError("zero vectors cannot be normalized")
+        return [value / norm for value in vector]
+
+    def _store_payload(self, payload: dict[str, object]) -> str:
+        encoded = json.dumps(
+            payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        ref = hashlib.sha256(encoded).hexdigest()
+        if self._root is None:
+            self._memory[ref] = encoded
+            return ref
+        self._root.mkdir(parents=True, exist_ok=True)
+        target = self._root / f"{ref}.json"
+        if target.exists():
+            if target.read_bytes() != encoded:
+                raise ValueError("dense index content-address collision")
+            return ref
+        fd, staging = tempfile.mkstemp(prefix=".dense-", dir=self._root)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(staging, target)
+        finally:
+            if os.path.exists(staging):
+                os.unlink(staging)
+        return ref
+
+    def _load_payload(self, ref: str) -> dict[str, object]:
+        if not _REF.fullmatch(ref):
+            raise ValueError("invalid dense index reference")
+        if self._root is None:
+            try:
+                encoded = self._memory[ref]
+            except KeyError as exc:
+                raise NotFound("dense index") from exc
+        else:
+            try:
+                encoded = (self._root / f"{ref}.json").read_bytes()
+            except FileNotFoundError as exc:
+                raise NotFound("dense index") from exc
+        if hashlib.sha256(encoded).hexdigest() != ref:
+            raise ValueError("dense index content hash mismatch")
+        payload = json.loads(encoded)
+        return payload
 
 
 class EmbeddingCache:
+    """In-memory deterministic cache; deployments may inject a persistent adapter later."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = root
+        self._memory: dict[str, bytes] = {}
+
     async def get_many(self, keys: list[str]) -> dict[str, list[float]]:
-        raise unimplemented("infrastructure.indexes.cache.get_many")
+        if len(set(keys)) != len(keys):
+            raise ValueError("embedding cache keys must be unique")
+        result: dict[str, list[float]] = {}
+        for key in keys:
+            encoded = self._read(key)
+            if encoded is None:
+                continue
+            try:
+                vector = json.loads(encoded)
+            except json.JSONDecodeError as exc:
+                raise ValueError("embedding cache entry is corrupt") from exc
+            if not isinstance(vector, list) or any(
+                not isinstance(value, (int, float)) or not math.isfinite(value)
+                for value in vector
+            ):
+                raise ValueError("embedding cache entry is not a finite vector")
+            result[key] = [float(value) for value in vector]
+        return result
 
     async def put_many(self, items: dict[str, list[float]]) -> None:
-        raise unimplemented("infrastructure.indexes.cache.put_many")
+        encoded: dict[str, bytes] = {}
+        for key, vector in items.items():
+            if not key or not vector or any(not math.isfinite(value) for value in vector):
+                raise ValueError("embedding cache requires keys and finite non-empty vectors")
+            encoded[key] = json.dumps(
+                vector, separators=(",", ":"), allow_nan=False
+            ).encode("ascii")
+        for key, value in encoded.items():
+            self._write(key, value)
+
+    def _read(self, key: str) -> bytes | None:
+        if self._root is None:
+            return self._memory.get(key)
+        path = self._root / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def _write(self, key: str, encoded: bytes) -> None:
+        if self._root is None:
+            self._memory[key] = encoded
+            return
+        self._root.mkdir(parents=True, exist_ok=True)
+        target = self._root / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
+        fd, staging = tempfile.mkstemp(prefix=".embedding-", dir=self._root)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(staging, target)
+        finally:
+            if os.path.exists(staging):
+                os.unlink(staging)

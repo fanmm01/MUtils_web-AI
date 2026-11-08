@@ -18,6 +18,19 @@ from qa_contracts.knowledge import (
 # complete identifier as budget units. The index uses its own search tokenizer.
 _TOKENS = re.compile(r"[㐀-鿿]|[A-Za-z0-9_]+(?:[-./][A-Za-z0-9_]+)*|[^\w\s]", re.UNICODE)
 
+#: A piece needs at least this fraction of word characters to be indexed.
+#: PDF table-of-contents leaders are pure punctuation ("... 49"); embedding
+#: them is useless for retrieval and some runtimes return NaN for the vector,
+#: which aborts a whole snapshot build.
+_MIN_WORD_RATIO = 0.2
+
+
+def _indexable(piece: str) -> bool:
+    if not piece:
+        return False
+    word = sum(1 for char in piece if char.isalnum())
+    return word / len(piece) >= _MIN_WORD_RATIO
+
 
 def _pieces(text: str, target: int, overlap: int) -> list[tuple[str, int]]:
     matches = list(_TOKENS.finditer(text))
@@ -26,7 +39,7 @@ def _pieces(text: str, target: int, overlap: int) -> list[tuple[str, int]]:
     for start in range(0, len(matches), step):
         end = min(start + target, len(matches))
         piece = text[matches[start].start() : matches[end - 1].end()].strip()
-        if piece:
+        if _indexable(piece):
             result.append((piece, matches[start].start()))
         if end == len(matches):
             break

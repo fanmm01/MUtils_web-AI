@@ -37,7 +37,7 @@ class ParseFailure(Exception):
 
 @dataclass(slots=True)
 class ParseOptions:
-    max_bytes: int = 50 * 1024 * 1024
+    max_bytes: int = 200 * 1024 * 1024
     ocr_enabled: bool = False
     conversion_timeout_seconds: int = 60
     diagnostics: list[str] = field(default_factory=list)

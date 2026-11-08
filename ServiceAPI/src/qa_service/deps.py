@@ -32,14 +32,50 @@ def get_principal(request: Request) -> Principal:
 PrincipalDep = Annotated[Principal, Depends(get_principal)]
 
 
-def scaffold_scope(request: Request) -> AccessScope:
+async def scaffold_scope(request: Request) -> AccessScope:
+    """Server-derived permissions for the single-user local deployment.
+
+    The local operator may manage every knowledge base on this server; this is
+    the same trust model as ``get_principal``, not a client-supplied grant. The
+    list comes from the database, so a request body can never widen it.
+    """
     container: Container = request.app.state.container
+    kb_ids = list(container.authorized_kb_ids)
+    if not kb_ids and container.settings.mode == "operational":
+        kb_ids = await _known_kb_ids(container)
+    from qa_contracts.models import InferencePolicy
+
+    profile_ids: list[str] = []
+    if container.store is not None and container.store.opened:
+        try:
+            rows = await container.store.fetchall(
+                "SELECT DISTINCT profile_id FROM inference_profiles WHERE disabled = 0"
+            )
+            profile_ids = [str(row["profile_id"]) for row in rows]
+        except Exception:
+            profile_ids = []
     return AccessScope(
         principal_id="local-operator",
-        kb_ids=list(container.authorized_kb_ids),
+        kb_ids=kb_ids,
         can_manage_kb=True,
         can_manage_models=True,
+        # The single-user local operator is explicitly granted the local policy;
+        # an empty allow-list means "no policy", per the frozen contract.
+        allowed_policies=[InferencePolicy.LOCAL_ONLY],
+        allowed_profile_ids=profile_ids,
     )
+
+
+async def _known_kb_ids(container: Container) -> list[str]:
+    """Read the local operator's bases without failing an unopened database."""
+    from .business import services
+
+    try:
+        services_bundle = await services(container)
+    except Exception:
+        return []
+    page = await services_bundle.knowledge.list(limit=200)
+    return [kb.kb_id for kb in page.items]
 
 
 ScopeDep = Annotated[AccessScope, Depends(scaffold_scope)]

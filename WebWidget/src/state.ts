@@ -4,7 +4,7 @@
  * the server rejects session creation with 501 before any event could exist.
  */
 
-import { QAError, type RetrievalSelection } from "@qa/client";
+import { QAError, type AnswerEventV2, type AnswerTerminal, type InferenceSelection, type RetrievalSelection } from "@qa/client";
 
 export interface ErrorView {
   title: string;
@@ -34,9 +34,33 @@ export interface WidgetState {
   selection: RetrievalSelection;
   sessionId: string | null;
   scopeRevision: number | null;
+  /** Inference the next question uses; null means the server default. */
+  inference: InferenceSelection | null;
+  inferenceRevision: number | null;
   submitting: boolean;
   info: string | null;
   error: ErrorView | null;
+  /** Current answer being streamed. */
+  answer: AnswerState | null;
+}
+
+export interface AnswerCitation {
+  citation_id: string;
+  quote: string;
+  kb_id: string;
+  revision_id: string;
+  locator: string | null;
+}
+
+export interface AnswerState {
+  answerId: string;
+  question: string;
+  sentences: string[];
+  citations: AnswerCitation[];
+  status: AnswerTerminal;
+  refusalReason: string | null;
+  errorCode: string | null;
+  incomplete: boolean;
 }
 
 export type WidgetEvent =
@@ -48,10 +72,12 @@ export type WidgetEvent =
   | { type: "catalog/failed"; error: ErrorView }
   | { type: "selection/set"; selection: RetrievalSelection; scopeRevision?: number }
   | { type: "selection/incomplete" }
+  | { type: "inference/set"; inference: InferenceSelection; inferenceRevision: number }
   | { type: "request/failed"; error: ErrorView }
-  | { type: "submit/start" }
+  | { type: "submit/start"; question: string }
   | { type: "session/created"; sessionId: string; scopeRevision: number }
   | { type: "submit/accepted"; answerId: string }
+  | { type: "stream/event"; event: AnswerEventV2 }
   | { type: "submit/failed"; error: ErrorView };
 
 export function createState(options: { initialSelection?: RetrievalSelection | null }): WidgetState {
@@ -62,9 +88,12 @@ export function createState(options: { initialSelection?: RetrievalSelection | n
     selection: options.initialSelection ?? { mode: "auto" },
     sessionId: null,
     scopeRevision: null,
+    inference: null,
+    inferenceRevision: null,
     submitting: false,
     info: null,
     error: null,
+    answer: null,
   };
 }
 
@@ -93,20 +122,145 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
       };
     case "selection/incomplete":
       return { ...state, info: "请先选择知识库；在选定前，下一次提问仍使用上方显示的范围。" };
+    case "inference/set":
+      return {
+        ...state,
+        inference: event.inference,
+        inferenceRevision: event.inferenceRevision,
+        error: null,
+        info: "已更新会话推理配置，下一轮生效。",
+      };
     case "request/failed":
       return { ...state, info: null, error: event.error };
     case "submit/start":
-      return { ...state, submitting: true, info: "正在提交…", error: null };
+      return {
+        ...state,
+        submitting: true,
+        info: null,
+        error: null,
+        answer: {
+          answerId: "",
+          question: event.question,
+          sentences: [],
+          citations: [],
+          status: "pending",
+          refusalReason: null,
+          errorCode: null,
+          incomplete: false,
+        },
+      };
     case "session/created":
       return { ...state, sessionId: event.sessionId, scopeRevision: event.scopeRevision };
     case "submit/accepted":
       return {
         ...state,
         submitting: false,
-        info: `服务已受理问题（answer_id: ${event.answerId}），本版本尚未实现回答展示。`,
+        answer: state.answer ? { ...state.answer, answerId: event.answerId } : null,
       };
+    case "stream/event":
+      return applyAnswerEvent(state, event.event);
     case "submit/failed":
-      return { ...state, submitting: false, info: null, error: event.error };
+      return { ...state, submitting: false, info: null, error: event.error, answer: null };
+  }
+}
+
+/** Reduce one v2 answer event into the visible answer. */
+function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState {
+  const current = state.answer;
+  if (!current) return state;
+  const next: AnswerState = { ...current, answerId: event.answer_id };
+  switch (event.event) {
+    case "citation.ready": {
+      const citation = event.data.citation;
+      next.citations = [...current.citations, toCitation(citation)];
+      break;
+    }
+    case "answer.delta": {
+      const { text } = event.data;
+      if (text) next.sentences = [...current.sentences, text];
+      break;
+    }
+    case "answer.completed": {
+      const answer = event.data.answer;
+      next.status = "completed";
+      next.sentences = answer?.text ? [answer.text] : current.sentences;
+      if (answer?.citations) next.citations = answer.citations.map(toCitation);
+      break;
+    }
+    case "answer.refused":
+      next.status = "refused";
+      next.refusalReason = event.data.reason;
+      break;
+    case "answer.failed":
+      next.status = "failed";
+      next.errorCode = event.data.reason;
+      next.incomplete = event.data.incomplete ?? false;
+      break;
+    case "answer.cancelled":
+      next.status = "cancelled";
+      next.incomplete = event.data.incomplete ?? false;
+      break;
+    default:
+      break;
+  }
+  const terminal = next.status !== "pending";
+  return { ...state, answer: next, submitting: terminal ? false : state.submitting };
+}
+
+function toCitation(citation: {
+  citation_id: string;
+  quote: string;
+  kb_id: string;
+  revision_id: string;
+  locator?: {
+    kind: string;
+    page?: number | null;
+    heading?: string | null;
+    start_line?: number | null;
+    end_line?: number | null;
+    paragraph?: number | null;
+    sheet?: string | null;
+    cell_range?: string | null;
+  } | null;
+}): AnswerCitation {
+  const locator = citation.locator ?? null;
+  return {
+    citation_id: citation.citation_id,
+    quote: citation.quote,
+    kb_id: citation.kb_id,
+    revision_id: citation.revision_id,
+    locator: locator ? describeLocator(locator) : null,
+  };
+}
+
+function describeLocator(locator: {
+  kind: string;
+  page?: number | null;
+  heading?: string | null;
+  start_line?: number | null;
+  end_line?: number | null;
+  paragraph?: number | null;
+  sheet?: string | null;
+  cell_range?: string | null;
+}): string {
+  switch (locator.kind) {
+    case "pdf_page":
+      return locator.page ? `第 ${locator.page} 页` : "PDF 页";
+    case "markdown_lines":
+    case "text_lines":
+      return locator.start_line
+        ? `第 ${locator.start_line}${locator.end_line && locator.end_line !== locator.start_line ? `–${locator.end_line}` : ""} 行`
+        : "行定位";
+    case "word_paragraph":
+      return locator.paragraph ? `第 ${locator.paragraph} 段` : (locator.heading ?? "Word 段落");
+    case "word_table":
+      return locator.heading ?? "Word 表格";
+    case "excel_range":
+      return [locator.sheet, locator.cell_range].filter(Boolean).join(" · ") || "Excel 区域";
+    case "qa_fields":
+      return "问答条目";
+    default:
+      return locator.heading ?? "原文位置";
   }
 }
 

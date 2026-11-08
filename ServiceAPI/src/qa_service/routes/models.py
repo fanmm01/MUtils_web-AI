@@ -1,8 +1,9 @@
 """Model discovery, profile, install and session-inference routes.
 
-These are A2 semantics with A1 route wiring. Every effective business request
-returns 501; discovery must never accept a client-supplied URL or path, so the
-request DTO has no such field and ``extra="forbid"`` rejects the attempt.
+These are A2 semantics with A1 route wiring. Discovery must never accept a
+client-supplied URL or path, so the request DTO has no such field and
+``extra="forbid"`` rejects the attempt. Runtime work happens only when a model
+runtime is configured; without one these routes return 503, never a fake 200.
 """
 
 from __future__ import annotations
@@ -34,8 +35,16 @@ from qa_contracts.models import (
 )
 from qa_contracts.operations import Job
 
-from ..deps import ContainerDep, PrincipalDep
-from ..services import not_implemented
+from ..deps import ContainerDep, PrincipalDep, ScopeDep, services_for
+
+
+async def _model_services(container: ContainerDep):
+    services = await services_for(container)
+    if services.models is None:
+        from qa_contracts.errors import ProviderUnavailable
+
+        raise ProviderUnavailable("no runtime endpoint is configured on this server")
+    return services.models
 
 router = APIRouter(tags=["models"])
 
@@ -51,38 +60,61 @@ async def model_capabilities(
     container: ContainerDep, principal: PrincipalDep
 ) -> ModelCapabilities:
     del principal
-    # Static scaffold capabilities only; no probing, no model listing.
-    return ModelCapabilities(
-        mode="scaffold",
-        runtimes=[
+    # Capabilities describe what this server has actually observed, not a fixed
+    # scaffold table: versions come from persisted discovery, and install is
+    # present only because preview/confirm/pull are wired in this build.
+    observed: dict[str, RuntimeStatus] = {}
+    if container.model_repository is not None and container.opened:
+        for status in await container.model_repository.list_runtimes():
+            observed[status.target_id] = status
+    runtimes = []
+    for target in container.settings.runtime_targets:
+        if not target.configured:
+            continue
+        status = observed.get(target.target_id)
+        runtimes.append(
             RuntimeCapability(
                 kind=target.kind,
-                verified_versions=[],
-                supports_list=Presence.UNKNOWN,
-                supports_stream=Presence.UNKNOWN,
-                supports_embed=Presence.UNKNOWN,
-                supports_install=Presence.UNKNOWN,
+                verified_versions=(
+                    [status.version] if status is not None and status.version else []
+                ),
+                supports_list=Presence.PRESENT,
+                supports_stream=Presence.PRESENT,
+                supports_embed=Presence.PRESENT,
+                supports_install=Presence.PRESENT,
+                # Cancellation stays outcome_unknown unless the runtime confirms
+                # it; resume re-issues the content-addressed pull, which
+                # continues from missing blobs (Ollama's own semantics).
                 supports_cancel=Presence.UNKNOWN,
-                supports_resume=Presence.UNKNOWN,
+                supports_resume=Presence.PRESENT,
             )
-            for target in container.settings.runtime_targets
-        ],
+        )
+    return ModelCapabilities(
+        mode="operational" if container.settings.mode == "operational" else "scaffold",
+        runtimes=runtimes,
         install_requires_confirmation=True,
     )
 
 
 @router.post("/v1/models/discovery", response_model=DiscoveryReport, status_code=202)
 async def discover_runtimes(
-    body: DiscoveryRequest, container: ContainerDep, principal: PrincipalDep
+    body: DiscoveryRequest,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> DiscoveryReport:
-    return await not_implemented(container, "models", principal, body)
+    del principal
+    models = await _model_services(container)
+    return await models.discover(body, scope)
 
 
 @router.get("/v1/models/runtimes", response_model=list[RuntimeStatus])
 async def list_runtimes(
     container: ContainerDep, principal: PrincipalDep
 ) -> list[RuntimeStatus]:
-    return await not_implemented(container, "models", principal)
+    del principal
+    models = await _model_services(container)
+    return await models.list_runtimes()
 
 
 @router.get("/v1/models", response_model=Page[ModelRef])
@@ -91,28 +123,39 @@ async def list_models(
     container: ContainerDep,
     principal: PrincipalDep,
 ) -> Page[ModelRef]:
-    return await not_implemented(container, "models", principal, query)
+    del principal
+    models = await _model_services(container)
+    return await models.list_models(query)
 
 
 @router.get("/v1/models/{model_id}", response_model=ModelRef)
 async def get_model(
     model_id: str, container: ContainerDep, principal: PrincipalDep
 ) -> ModelRef:
-    return await not_implemented(container, "models", principal, model_id)
+    del principal
+    models = await _model_services(container)
+    return await models.get_model(model_id)
 
 
 @router.get("/v1/inference-profiles", response_model=Page[ProfileSummary])
 async def list_profiles(
-    container: ContainerDep, principal: PrincipalDep
+    container: ContainerDep, principal: PrincipalDep, scope: ScopeDep
 ) -> Page[ProfileSummary]:
-    return await not_implemented(container, "models", principal)
+    del principal
+    models = await _model_services(container)
+    return Page(items=await models.list_profiles(scope))
 
 
 @router.post("/v1/inference-profiles", response_model=InferenceProfile, status_code=201)
 async def create_profile(
-    body: PutInferenceProfile, container: ContainerDep, principal: PrincipalDep
+    body: PutInferenceProfile,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> InferenceProfile:
-    return await not_implemented(container, "models", principal, body)
+    del principal
+    models = await _model_services(container)
+    return await models.put_profile(body, scope)
 
 
 @router.get("/v1/inference-profiles/{profile_id}", response_model=InferenceProfile)
@@ -122,15 +165,24 @@ async def get_profile(
     principal: PrincipalDep,
     revision: str | None = None,
 ) -> InferenceProfile:
-    return await not_implemented(container, "models", principal, profile_id, revision)
+    del principal
+    models = await _model_services(container)
+    return await models.get_profile(profile_id, revision)
 
 
 @router.put("/v1/inference-profiles/{profile_id}", response_model=InferenceProfile)
 async def update_profile(
-    profile_id: str, body: PutInferenceProfile, container: ContainerDep,
+    profile_id: str,
+    body: PutInferenceProfile,
+    container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> InferenceProfile:
-    return await not_implemented(container, "models", principal, profile_id, body)
+    del principal
+    if body.profile_id is not None and body.profile_id != profile_id:
+        raise ValidationFailed([ErrorDetail(field="profile_id", reason="must match the URL")])
+    models = await _model_services(container)
+    return await models.put_profile(body, scope, profile_id)
 
 
 @router.post("/v1/inference-profiles/{profile_id}/disable", response_model=InferenceProfile)
@@ -139,15 +191,24 @@ async def disable_profile(
     body: PutInferenceProfile,
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> InferenceProfile:
-    return await not_implemented(container, "models", principal, profile_id, body)
+    del principal
+    models = await _model_services(container)
+    if body.expected_revision is None:
+        raise ValidationFailed(
+            [ErrorDetail(field="expected_revision", reason="is required to disable")]
+        )
+    return await models.disable_profile(profile_id, body.expected_revision, scope)
 
 
 @router.get("/v1/sessions/{session_id}/inference", response_model=SessionInference)
 async def get_session_inference(
     session_id: str, container: ContainerDep, principal: PrincipalDep
 ) -> SessionInference:
-    return await not_implemented(container, "models", principal, session_id)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.get_inference(session_id, principal)
 
 
 @router.patch("/v1/sessions/{session_id}/inference", response_model=SessionInference)
@@ -157,14 +218,21 @@ async def update_session_inference(
     container: ContainerDep,
     principal: PrincipalDep,
 ) -> SessionInference:
-    return await not_implemented(container, "models", principal, session_id, body)
+    services = await services_for(container)
+    assert services.conversations is not None
+    return await services.conversations.update_inference(session_id, body, principal)
 
 
 @router.post("/v1/model-installs/preview", response_model=InstallPreview, status_code=202)
 async def preview_install(
-    body: InstallRequest, container: ContainerDep, principal: PrincipalDep
+    body: InstallRequest,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> InstallPreview:
-    return await not_implemented(container, "models", principal, body)
+    del principal
+    models = await _model_services(container)
+    return await models.preview_install(body, scope)
 
 
 @router.post("/v1/model-installs", response_model=Job, status_code=202)
@@ -172,12 +240,13 @@ async def confirm_install(
     body: InstallConfirmation,
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> Job:
-    # There is no install path in the scaffold, so confirmation cannot succeed
-    # even with a well-formed preview reference.
-    return await not_implemented(
-        container, "models", principal, body, _required_key(idempotency_key)
+    key = _required_key(idempotency_key)
+    models = await _model_services(container)
+    return await models.confirm_install(
+        body, scope, principal_id=principal.principal_id, idempotency_key=key
     )
 
 
@@ -187,8 +256,40 @@ async def verify_model(
     body: VerifyModelRequest,
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> Job:
-    return await not_implemented(
-        container, "models", principal, model_id, body, _required_key(idempotency_key)
+    del principal
+    from qa_contracts.operations import JobCommand, JobFileDiagnostic, JobKind, JobState
+
+    key = _required_key(idempotency_key)
+    models = await _model_services(container)
+    jobs = container.jobs
+    assert jobs is not None
+    job = await jobs.enqueue(
+        JobCommand(
+            kind=JobKind.MODEL_VERIFY,
+            payload={"model_id": model_id, "roles": [role.value for role in body.roles]},
+            idempotency_key=key,
+        ),
+        f"verify-{model_id}-{key}",
+    )
+    verification = await models.verify_model(model_id, body.roles, scope)
+    state = JobState.SUCCEEDED if not verification.failed_roles else JobState.FAILED
+    return await jobs.update(
+        job.model_copy(
+            update={
+                "state": state,
+                "progress": 1.0,
+                "diagnostics": [
+                    JobFileDiagnostic(
+                        relative_path=role.value,
+                        status="failed",
+                        message="role verification failed",
+                    )
+                    for role in verification.failed_roles
+                ],
+            }
+        ),
+        job.revision,
     )

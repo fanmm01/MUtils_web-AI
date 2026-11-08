@@ -23,10 +23,12 @@ kb_app = typer.Typer(help="Knowledge base management.")
 content_app = typer.Typer(help="Document and QA-pair management.")
 models_app = typer.Typer(help="Model runtimes, profiles and installs.")
 jobs_app = typer.Typer(help="Background jobs.")
+feedback_app = typer.Typer(help="Answer feedback and issue handling.")
 app.add_typer(kb_app, name="kb")
 app.add_typer(content_app, name="content")
 app.add_typer(models_app, name="models")
 app.add_typer(jobs_app, name="jobs")
+app.add_typer(feedback_app, name="feedback")
 
 State = dict[str, Any]
 
@@ -138,6 +140,43 @@ def content_put_qa(
         ctx,
         _client(ctx).create_qa(
             kb_id, {"kb_id": kb_id, "question": question, "answer": answer}
+        ),
+    )
+
+
+@content_app.command("import-resolve")
+def content_import_resolve(
+    ctx: typer.Context,
+    kb_id: Annotated[str, typer.Option("--kb")],
+    preview_id: Annotated[str, typer.Option("--preview-id")],
+    preview_hash: Annotated[str, typer.Option("--preview-hash")],
+    decisions_json: Annotated[str, typer.Option("--decisions-json")],
+    source_id: Annotated[str, typer.Option("--source")],
+    idempotency_key: Annotated[str, typer.Option("--idempotency-key")],
+    expected_active_version_id: Annotated[
+        str | None, typer.Option("--expected-active-version")
+    ] = None,
+) -> None:
+    """Resolve import conflicts with explicit per-path decisions (JSON array)."""
+    from qa_contracts.knowledge import ResolveImportConflicts
+
+    body = ResolveImportConflicts.model_validate(
+        {
+            "kb_id": kb_id,
+            "source_id": source_id,
+            "preview_id": preview_id,
+            "expected_preview_hash": preview_hash,
+            "expected_active_version_id": expected_active_version_id,
+            "decisions": json.loads(decisions_json),
+        }
+    )
+    _emit(
+        ctx,
+        _client(ctx).resolve_import_conflicts(
+            kb_id,
+            preview_id,
+            body.model_dump(mode="json"),
+            idempotency_key,
         ),
     )
 
@@ -458,6 +497,81 @@ def jobs_events(ctx: typer.Context, job_id: str) -> None:
 @jobs_app.command("cancel")
 def jobs_cancel(ctx: typer.Context, job_id: str) -> None:
     _emit(ctx, _client(ctx).cancel_job(job_id))
+
+
+@jobs_app.command("resume")
+def jobs_resume(ctx: typer.Context, job_id: str) -> None:
+    """Resume an install whose outcome is unknown after a restart or cancel."""
+    _emit(ctx, _client(ctx).resume_job(job_id))
+
+
+# -- feedback / issues ----------------------------------------------------
+@feedback_app.command("submit")
+def feedback_submit(
+    ctx: typer.Context,
+    answer_id: str,
+    rating: Annotated[str, typer.Option(help="like or dislike")],
+    comment: Annotated[str, typer.Option()] = "",
+    idempotency_key: Annotated[str, typer.Option("--idempotency-key")] = "",
+) -> None:
+    body: dict[str, Any] = {"rating": rating, "comment": comment}
+    if idempotency_key:
+        body["idempotency_key"] = idempotency_key
+    _emit(ctx, _client(ctx).submit_feedback(answer_id, body))
+
+
+@feedback_app.command("issues")
+def feedback_issues(
+    ctx: typer.Context,
+    limit: Annotated[int, typer.Option()] = 50,
+    cursor: Annotated[str, typer.Option()] = "",
+    status: Annotated[str, typer.Option()] = "",
+) -> None:
+    query: dict[str, Any] = {"limit": limit}
+    if cursor:
+        query["cursor"] = cursor
+    if status:
+        query["status"] = status
+    _emit(ctx, _client(ctx).list_issues(**query))
+
+
+@feedback_app.command("issue")
+def feedback_issue(ctx: typer.Context, issue_id: str) -> None:
+    _emit(ctx, _client(ctx).get_issue(issue_id))
+
+
+@feedback_app.command("resolve")
+def feedback_resolve(
+    ctx: typer.Context,
+    issue_id: str,
+    note: Annotated[str, typer.Option()] = "",
+    expected_revision: Annotated[int, typer.Option("--expected-revision")] = -1,
+    linked_version_id: Annotated[str, typer.Option("--linked-version-id")] = "",
+    linked_revision_id: Annotated[str, typer.Option("--linked-revision-id")] = "",
+) -> None:
+    body: dict[str, Any] = {"status": "resolved", "note": note}
+    if expected_revision >= 0:
+        body["expected_revision"] = expected_revision
+    if linked_version_id:
+        body["linked_version_id"] = linked_version_id
+    if linked_revision_id:
+        body["linked_revision_id"] = linked_revision_id
+    _emit(ctx, _client(ctx).resolve_issue(issue_id, body))
+
+
+@feedback_app.command("retest")
+def feedback_retest(
+    ctx: typer.Context,
+    issue_id: str,
+    profile_id: Annotated[str, typer.Option("--profile-id")] = "",
+    expected_revision: Annotated[int, typer.Option("--expected-revision")] = -1,
+) -> None:
+    body: dict[str, Any] = {}
+    if profile_id:
+        body["inference"] = {"profile_id": profile_id, "policy": "local_only"}
+    if expected_revision >= 0:
+        body["expected_issue_revision"] = expected_revision
+    _emit(ctx, _client(ctx).retest_issue(issue_id, body))
 
 
 def main(argv: list[str] | None = None) -> None:

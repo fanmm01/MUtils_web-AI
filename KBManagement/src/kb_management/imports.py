@@ -18,35 +18,66 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from pydantic import TypeAdapter
+
+from qa_contracts.base import utc_now
 from qa_contracts.errors import (
     Conflict,
     ErrorDetail,
     NotFound,
+    PermissionDenied,
     ProviderUnavailable,
     ValidationFailed,
 )
 from qa_contracts.knowledge import (
+    ConflictDecision,
+    ImportConflict,
     ImportPreview,
     ImportPreviewRequest,
     ImportRequest,
+    ImportResolution,
+    ResolveImportConflicts,
     Selection,
     SourceManifest,
 )
+from qa_contracts.models import AccessScope
 from qa_contracts.operations import Job, JobCommand, JobKind
 
 from .indexing import BuildRequest, ChangePlanner, IndexBuilder
 
+#: Validates one persisted decision (tagged union by ``strategy``).
+_DECISION = TypeAdapter(ConflictDecision)
 
-async def _manual_conflicts(
-    content: object, sources: object, source_id: str, paths: set[str]
-) -> list[str]:
-    """Compare live revisions with the last successful source import."""
+
+@dataclass(slots=True)
+class ConflictFacts:
+    """Server-observed conflicts and the subset fully described for decisions."""
+
+    paths: list[str] = field(default_factory=list)
+    details: list[ImportConflict] = field(default_factory=list)
+
+
+async def observe_conflicts(
+    content: object,
+    sources: object,
+    source_id: str,
+    paths: set[str],
+    incoming: Mapping[str, str | None],
+    divergences: Mapping[str, Mapping[str, object]] | None = None,
+) -> ConflictFacts:
+    """Compare live revisions with the last successful source import.
+
+    Every field of an :class:`ImportConflict` comes from server rows, never from
+    the request: the caller's decisions are later compared against this snapshot.
+    A recorded ``keep_manual`` divergence suppresses the conflict only while the
+    source bytes still equal the ones the operator explicitly chose to keep.
+    """
     if not paths:
-        return []
+        return ConflictFacts()
     baseline = await sources.get_active_manifest(source_id)
     if baseline is None:
-        return []
-    imported = {entry.relative_path for entry in baseline.files}
+        return ConflictFacts()
+    imported = {entry.relative_path: entry.digest for entry in baseline.files}
     revisions = await sources.get_baseline_revisions(source_id)
     active_version = await sources.active_baseline_version(source_id)
     active_revisions = (
@@ -54,19 +85,56 @@ async def _manual_conflicts(
         if active_version is not None
         else {}
     )
-    conflicts = []
-    for path in sorted(paths & imported):
+    divergences = divergences or {}
+    facts = ConflictFacts()
+    for path in sorted(paths & set(imported)):
         document = await content.find_by_path(source_id, path)
+        latest_id: str | None = None
+        if document is not None:
+            try:
+                latest_id = (await content.latest_revision(document.document_id)).revision_id
+            except NotFound:
+                latest_id = None
         # Source imports made after a rollback may be newer than the selected
         # active version. They are not manual edits; only a revision not recorded
         # as a source import is a real conflict.
-        if document is None or document.deleted or (
-            revisions.get(path) != document.latest_revision_id
-            and active_revisions.get(path) != document.latest_revision_id
-            and not await sources.is_import_revision(source_id, path, document.latest_revision_id)
+        conflict = (
+            document is None
+            or document.deleted
+            or (
+                latest_id is not None
+                and revisions.get(path) != latest_id
+                and active_revisions.get(path) != latest_id
+                and not await sources.is_import_revision(source_id, path, latest_id)
+            )
+        )
+        if not conflict:
+            continue
+        divergence = divergences.get(path)
+        if (
+            divergence is not None
+            and divergence.get("source_digest") == incoming.get(path)
+            and divergence.get("manual_revision_id") == latest_id
         ):
-            conflicts.append(path)
-    return conflicts
+            # The operator already chose this manual revision for exactly these
+            # source bytes. A repeat preview of the same state is not a new
+            # decision; a changed manual revision or new source bytes is.
+            continue
+        facts.paths.append(path)
+        baseline_revision = revisions.get(path) or active_revisions.get(path)
+        if document is not None and latest_id is not None and baseline_revision is not None:
+            facts.details.append(
+                ImportConflict(
+                    source_id=source_id,
+                    relative_path=path,
+                    document_id=document.document_id,
+                    source_baseline_digest=imported[path],
+                    incoming_source_digest=incoming.get(path),
+                    source_baseline_revision_id=baseline_revision,
+                    manual_revision_id=latest_id,
+                )
+            )
+    return facts
 
 
 @dataclass(slots=True)
@@ -111,6 +179,30 @@ def preview_hash(kb_id: str, manifest: SourceManifest, mode: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def canonical_request_hash(req: ResolveImportConflicts) -> str:
+    """Stable identity of a resolve request, independent of key/field order.
+
+    Decisions are sorted by their natural key so an equivalent body hashes the
+    same; the server compares this against the stored record, not raw JSON text.
+    """
+    decisions = sorted(
+        (item.model_dump(mode="json") for item in req.decisions),
+        key=lambda item: (str(item["source_id"]), str(item["relative_path"])),
+    )
+    payload = {
+        "kb_id": req.kb_id,
+        "source_id": req.source_id,
+        "preview_id": req.preview_id,
+        "expected_preview_hash": req.expected_preview_hash,
+        "expected_active_version_id": req.expected_active_version_id,
+        "decisions": decisions,
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 class ImportService:
     def __init__(
         self,
@@ -124,6 +216,7 @@ class ImportService:
         files: FileResolver | None = None,
         local_roots: Mapping[str, Path] | None = None,
         upload_root: Path | None = None,
+        resolutions: object | None = None,
     ) -> None:
         self._knowledge = knowledge
         self._sources = sources
@@ -134,6 +227,7 @@ class ImportService:
         self._resolver = files or FileResolver({})
         self._local_roots = {key: Path(value) for key, value in (local_roots or {}).items()}
         self._upload_root = Path(upload_root) if upload_root is not None else None
+        self._resolutions = resolutions
 
     async def preview(
         self, req: ImportPreviewRequest, manifest: SourceManifest
@@ -150,8 +244,10 @@ class ImportService:
             raise ValidationFailed([_detail("selection", "does not match the source manifest")])
         previous = await self._sources.get_active_manifest(req.source_id)
         change = ChangePlanner.diff(previous, manifest, req.mode)
-        conflicts = await self._conflicts(
-            req.source_id, set(change.modified + change.removed + change.unchanged)
+        facts = await self._conflict_facts(
+            req.source_id,
+            set(change.modified + change.removed + change.unchanged),
+            manifest,
         )
         preview = ImportPreview(
             preview_id=f"prev_{uuid.uuid4().hex}",
@@ -160,14 +256,91 @@ class ImportService:
             added=change.added,
             modified=change.modified,
             removed=change.removed,
-            conflicts=conflicts,
+            conflicts=facts.paths,
+            conflict_details=facts.details,
         )
         await self._previews.save(
             preview, manifest, mode=req.mode, baseline_hash=baseline_hash(previous)
         )
         return preview
 
-    async def apply(self, req: ImportRequest, manifest: SourceManifest) -> Job:
+    async def resolve(
+        self,
+        req: ResolveImportConflicts,
+        access: AccessScope,
+        idempotency_key: str,
+    ) -> ImportResolution:
+        """Freeze an explicit decision set for one preview; write nothing else.
+
+        Every bound fact (preview hash, active version, source baseline revision
+        and digest, current manual revision) is re-read from server rows, so a
+        client cannot make a concurrent edit look resolved. Resolving does not
+        touch documents: only a later, separately validated apply writes.
+        """
+        if not access.can_manage_kb or req.kb_id not in access.kb_ids:
+            raise PermissionDenied("resolve import conflicts")
+        if self._resolutions is None:
+            raise ProviderUnavailable("conflict resolution storage is not configured")
+        if not idempotency_key.strip():
+            raise ValidationFailed(
+                [_detail("Idempotency-Key", "must not be empty")]
+            )
+        source = await self._sources.get(req.source_id)
+        if source.kb_id != req.kb_id:
+            raise ValidationFailed(
+                [_detail("source_id", "does not belong to the requested knowledge base")]
+            )
+
+        # Idempotency binds the principal, the key and the normalized request.
+        # A replay returns the first record even if live state moved on.
+        existing = await self._resolutions.find_by_key(
+            access.principal_id, idempotency_key
+        )
+        if existing is not None:
+            if existing.request_hash != canonical_request_hash(req):
+                raise Conflict(
+                    f"idempotency key {idempotency_key} for a different request",
+                    f"original request {existing.request_hash}",
+                )
+            return existing
+
+        recorded = await self._previews.get(req.preview_id)
+        preview, recorded_manifest, mode, recorded_baseline = recorded
+        if preview.kb_id != req.kb_id:
+            raise ValidationFailed([_detail("preview_id", "belongs to another base")])
+        if preview.preview_hash != req.expected_preview_hash:
+            raise Conflict(
+                f"preview hash {req.expected_preview_hash}", f"preview {preview.preview_hash}"
+            )
+        if baseline_hash(await self._sources.get_active_manifest(req.source_id)) != (
+            recorded_baseline
+        ):
+            raise Conflict("the previewed source baseline", "another import changed the baseline")
+        if await self._active_version(req.kb_id) != req.expected_active_version_id:
+            raise Conflict(
+                f"active version {req.expected_active_version_id}",
+                f"active version {await self._active_version(req.kb_id)}",
+            )
+        observed = await self._current_conflict_details(req.source_id, recorded_manifest)
+        _require_complete_decisions(req.decisions, observed)
+        record = await self._resolutions.resolve_authorized(req, access, idempotency_key)
+        del mode
+        return record
+
+    async def apply(
+        self,
+        req: ImportRequest,
+        manifest: SourceManifest,
+        access: AccessScope | None = None,
+    ) -> Job:
+        """Confirm a preview. A resolution is usable only with server access.
+
+        ``access`` is required for ``resolution_id``; a caller that cannot supply
+        a server-derived subject cannot use a stored decision, so the legacy
+        no-resolution path stays exactly as before (and still fails closed).
+        """
+        if req.resolution_id is not None and access is None:
+            raise PermissionDenied("use import resolution")
         if self._builder is None:
             raise ProviderUnavailable(
                 "chunking is not configured; set explicit QA_CHUNK_TARGET_TOKENS"
@@ -201,10 +374,21 @@ class ImportService:
             raise Conflict(
                 "the previewed source baseline", "another import changed the baseline"
             )
-        if preview_record.conflicts or await self._conflicts(
-            req.source_id,
-            set(preview_record.modified + preview_record.removed)
-            | {entry.relative_path for entry in manifest.files},
+        resolutions: list[ConflictDecision] = []
+        resolution_expected_active: str | None = None
+        if req.resolution_id is not None:
+            assert access is not None
+            resolutions, resolution_expected_active = await self._validated_resolution(
+                req, manifest, preview_record, recorded_manifest, access
+            )
+        if req.resolution_id is None and (
+            preview_record.conflicts
+            or await self._conflict_paths(
+                req.source_id,
+                set(preview_record.modified + preview_record.removed)
+                | {entry.relative_path for entry in manifest.files},
+                manifest,
+            )
         ):
             raise Conflict(
                 "unchanged source document revisions",
@@ -213,7 +397,9 @@ class ImportService:
         await self._verify(source, manifest)
         # The job key covers the preview *and* the baseline it was computed
         # against, so a re-confirmation after a real change creates a new job
-        # while an exact replay still returns the original one.
+        # while an exact replay still returns the original one. A resolution
+        # gets its own key: the same preview may be confirmed again with a
+        # different decision set.
         command = JobCommand(
             kind=JobKind.IMPORT,
             payload={
@@ -225,17 +411,100 @@ class ImportService:
                 "preview_hash": preview_record.preview_hash,
                 "baseline_hash": recorded_baseline,
                 "manifest": manifest.model_dump(mode="json"),
+                **(
+                    {
+                        "resolution_id": req.resolution_id,
+                        "principal_id": access.principal_id if access else None,
+                        "expected_active_version_id": (
+                            resolution_expected_active
+                        ),
+                        "decisions": [
+                            item.model_dump(mode="json") for item in resolutions
+                        ],
+                    }
+                    if req.resolution_id is not None
+                    else {}
+                ),
             },
             idempotency_key=(
                 preview_record.preview_id + ":" + recorded_baseline
+                + (f":{req.resolution_id}" if req.resolution_id is not None else "")
             ),
         )
         return await self._jobs.enqueue(command, f"job_{uuid.uuid4().hex}")
 
-    async def _conflicts(self, source_id: str, paths: set[str]) -> list[str]:
+    async def _validated_resolution(
+        self,
+        req: ImportRequest,
+        manifest: SourceManifest,
+        preview_record: ImportPreview,
+        recorded_manifest: SourceManifest,
+        access: AccessScope,
+    ) -> tuple[list[ConflictDecision], str | None]:
+        """Re-validate a stored resolution against the live rows it names.
+
+        A resolution is evidence, never authority: expiration, subject, preview
+        identity, active version and every decision's revision/digest are
+        re-checked here, then again inside the worker transaction.
+        """
+        if self._resolutions is None:
+            raise ProviderUnavailable("conflict resolution storage is not configured")
+        assert req.resolution_id is not None
+        resolution = await self._resolutions.get_authorized(
+            req.resolution_id, access.principal_id, req.kb_id, req.source_id
+        )
+        if utc_now() >= resolution.expires_at:
+            raise Conflict("an unexpired import resolution", "the resolution expired")
+        if preview_record.preview_id != resolution.preview_id or (
+            preview_record.preview_hash != resolution.preview_hash
+        ):
+            raise Conflict("the resolved preview", "the preview changed")
+        if resolution.expected_active_version_id != await self._active_version(req.kb_id):
+            raise Conflict(
+                f"active version {resolution.expected_active_version_id}",
+                f"active version {await self._active_version(req.kb_id)}",
+            )
+        if not _same_files(recorded_manifest, manifest):
+            raise Conflict("the resolved file set", "a different file set was submitted")
+        observed = await self._current_conflict_details(req.source_id, manifest)
+        _require_complete_decisions(list(resolution.decisions), observed)
+        return list(resolution.decisions), resolution.expected_active_version_id
+
+    async def _conflict_paths(
+        self, source_id: str, paths: set[str], manifest: SourceManifest
+    ) -> list[str]:
+        facts = await self._conflict_facts(source_id, paths, manifest)
+        return facts.paths
+
+    async def _conflict_facts(
+        self, source_id: str, paths: set[str], manifest: SourceManifest
+    ) -> ConflictFacts:
         if self._content is None:
-            return []
-        return await _manual_conflicts(self._content, self._sources, source_id, paths)
+            return ConflictFacts()
+        incoming = {entry.relative_path: entry.digest for entry in manifest.files}
+        divergences = (
+            await self._resolutions.divergences(source_id)
+            if self._resolutions is not None
+            else {}
+        )
+        return await observe_conflicts(
+            self._content, self._sources, source_id, paths, incoming, divergences
+        )
+
+    async def _current_conflict_details(
+        self, source_id: str, manifest: SourceManifest
+    ) -> list[ImportConflict]:
+        """Server-side re-observation used by resolve and by apply."""
+        paths = {entry.relative_path for entry in manifest.files}
+        baseline = await self._sources.get_active_manifest(source_id)
+        if baseline is not None:
+            paths |= {entry.relative_path for entry in baseline.files}
+        facts = await self._conflict_facts(source_id, paths, manifest)
+        return facts.details
+
+    async def _active_version(self, kb_id: str) -> str | None:
+        knowledge = await self._knowledge.get(kb_id)
+        return knowledge.active_version_id
 
     async def _verify(self, source: object, manifest: SourceManifest) -> None:
         paths = self.file_paths(source, manifest)
@@ -312,7 +581,13 @@ class ImportService:
             resolved[entry.relative_path] = candidate
         return resolved
 
-    async def sync(self, source: object, selection: Selection, mode: str = "merge") -> Job:
+    async def sync(
+        self,
+        source: object,
+        selection: Selection,
+        access: AccessScope,
+        mode: str = "merge",
+    ) -> Job:
         """Poll-style sync: scan, preview and enqueue in one server-side action."""
         source_id = str(getattr(source, "source_id", ""))
         kb_id = str(getattr(source, "kb_id", ""))
@@ -334,6 +609,7 @@ class ImportService:
                 expected_preview_hash=preview.preview_hash,
             ),
             manifest,
+            access,
         )
 
     async def execute(
@@ -349,6 +625,9 @@ class ImportService:
         if self._builder is None:
             raise ProviderUnavailable("chunking is not configured for import execution")
         manifest = SourceManifest.model_validate(payload["manifest"])
+        decisions = [
+            _DECISION.validate_python(item) for item in payload.get("decisions", [])
+        ]
         return await self._builder.build(
             BuildRequest(
                 kb_id=str(payload["kb_id"]),
@@ -358,6 +637,15 @@ class ImportService:
                 mode=str(payload["mode"]),
                 expected_baseline_hash=str(payload["baseline_hash"])
                 if "baseline_hash" in payload else None,
+                resolution_id=str(payload["resolution_id"])
+                if payload.get("resolution_id") is not None else None,
+                decisions=decisions,
+                principal_id=str(payload["principal_id"])
+                if payload.get("principal_id") is not None else None,
+                expected_active_version_id=(
+                    str(payload["expected_active_version_id"])
+                    if payload.get("expected_active_version_id") is not None else None
+                ),
                 should_cancel=should_cancel,
             )
         )
@@ -453,4 +741,64 @@ def _detail(field: str, reason: str) -> ErrorDetail:
     return ErrorDetail(field=field, reason=reason)
 
 
-__all__ = ["FileResolver", "ImportService", "SyncResult", "preview_hash"]
+def _require_complete_decisions(
+    decisions: list[ConflictDecision], observed: list[ImportConflict]
+) -> None:
+    """Every live conflict needs exactly one decision bound to server facts.
+
+    Comparing against freshly observed rows (rather than trusting the decision
+    payload) is what turns a concurrent manual edit or source change into a 409
+    instead of a decision that silently applies to the wrong revision.
+    """
+    if len(decisions) != len(observed):
+        raise Conflict(
+            f"{len(observed)} conflict decisions",
+            f"{len(decisions)} decisions; every conflicted path needs one",
+        )
+    by_path = {item.relative_path: item for item in observed}
+    if len(by_path) != len(observed):
+        raise Conflict("one observed conflict per path", "duplicate observed paths")
+    seen: set[str] = set()
+    for decision in decisions:
+        fact = by_path.get(decision.relative_path)
+        if fact is None:
+            raise Conflict(
+                f"a conflict on {decision.relative_path}",
+                "the path is no longer conflicted or was not previewed",
+            )
+        if decision.relative_path in seen:
+            raise Conflict("one decision per path", f"duplicate {decision.relative_path}")
+        seen.add(decision.relative_path)
+        bound = (
+            (decision.source_id, decision.document_id)
+            == (fact.source_id, fact.document_id)
+            and decision.source_baseline_revision_id == fact.source_baseline_revision_id
+            and decision.manual_revision_id == fact.manual_revision_id
+            and decision.source_baseline_digest == fact.source_baseline_digest
+            and decision.incoming_source_digest == fact.incoming_source_digest
+        )
+        if not bound:
+            raise Conflict(
+                f"the previewed conflict on {decision.relative_path}",
+                "source or manual state changed since the preview",
+            )
+
+
+def decision_for(
+    decisions: list[ConflictDecision], relative_path: str
+) -> ConflictDecision | None:
+    for decision in decisions:
+        if decision.relative_path == relative_path:
+            return decision
+    return None
+
+
+__all__ = [
+    "ConflictFacts",
+    "FileResolver",
+    "ImportService",
+    "SyncResult",
+    "decision_for",
+    "observe_conflicts",
+    "preview_hash",
+]

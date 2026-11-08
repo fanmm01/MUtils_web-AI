@@ -63,6 +63,18 @@ class JobCommand(ContractModel):
 class FeedbackInput(ContractModel):
     rating: Literal["like", "dislike"]
     comment: str = ""
+    # Additive P4: the same key replays the recorded feedback instead of
+    # creating a second row; reusing it with a different rating/comment is a
+    # 409, never a silent overwrite.
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class FeedbackSource(StrEnum):
+    """How the feedback/issue originated; never inferred from the client."""
+
+    USER_DISLIKE = "user_dislike"
+    REFUSED_ANSWER = "refused_answer"
+    MANUAL_REPORT = "manual_report"
 
 
 class Feedback(ContractModel):
@@ -71,6 +83,12 @@ class Feedback(ContractModel):
     principal_id: ID
     rating: Literal["like", "dislike"]
     comment: str = ""
+    # Additive P4: immutable provenance so an issue can be traced to the
+    # answer/revision the user actually saw, not the current head.
+    source: FeedbackSource = FeedbackSource.USER_DISLIKE
+    answer_revision_id: ID | None = None
+    question: str = ""
+    request_hash: str | None = None
     created_at: AwareDatetime = Field(default_factory=utc_now)
 
 
@@ -80,7 +98,31 @@ class IssueStatus(StrEnum):
     RESOLVED = "resolved"
 
 
+#: Frozen lifecycle: an issue may be linked to a supplementary revision, then
+#: resolved; withdrawing a resolution reopens it. Skipping a step is invalid so
+#: a "resolved" issue can never appear without a recorded link or note.
+ISSUE_STATUS_TRANSITIONS: dict[IssueStatus, frozenset[IssueStatus]] = {
+    IssueStatus.OPEN: frozenset({IssueStatus.LINKED, IssueStatus.RESOLVED}),
+    IssueStatus.LINKED: frozenset({IssueStatus.OPEN, IssueStatus.RESOLVED}),
+    IssueStatus.RESOLVED: frozenset({IssueStatus.OPEN}),
+}
+
+
+def assert_issue_transition(current: IssueStatus, target: IssueStatus) -> None:
+    """Reject a status change the frozen lifecycle does not allow."""
+    if target not in ISSUE_STATUS_TRANSITIONS[current]:
+        raise ValueError(f"issue status {current.value} cannot become {target.value}")
+
+
 class Issue(ContractModel):
+    """A recorded problem that must stay traceable to the original answer.
+
+    ``answer_id``/``question`` are immutable provenance. Status may move
+    ``open -> linked -> resolved`` (and back to ``open`` when a resolution is
+    withdrawn); ``revision`` is the optimistic-concurrency token every update
+    must present.
+    """
+
     issue_id: ID
     answer_id: ID
     question: str
@@ -88,12 +130,28 @@ class Issue(ContractModel):
     linked_version_id: ID | None = None
     linked_revision_id: ID | None = None
     revision: int = Field(ge=0)
+    # Additive P4: who recorded it, how, who owns it and how it ended.
+    source: FeedbackSource = FeedbackSource.USER_DISLIKE
+    feedback_id: ID | None = None
+    assigned_principal_id: ID | None = None
+    resolution_note: str = ""
+    resolved_by: ID | None = None
+    resolved_at: AwareDatetime | None = None
+    retest_answer_id: ID | None = None
+    retest_requested_at: AwareDatetime | None = None
     created_at: AwareDatetime = Field(default_factory=utc_now)
 
 
 class IssueResolution(ContractModel):
     status: Literal["resolved"] = "resolved"
     note: str = ""
+    # Additive P4: CAS token (absent keeps the legacy read-then-write callers);
+    # the supplementary revision/version this resolution relies on; and the
+    # retest answer that proves the fix, if one was run.
+    expected_revision: int | None = Field(default=None, ge=0)
+    linked_version_id: ID | None = None
+    linked_revision_id: ID | None = None
+    retest_answer_id: ID | None = None
 
 
 class IssueQuery(ContractModel):
@@ -105,6 +163,9 @@ class IssueQuery(ContractModel):
 class RetestRequest(ContractModel):
     selection: RetrievalSelection | None = None
     inference: InferenceSelection | None = None
+    # Additive P4: retest is a new answer, but it must not silently attach to a
+    # different issue revision than the operator looked at.
+    expected_issue_revision: int | None = Field(default=None, ge=0)
 
 
 class WidgetTicket(ContractModel):

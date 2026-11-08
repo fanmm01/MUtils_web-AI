@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from enum import StrEnum
 from typing import Annotated, Literal
 
@@ -111,6 +113,31 @@ class Revision(ContractModel):
     normalized_text: str = ""
     diagnostics: list[str] = Field(default_factory=list)
     created_at: AwareDatetime = Field(default_factory=utc_now)
+
+    def digest(self) -> str:
+        """Canonical immutable payload identity used by citations.
+
+        It deliberately excludes IDs and timestamps (identity/audit metadata)
+        and includes every payload field, so copying a revision into a fork
+        preserves its digest while changing its document identity.
+        """
+        payload = {
+            "digest_version": "revision-content-v1",
+            "content_kind": self.content_kind.value,
+            "source_id": self.source_id,
+            "relative_path": self.relative_path,
+            "blob": None if self.blob is None else {
+                "digest": self.blob.digest,
+                "size": self.blob.size,
+                "media_type": self.blob.media_type,
+            },
+            "normalized_text": self.normalized_text,
+            "diagnostics": sorted(self.diagnostics),
+        }
+        encoded = json.dumps(
+            payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 class Document(ContractModel):
