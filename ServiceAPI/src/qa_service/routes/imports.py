@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tempfile
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, Request
 
@@ -25,7 +25,14 @@ from qa_contracts.knowledge import (
     UploadManifest,
 )
 
-from ..deps import ContainerDep, PrincipalDep, ScopeDep, services_for
+from ..deps import (
+    ContainerDep,
+    PrincipalDep,
+    ScopeDep,
+    ensure_kb,
+    require_kb_access,
+    services_for,
+)
 
 router = APIRouter(tags=["imports"])
 
@@ -86,9 +93,11 @@ async def complete_upload(batch_id: str, container: ContainerDep) -> SourceManif
     "/v1/kbs/{kb_id}/imports/preview", response_model=ImportPreview, status_code=202
 )
 async def preview_import(
-    kb_id: str, body: ImportPreviewRequest, container: ContainerDep
+    kb_id: str, body: ImportPreviewRequest, container: ContainerDep, scope: ScopeDep
 ) -> ImportPreview:
     _require_kb(kb_id, body.kb_id)
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     manifest = await _manifest_for(services, body)
     return await services.imports.preview(body, manifest)
@@ -118,6 +127,8 @@ async def resolve_import_conflicts(
         )
     if not principal.is_admin:
         raise PermissionDenied("resolve import conflicts")
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     return await services.imports.resolve(body, scope, idempotency_key)
 
@@ -127,6 +138,8 @@ async def import_documents(
     kb_id: str, body: ImportRequest, container: ContainerDep, scope: ScopeDep
 ) -> ChangeReceipt:
     _require_kb(kb_id, body.kb_id)
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     manifest = await _manifest_for(services, body)
     job = await services.imports.apply(body, manifest, scope)
@@ -135,11 +148,16 @@ async def import_documents(
 
 @router.post("/v1/sources/{source_id}/sync", response_model=ChangeReceipt, status_code=202)
 async def sync_source(
-    source_id: str, body: Selection, container: ContainerDep, scope: ScopeDep
+    source_id: str,
+    body: Selection,
+    container: ContainerDep,
+    scope: ScopeDep,
+    mode: Literal["merge", "mirror"] = "merge",
 ) -> ChangeReceipt:
     services = await services_for(container)
     source = await services.sources.get(source_id)
-    job = await services.imports.sync(source, body, scope)
+    require_kb_access(scope, source.kb_id)
+    job = await services.imports.sync(source, body, scope, mode=mode)
     return ChangeReceipt(
         kb_id=source.kb_id, job_id=job.job_id, requires_publish=True
     )

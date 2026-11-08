@@ -225,10 +225,11 @@ test("testSelectionAndInferenceControlsRemainScaffold", async () => {
   expect(textOf(selector, ".qa-effective")).toBe("下一轮使用：自动选库");
 
   // The inference selector is real; against the scaffold server it reports the
-  // server's 501 instead of inventing a profile. Default stays local_only.
+  // server's 501 instead of inventing a profile. Default policy stays local_only
+  // and no profile is fabricated.
   const inference = shadow.querySelector<HTMLFieldSetElement>(".qa-inference");
   expect(inference?.disabled).toBe(false);
-  expect(inference?.textContent).toContain("仅使用本地运行时");
+  expect(inference?.textContent).toContain("服务端没有提供可用的推理配置");
   expect(textOf(shadow, ".qa-status")).toContain("尚未实现");
 
   expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
@@ -236,21 +237,20 @@ test("testSelectionAndInferenceControlsRemainScaffold", async () => {
     "GET /v1/inference-profiles",
   ]);
 });
-/** Pages whose operations the server implements: no not-implemented banner. */
-const P2_PAGES = new Set(["knowledge", "imports", "content", "versions", "models"]);
+/** Pages with implemented workflows do not retain the P1 placeholder banner. */
+const IMPLEMENTED_PAGES = new Set(["knowledge", "imports", "content", "versions", "issues", "models"]);
 
 test("testVisibleNotImplementedState", async () => {
   const { root } = mountAdmin();
   for (const route of ROUTES) {
     navigate(route.id);
     expect(textOf(root, "main h1")).toBe(route.label);
-    if (P2_PAGES.has(route.id)) expect(root.querySelector("main .banner")).toBeNull();
+    if (IMPLEMENTED_PAGES.has(route.id)) expect(root.querySelector("main .banner")).toBeNull();
     else expect(textOf(root, "main .banner")).toContain("尚未实现");
   }
-  // Against the scaffold server a P2 page reports the 501 instead of showing data.
-  navigate("knowledge");
+  navigate("issues");
   await vi.waitFor(() => expect(textOf(root, "main tbody")).toContain("加载失败：尚未实现"));
-  // The 试问 page mounts the real widget and removes it when the page is left.
+  expect(textOf(root, "main .banner")).toBe("");
   navigate("qa");
   expect(document.querySelectorAll("qa-widget")).toHaveLength(1);
   navigate("knowledge");

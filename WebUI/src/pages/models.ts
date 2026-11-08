@@ -14,6 +14,8 @@ import {
   type InferenceSelection,
   type ModelRef,
   type ModelRole,
+  type ModelIdentity,
+  type ProfileSummary,
   type Presence,
   type RuntimeCapability,
   type RuntimeStatus,
@@ -87,8 +89,13 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const runtimeStatus = createStatusArea();
   const modelStatus = createStatusArea();
   const profileStatus = createStatusArea();
+  const jobsSlot = h("div", { class: "model-jobs" });
+  const runtimeCapabilities = new Map<string, RuntimeCapability>();
+  const runtimeTargets = new Map<string, RuntimeStatus>();
 
   const renderRuntimes = (items: RuntimeStatus[]): void => {
+    runtimeTargets.clear();
+    for (const runtime of items) runtimeTargets.set(runtime.target_id, runtime);
     runtimeTable.setRows(
       items.map((runtime) =>
         row([
@@ -103,6 +110,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       ),
       "服务端没有发现任何运行时。",
     );
+    renderTargets();
   };
 
   const models = new Map<string, ModelRef>();
@@ -150,19 +158,22 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       ),
       "服务端还没有推理配置。",
     );
-    profileSelect.replaceChildren(
-      ...(items.length === 0
-        ? [h("option", { value: "" }, "（无配置）")]
-        : items.map((profile) => h("option", { value: profile.profile_id }, profile.profile_id))),
-    );
+    profiles.clear();
+    for (const profile of items) profiles.set(profile.profile_id, profile as ProfileSummary);
+    const selected = profileRevision.value;
     profileRevision.replaceChildren(
       ...(items.length === 0
         ? [h("option", { value: "" }, "（无配置）")]
         : items.map((profile) => h("option", { value: profile.profile_id }, `${profile.profile_id} @ ${profile.revision}`))),
     );
+    profileRevision.value = profiles.has(selected) ? selected : items[0]?.profile_id ?? "";
+    void selectProfile();
   };
 
-  const profileSelect = h("select", { name: "profile_id" });
+  const profiles = new Map<string, ProfileSummary>();
+  let selectedProfile: InferenceProfile | null = null;
+  let profileLoadGeneration = 0;
+  let savingProfile = false;
   const profileRevision = h("select", { name: "profile_revision" });
   const profilePolicy = h(
     "select",
@@ -182,30 +193,43 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     toolbar(button("保存为新修订", () => void saveProfile())),
     profileStatus.element,
   );
-  profileRevision.addEventListener("change", () => {
-    const selected = profileRevision.value;
-    const [profileId, revision] = selected.split(" @ ");
-    if (!profileId) return;
-    void loadProfileDetail(ctx.client, profileId, revision ?? "", profilePolicy, rewriterBox, profileStatus);
-  });
+  const selectProfile = async (): Promise<void> => {
+    const id = profileRevision.value;
+    const summary = profiles.get(id);
+    const token = ++profileLoadGeneration;
+    selectedProfile = null;
+    if (!summary) return;
+    const outcome = await attempt(profileStatus, "读取推理配置", () =>
+      ctx.client.getProfile(id, summary.revision, { signal: ctx.signal }),
+    );
+    if (ctx.signal.aborted || token !== profileLoadGeneration || !outcome.ok) return;
+    selectedProfile = outcome.value;
+    profilePolicy.value = outcome.value.policy_default ?? "local_only";
+    rewriterBox.checked = outcome.value.rewriter_enabled ?? false;
+  };
+  profileRevision.addEventListener("change", () => void selectProfile());
   const saveProfile = async (): Promise<void> => {
-    const [profileId] = profileRevision.value.split(" @ ");
-    if (!profileId) {
-      profileStatus.fail("保存推理配置", {
-        title: "没有可编辑的配置", message: "请先刷新推理配置。", details: [], notImplemented: false,
-      });
+    const previous = selectedProfile;
+    if (savingProfile || !previous || previous.profile_id !== profileRevision.value) {
+      profileStatus.done("请先加载推理配置修订，再保存。");
       return;
     }
-    const outcome = await attempt(profileStatus, "保存推理配置", () =>
-      ctx.client.putProfile(profileId, {
-        policy_default: profilePolicy.value as InferenceSelection["policy"],
-        rewriter_enabled: rewriterBox.checked,
-        roles: {},
-      }, { signal: ctx.signal }),
-    );
-    if (!outcome.ok) return;
-    profileStatus.ok(`已保存新修订 ${outcome.value.revision}。`);
-    await refreshProfiles();
+    savingProfile = true;
+    try {
+      const outcome = await attempt(profileStatus, "保存推理配置", () =>
+        ctx.client.putProfile(previous.profile_id, {
+          profile_id: previous.profile_id,
+          expected_revision: previous.revision,
+          policy_default: profilePolicy.value as InferenceSelection["policy"],
+          rewriter_enabled: rewriterBox.checked,
+          roles: { ...previous.roles } as Partial<Record<ModelRole, ModelIdentity>>,
+        }, { signal: ctx.signal }),
+      );
+      if (!outcome.ok) return;
+      selectedProfile = outcome.value;
+      profileStatus.ok(`已保存新修订 ${outcome.value.revision}。`);
+      await refreshProfiles();
+    } finally { savingProfile = false; }
   };
 
   const verify = button("验证所选角色", () => void runVerify());
@@ -276,28 +300,29 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     );
     if (!outcome.ok) return;
     installStatus.done(`已创建安装任务 ${outcome.value.job_id}。`);
-    watchJob(ctx.client, outcome.value.job_id, {
+    jobsSlot.append(watchJob(ctx.client, outcome.value.job_id, {
       title: "模型安装",
       signal: ctx.signal,
       pollMs: ctx.jobPollMs,
       onTerminal: () => void refreshModels(),
-    });
+    }).element);
   };
 
-  const runtimeCapabilities = new Map<string, RuntimeCapability>();
   const discoverStatus = createStatusArea();
   const discoveryTable = dataTable("检测结果", ["目标", "运行中", "已安装", "版本", "诊断"]);
 
   const renderTargets = (): void => {
-    const present = [...runtimeCapabilities.values()];
+    const choices = [...runtimeTargets.values()].filter((runtime) => runtimeCapabilities.has(runtime.kind));
     targetSelect.replaceChildren(
-      ...(present.length === 0
+      ...(choices.length === 0
         ? [h("option", { value: "" }, "（无可用运行时）")]
-        : present.map((capability) =>
-            h("option", { value: capability.kind }, `${capability.kind}（安装：${PRESENCE_LABEL[capability.supports_install ?? "unknown"]}）`),
-          )),
+        : choices.map((runtime) => {
+            const capability = runtimeCapabilities.get(runtime.kind);
+            return h("option", { value: runtime.target_id },
+              `${runtime.target_id}（安装：${PRESENCE_LABEL[capability?.supports_install ?? "unknown"]}）`);
+          })),
     );
-    installForm.querySelector("button")?.toggleAttribute("disabled", present.length === 0);
+    installForm.querySelector("button")?.toggleAttribute("disabled", choices.length === 0);
   };
 
   const loadCapabilities = async (
@@ -429,7 +454,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     modelsSection,
     verificationSection,
     installSection,
-    section("模型任务", note("安装与验证任务会显示在各自的操作区域；任务由服务端 worker 执行。")),
+    section("模型任务", jobsSlot, note("安装与验证任务由服务端 worker 执行；结果未知时需按服务端状态对账。")),
   );
 }
 

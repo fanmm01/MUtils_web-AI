@@ -10,7 +10,9 @@
     "case_count": 2
   },
   "scope": {
-    "published_versions": {"kb_product": "ver_1"},
+    "published_versions": {
+      "kb_product": "ver_1"
+    },
     "embedding_fingerprints": [],
     "profile_revisions": [],
     "model_digests": [],
@@ -28,7 +30,12 @@
   "summary": {
     "answered_cases": 1,
     "unanswerable_cases": 1,
-    "positive_recall": [{"k": 10, "value": 1.0}],
+    "positive_recall": [
+      {
+        "k": 10,
+        "value": 1.0
+      }
+    ],
     "mrr_at_10": 1.0,
     "ndcg_at_10": 1.0,
     "required_kb_recall": 1.0,
@@ -42,8 +49,12 @@
       "case_id": "case_answerable_1",
       "question": "安装步骤是什么？",
       "answerable": true,
-      "required_kb_ids": ["kb_product"],
-      "predicted_kb_ids": ["kb_product"],
+      "required_kb_ids": [
+        "kb_product"
+      ],
+      "predicted_kb_ids": [
+        "kb_product"
+      ],
       "retrieved": [
         {
           "kb_id": "kb_product",
@@ -55,12 +66,15 @@
           "quote": null
         }
       ],
-      "answer_text": "运行安装程序。",
-      "citation_ids": ["chunk_1"],
+      "citation_ids": [
+        "chunk_1"
+      ],
       "refused": false,
       "failure_category": "none",
       "latency_ms": 12.0,
-      "notes": ""
+      "notes": "",
+      "answer_digest": null,
+      "answer_chars": 0
     },
     {
       "case_id": "case_unanswerable_1",
@@ -69,12 +83,13 @@
       "required_kb_ids": [],
       "predicted_kb_ids": [],
       "retrieved": [],
-      "answer_text": "",
       "citation_ids": [],
       "refused": true,
       "failure_category": "none",
       "latency_ms": 20.0,
-      "notes": ""
+      "notes": "",
+      "answer_digest": null,
+      "answer_chars": 0
     }
   ],
   "skipped": [],

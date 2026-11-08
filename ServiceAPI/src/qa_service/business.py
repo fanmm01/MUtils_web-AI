@@ -157,6 +157,7 @@ async def services(
             qa_pairs=container.qa_pairs,
             builds=rebuilds,
             store=container.store,
+            knowledge=container.knowledge,
         ),
         imports=ImportService(
             knowledge=container.knowledge,
@@ -170,7 +171,7 @@ async def services(
             upload_root=container.settings.data_dir / "uploads",
             resolutions=container.resolutions,
         ),
-        sources=SourceService(sources=container.sources),
+        sources=SourceService(sources=container.sources, knowledge=container.knowledge),
         versions=VersionService(
             snapshots=container.snapshots,
             knowledge=container.knowledge,
@@ -181,6 +182,7 @@ async def services(
             uploads=container.uploads,
             sources=container.sources,
             upload_root=container.settings.data_dir / "uploads",
+            max_bytes=container.settings.upload.max_bytes,
         ),
         resolver=resolver,
         parser=parser,

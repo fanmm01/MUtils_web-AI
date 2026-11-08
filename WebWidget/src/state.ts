@@ -4,7 +4,15 @@
  * the server rejects session creation with 501 before any event could exist.
  */
 
-import { QAError, type AnswerEventV2, type AnswerTerminal, type InferenceSelection, type RetrievalSelection } from "@qa/client";
+import {
+  QAError,
+  type Answer,
+  type AnswerEventV2,
+  type AnswerTerminal,
+  type CitationDetail,
+  type InferenceSelection,
+  type RetrievalSelection,
+} from "@qa/client";
 
 export interface ErrorView {
   title: string;
@@ -42,18 +50,26 @@ export interface WidgetState {
   error: ErrorView | null;
   /** Current answer being streamed. */
   answer: AnswerState | null;
+  history: AnswerState[];
 }
 
 export interface AnswerCitation {
   citation_id: string;
   quote: string;
   kb_id: string;
+  version_id: string;
   revision_id: string;
+  revision_digest: string;
+  content_hash: string;
   locator: string | null;
+  detail: CitationDetail | null;
+  detailLoading: boolean;
+  detailError: string | null;
 }
 
 export interface AnswerState {
   answerId: string;
+  sessionId: string;
   question: string;
   sentences: string[];
   citations: AnswerCitation[];
@@ -61,6 +77,11 @@ export interface AnswerState {
   refusalReason: string | null;
   errorCode: string | null;
   incomplete: boolean;
+  scope: Array<{ kb_id: string; version_id: string }>;
+  inference: { profileRevision: string | null; roles: string[] } | null;
+  feedback: { rating: "like" | "dislike"; feedbackId: string } | null;
+  feedbackPending: boolean;
+  feedbackKey: string | null;
 }
 
 export type WidgetEvent =
@@ -73,11 +94,21 @@ export type WidgetEvent =
   | { type: "selection/set"; selection: RetrievalSelection; scopeRevision?: number }
   | { type: "selection/incomplete" }
   | { type: "inference/set"; inference: InferenceSelection; inferenceRevision: number }
+  | { type: "inference/select"; inference: InferenceSelection }
   | { type: "request/failed"; error: ErrorView }
   | { type: "submit/start"; question: string }
   | { type: "session/created"; sessionId: string; scopeRevision: number }
+  | { type: "submit/session"; sessionId: string }
   | { type: "submit/accepted"; answerId: string }
   | { type: "stream/event"; event: AnswerEventV2 }
+  | { type: "answer/received"; answer: Answer }
+  | { type: "citation/loading"; answerId: string; citationId: string }
+  | { type: "citation/loaded"; answerId: string; citationId: string; detail: CitationDetail }
+  | { type: "citation/failed"; answerId: string; citationId: string; message: string }
+  | { type: "feedback/loading"; answerId: string; key: string }
+  | { type: "feedback/sent"; answerId: string; rating: "like" | "dislike"; feedbackId: string }
+  | { type: "feedback/failed"; answerId: string }
+  | { type: "history/loaded"; turns: Array<{ answer_id: string; session_id?: string; question: string; answer_text?: string; terminal?: AnswerTerminal }> }
   | { type: "submit/failed"; error: ErrorView };
 
 export function createState(options: { initialSelection?: RetrievalSelection | null }): WidgetState {
@@ -94,6 +125,7 @@ export function createState(options: { initialSelection?: RetrievalSelection | n
     info: null,
     error: null,
     answer: null,
+    history: [],
   };
 }
 
@@ -122,6 +154,8 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
       };
     case "selection/incomplete":
       return { ...state, info: "请先选择知识库；在选定前，下一次提问仍使用上方显示的范围。" };
+    case "inference/select":
+      return { ...state, inference: event.inference, error: null, info: null };
     case "inference/set":
       return {
         ...state,
@@ -140,6 +174,7 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
         error: null,
         answer: {
           answerId: "",
+          sessionId: state.sessionId ?? "",
           question: event.question,
           sentences: [],
           citations: [],
@@ -147,44 +182,146 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
           refusalReason: null,
           errorCode: null,
           incomplete: false,
+          scope: [],
+          inference: null,
+          feedback: null,
+          feedbackPending: false,
+          feedbackKey: null,
         },
       };
     case "session/created":
-      return { ...state, sessionId: event.sessionId, scopeRevision: event.scopeRevision };
+      return {
+        ...state,
+        sessionId: event.sessionId,
+        scopeRevision: event.scopeRevision,
+        inferenceRevision: state.inferenceRevision ?? 1,
+      };
     case "submit/accepted":
+      return { ...state, answer: state.answer ? { ...state.answer, answerId: event.answerId } : null };
+    case "submit/session":
+      return state.answer ? {
+        ...state,
+        answer: { ...state.answer, sessionId: event.sessionId },
+      } : { ...state, sessionId: event.sessionId };
+    case "stream/event":
+      return applyAnswerEvent(state, event.event);
+    case "answer/received": {
+      const answer = state.answer;
+      if (!answer || answer.answerId !== event.answer.answer_id || event.answer.status === "pending") return state;
+      const final: AnswerState = {
+        ...answer,
+        status: event.answer.status ?? "failed",
+        sentences: event.answer.text ? [event.answer.text] : answer.sentences,
+        citations: (event.answer.citations ?? []).map((citation) => {
+          const prior = answer.citations.find((item) => item.citation_id === citation.citation_id);
+          return { ...toCitation(citation), detail: prior?.detail ?? null, detailError: prior?.detailError ?? null, detailLoading: prior?.detailLoading ?? false };
+        }),
+        scope: (event.answer.resolved_scope?.targets ?? []).map(({ kb_id, version_id }) => ({ kb_id, version_id })),
+        inference: event.answer.binding ? {
+          profileRevision: event.answer.binding.profile_revision ?? null,
+          roles: (event.answer.binding.roles ?? []).map((role) => `${role.role}: ${role.identity.exact_tag}`),
+        } : answer.inference,
+        refusalReason: event.answer.refusal_reason ?? answer.refusalReason,
+        errorCode: event.answer.error_code ?? answer.errorCode,
+      };
+      return { ...state, history: [...state.history, final], answer: null, submitting: false };
+    }
+    case "citation/loading":
+    case "citation/loaded":
+    case "citation/failed":
+      return updateAnswer(state, event.answerId, (answer) => ({
+        ...answer,
+        citations: answer.citations.map((citation) => {
+          if (citation.citation_id !== event.citationId) return citation;
+          if (event.type === "citation/loading") return { ...citation, detailLoading: true, detailError: null };
+          if (event.type === "citation/loaded") return { ...citation, detail: event.detail, detailLoading: false, detailError: null };
+          return { ...citation, detailLoading: false, detailError: event.message };
+        }),
+      }));
+    case "feedback/loading":
+      return updateAnswer(state, event.answerId, (answer) => ({ ...answer, feedbackPending: true, feedbackKey: answer.feedbackKey ?? event.key }));
+    case "feedback/sent":
+      return updateAnswer(state, event.answerId, (answer) => ({
+        ...answer, feedbackPending: false, feedback: { rating: event.rating, feedbackId: event.feedbackId },
+      }));
+    case "feedback/failed":
+      return updateAnswer(state, event.answerId, (answer) => ({ ...answer, feedbackPending: false }));
+    case "history/loaded": {
+      const activeIds = new Set(state.answer ? [state.answer.answerId] : []);
+      const turns = event.turns.filter((turn) => !activeIds.has(turn.answer_id)).map((turn) => ({
+        answerId: turn.answer_id,
+        sessionId: turn.session_id ?? state.sessionId ?? "",
+        question: turn.question,
+        sentences: turn.answer_text ? [turn.answer_text] : [],
+        citations: [],
+        status: turn.terminal ?? "completed",
+        refusalReason: null,
+        errorCode: null,
+        incomplete: false,
+        scope: [],
+        inference: null,
+        feedback: null,
+        feedbackPending: false,
+        feedbackKey: null,
+      } satisfies AnswerState));
+      return { ...state, history: turns };
+    }
+    case "submit/failed":
       return {
         ...state,
         submitting: false,
-        answer: state.answer ? { ...state.answer, answerId: event.answerId } : null,
+        info: null,
+        error: event.error,
+        answer: null,
       };
-    case "stream/event":
-      return applyAnswerEvent(state, event.event);
-    case "submit/failed":
-      return { ...state, submitting: false, info: null, error: event.error, answer: null };
   }
 }
 
 /** Reduce one v2 answer event into the visible answer. */
 function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState {
   const current = state.answer;
-  if (!current) return state;
-  const next: AnswerState = { ...current, answerId: event.answer_id };
+  const previous = state.history.find((answer) => answer.answerId === event.answer_id);
+  if (!current && !previous) return state;
+  const base = current?.answerId === event.answer_id ? current : previous;
+  if (!base) return state;
+  const next: AnswerState = { ...base, answerId: event.answer_id, sessionId: event.session_id };
   switch (event.event) {
     case "citation.ready": {
       const citation = event.data.citation;
-      next.citations = [...current.citations, toCitation(citation)];
+      if (!base.citations.some((item) => item.citation_id === citation.citation_id)) {
+        next.citations = [...base.citations, toCitation(citation)];
+      }
+      break;
+    }
+    case "selection.resolved":
+      next.scope = (event.data.resolved_scope?.targets ?? event.data.result.targets ?? [])
+        .map(({ kb_id, version_id }) => ({ kb_id, version_id }));
+      break;
+    case "inference.bound": {
+      const binding = event.data.binding;
+      next.inference = {
+        profileRevision: binding.profile_revision ?? null,
+        roles: (binding.roles ?? []).map((role) => `${role.role}: ${role.identity.exact_tag}`),
+      };
       break;
     }
     case "answer.delta": {
       const { text } = event.data;
-      if (text) next.sentences = [...current.sentences, text];
+      if (text) next.sentences = [...base.sentences, text];
       break;
     }
     case "answer.completed": {
       const answer = event.data.answer;
       next.status = "completed";
-      next.sentences = answer?.text ? [answer.text] : current.sentences;
-      if (answer?.citations) next.citations = answer.citations.map(toCitation);
+      next.sentences = answer?.text ? [answer.text] : base.sentences;
+      if (answer?.citations) {
+        next.citations = answer.citations.map((citation) => {
+          const existing = base.citations.find((item) => item.citation_id === citation.citation_id);
+          return existing
+            ? { ...toCitation(citation), detail: existing.detail, detailLoading: existing.detailLoading, detailError: existing.detailError }
+            : toCitation(citation);
+        });
+      }
       break;
     }
     case "answer.refused":
@@ -204,14 +341,26 @@ function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState
       break;
   }
   const terminal = next.status !== "pending";
-  return { ...state, answer: next, submitting: terminal ? false : state.submitting };
+  const updated = state.answer?.answerId === event.answer_id
+    ? { ...state, answer: next, submitting: terminal ? false : state.submitting }
+    : { ...state, history: state.history.map((answer) => answer.answerId === event.answer_id ? next : answer) };
+  if (!terminal || updated.answer?.answerId !== event.answer_id) return updated;
+  return {
+    ...updated,
+    history: [...updated.history.filter((answer) => answer.answerId !== event.answer_id), next],
+    answer: null,
+    submitting: false,
+  };
 }
 
 function toCitation(citation: {
   citation_id: string;
   quote: string;
   kb_id: string;
+  version_id: string;
   revision_id: string;
+  revision_digest: string;
+  content_hash: string;
   locator?: {
     kind: string;
     page?: number | null;
@@ -228,9 +377,24 @@ function toCitation(citation: {
     citation_id: citation.citation_id,
     quote: citation.quote,
     kb_id: citation.kb_id,
+    version_id: citation.version_id,
     revision_id: citation.revision_id,
+    revision_digest: citation.revision_digest,
+    content_hash: citation.content_hash,
     locator: locator ? describeLocator(locator) : null,
+    detail: null,
+    detailLoading: false,
+    detailError: null,
   };
+}
+
+function updateAnswer(
+  state: WidgetState,
+  answerId: string,
+  update: (answer: AnswerState) => AnswerState,
+): WidgetState {
+  if (state.answer?.answerId === answerId) return { ...state, answer: update(state.answer) };
+  return { ...state, history: state.history.map((answer) => answer.answerId === answerId ? update(answer) : answer) };
 }
 
 function describeLocator(locator: {

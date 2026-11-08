@@ -3,6 +3,10 @@ var/
 data/
 models/
 
+# Local evaluation runs: reports embed corpus-derived questions/notes and pinned
+# local paths. Only the checked-in Evaluation/fixtures may be committed.
+artifacts/
+
 # Python
 .venv/
 __pycache__/
@@ -18,6 +22,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 tests/frontend/e2e/test-results/
+tests/frontend/e2e/test-results-p4/
 
 # Environment and secrets
 .env

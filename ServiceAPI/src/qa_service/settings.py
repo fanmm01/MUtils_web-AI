@@ -62,6 +62,16 @@ class VectorSettings(ContractModel):
         return True
 
 
+class UploadSettings(ContractModel):
+    """Explicit upload size ceiling; the upload route and the parser must agree.
+
+    The parser accepts large PDFs from an authorized local root, so the HTTP
+    upload channel must not silently cap the same file at a different bound.
+    """
+
+    max_bytes: int = Field(default=200 * 1024 * 1024, ge=1)
+
+
 class Settings(ContractModel):
     mode: ScaffoldMode = "scaffold"
     host: str = "127.0.0.1"
@@ -77,6 +87,7 @@ class Settings(ContractModel):
     selection: SelectionLimits = Field(default_factory=SelectionLimits)
     chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)
     vector: VectorSettings = Field(default_factory=VectorSettings)
+    upload: UploadSettings = Field(default_factory=UploadSettings)
     default_history_policy: Literal["reset_on_scope_change", "carry_user_questions"] = (
         "reset_on_scope_change"
     )
@@ -151,5 +162,8 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
             ),
             truncation_policy=env.get("QA_VECTOR_TRUNCATION_POLICY", "reject"),
             profile_key=env.get("QA_VECTOR_PROFILE_KEY", "dense-v1"),
+        ),
+        upload=UploadSettings(
+            max_bytes=int(env.get("QA_UPLOAD_MAX_BYTES", str(200 * 1024 * 1024)))
         ),
     )

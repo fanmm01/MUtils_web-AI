@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="qa-api-base" content="__QA_API_BASE__">
+    <title>Northstar Help Center</title>
+    <link rel="stylesheet" href="/site.css">
+    <script src="/qa-widget.iife.js" defer></script>
+    <script src="/site.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#home" aria-label="Northstar Help Center home">NORTHSTAR</a>
+      <nav aria-label="Help center navigation">
+        <a href="#guides">Guides</a>
+        <a href="#support">Support</a>
+      </nav>
+    </header>
+    <main id="home">
+      <p class="eyebrow">CUSTOMER SUPPORT</p>
+      <h1>Northstar Help Center</h1>
+      <p class="lead">Product guidance for release, deployment, and recovery workflows.</p>
+      <section class="guide" id="guides" aria-labelledby="guide-title">
+        <h2 id="guide-title">Release guides</h2>
+        <p>Browse operational notes or ask the support assistant for a cited answer.</p>
+        <ul><li>Deployment checklist</li><li>Release recovery notes</li></ul>
+      </section>
+      <section class="controls" id="support" aria-labelledby="controls-title">
+        <h2 id="controls-title">Widget lifecycle</h2>
+        <div class="actions">
+          <button id="destroy-primary" type="button">Destroy primary</button>
+          <button id="remount-primary" type="button">Remount primary</button>
+          <button id="mount-secondary" type="button">Mount second instance</button>
+          <button id="destroy-secondary" type="button">Destroy second instance</button>
+        </div>
+        <output id="widget-count" aria-live="polite">0 widget instances</output>
+      </section>
+      <div id="widget-mounts"></div>
+    </main>
+  </body>
+</html>

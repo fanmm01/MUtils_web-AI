@@ -174,14 +174,28 @@ class ModelRuntimeService:
         """
         return await self._installer.resume(plan, state)
 
-    async def inspect_model(self, model_ref: str):
-        """Re-read the runtime and persist the observed model identity."""
+    async def inspect_model(self, model_ref: str, target_id: str | None = None) -> object:
+        """Re-read the runtime and persist the observed model identity.
+
+        ``target_id`` must be the runtime that performed the transfer. Probing
+        ``_targets[0]`` blindly mixed catalogs of different runtimes and could
+        record a same-named model from the wrong endpoint.
+        """
         from qa_contracts.models import ModelQuery
 
-        target_id = self._targets[0].target_id if self._targets else None
-        if target_id is None:
-            raise ProviderUnavailable("no configured runtime target")
-        target = next(item for item in self._targets if item.target_id == target_id)
+        resolved_target = target_id
+        if resolved_target is None:
+            # Only unambiguous when exactly one runtime is configured.
+            if len(self._targets) != 1:
+                raise ProviderUnavailable(
+                    "model inspection requires the runtime target that owns the model"
+                )
+            resolved_target = self._targets[0].target_id
+        target = next(
+            (item for item in self._targets if item.target_id == resolved_target), None
+        )
+        if target is None:
+            raise ProviderUnavailable("model target is not configured")
         observed = await self._runtime.list_models(target, ModelQuery(limit=200))
         match = next((item for item in observed if item.exact_tag == model_ref), None)
         if match is None:

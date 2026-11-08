@@ -111,23 +111,33 @@ export class WidgetController {
   async send(text: string): Promise<void> {
     const question = text.trim();
     if (!canSubmit(this.state, question)) return;
+    const profile = this.state.inference ?? undefined;
+    const requestedSelection = this.state.selection;
     this.dispatch({ type: "submit/start", question });
     try {
       let { sessionId } = this.state;
       if (!sessionId) {
-        const session = await this.client.createSession(
-          { selection: this.state.selection },
+      const session = await this.client.createSession(
+        { selection: requestedSelection, ...(profile ? { inference: profile } : {}) },
           { signal: this.lifetime.signal },
         );
         if (this.state.destroyed) return;
         sessionId = session.session_id;
         this.dispatch({ type: "session/created", sessionId, scopeRevision: session.scope_revision });
+        if (session.inference_revision !== undefined) {
+          this.dispatch({ type: "inference/set", inference: session.inference, inferenceRevision: session.inference_revision });
+        }
+        this.dispatch({ type: "submit/session", sessionId });
+        void this.client.getHistory(sessionId, { signal: this.lifetime.signal }).then((turns) => {
+          this.dispatch({ type: "history/loaded", turns });
+        }).catch(() => undefined);
       }
+      this.dispatch({ type: "submit/session", sessionId });
       const response = await this.client.submitAnswer(
         sessionId,
         {
           question,
-          ...(this.inference ? { inference: this.state.inference ?? undefined } : {}),
+          ...(profile ? { inference: profile } : {}),
         },
         { idempotencyKey: newIdempotencyKey(), signal: this.lifetime.signal },
       );
@@ -136,7 +146,11 @@ export class WidgetController {
       if (!answerId) throw new Error("服务响应缺少 answer_id");
       this.view.input.value = "";
       this.dispatch({ type: "submit/accepted", answerId });
-      await this.subscribe(answerId, question);
+      if (response.answer && response.answer.status !== "pending") {
+        this.dispatch({ type: "answer/received", answer: response.answer });
+      } else {
+        await this.subscribe(answerId);
+      }
     } catch (error) {
       this.dispatch({ type: "submit/failed", error: describeError(error) });
     }
@@ -147,18 +161,59 @@ export class WidgetController {
     const answerId = this.state.answer?.answerId;
     if (!answerId || !this.state.submitting) return;
     this.view.cancel.disabled = true;
+    let cancellationConfirmed = false;
     try {
-      await this.client.cancelAnswer(answerId, { signal: this.lifetime.signal });
+      const response = await this.client.cancelAnswer(answerId, { signal: this.lifetime.signal });
+      cancellationConfirmed = response.status !== "pending";
+      if (cancellationConfirmed) this.dispatch({ type: "answer/received", answer: response });
     } catch (error) {
       this.dispatch({ type: "request/failed", error: describeError(error) });
     } finally {
-      this.answerAbort?.abort();
-      this.answerAbort = null;
+      if (cancellationConfirmed) {
+        this.answerAbort?.abort();
+        this.answerAbort = null;
+      }
       this.view.cancel.disabled = false;
     }
   }
 
-  private async subscribe(answerId: string, question: string): Promise<void> {
+  private async loadCitation(answerId: string, citationId: string): Promise<void> {
+    const answer = this.findAnswer(answerId);
+    const citation = answer?.citations.find((item) => item.citation_id === citationId);
+    if (!citation || citation.detailLoading) return;
+    this.dispatch({ type: "citation/loading", answerId, citationId });
+    try {
+      const detail = await this.client.getCitation(answerId, citationId, { signal: this.lifetime.signal });
+      this.dispatch({ type: "citation/loaded", answerId, citationId, detail });
+    } catch (error) {
+      if (!this.state.destroyed) this.dispatch({ type: "citation/failed", answerId, citationId, message: describeError(error).message });
+    }
+  }
+
+  private async sendFeedback(answerId: string, rating: "like" | "dislike"): Promise<void> {
+    const answer = this.findAnswer(answerId);
+    if (!answer || answer.feedback || answer.feedbackPending || answer.status === "pending") return;
+    const key = answer.feedbackKey ?? newIdempotencyKey();
+    this.dispatch({ type: "feedback/loading", answerId, key });
+    try {
+      const result = await this.client.submitFeedback(answerId, {
+        rating,
+        idempotency_key: key,
+      }, { signal: this.lifetime.signal });
+      this.dispatch({ type: "feedback/sent", answerId, rating, feedbackId: result.feedback_id });
+    } catch (error) {
+      this.dispatch({ type: "feedback/failed", answerId });
+      this.dispatch({ type: "request/failed", error: describeError(error) });
+    }
+  }
+
+  private findAnswer(answerId: string) {
+    return this.state.answer?.answerId === answerId
+      ? this.state.answer
+      : this.state.history.find((answer) => answer.answerId === answerId);
+  }
+
+  private async subscribe(answerId: string): Promise<void> {
     const local = new AbortController();
     this.answerAbort = local;
     const signal = AbortSignal.any
@@ -179,7 +234,6 @@ export class WidgetController {
       if (signal.aborted) return;
       this.dispatch({ type: "request/failed", error: describeError(error) });
     });
-    void question;
     if (this.answerAbort === local) this.answerAbort = null;
   }
 
@@ -189,7 +243,16 @@ export class WidgetController {
     if (this.state.destroyed || !this.inference) return;
     try {
       const page = await this.client.listProfiles({ signal: this.lifetime.signal });
+      if (this.state.destroyed) return;
       this.inferenceProfiles = Array.isArray(page.items) ? page.items : [];
+      // policy_default is the profile's own default policy, not a placement
+      // filter. Keep the operator's chosen policy and bind the first profile;
+      // the server needs a profile identity even for local_only.
+      const current = this.state.inference ?? { policy: "local_only" as const, profile_id: null };
+      const profileId = current.profile_id && this.inferenceProfiles.some((profile) => profile.profile_id === current.profile_id)
+        ? current.profile_id
+        : this.inferenceProfiles[0]?.profile_id ?? null;
+      this.dispatch({ type: "inference/select", inference: { ...current, profile_id: profileId } });
       this.render();
     } catch (error) {
       if (this.state.destroyed) return;
@@ -205,15 +268,28 @@ export class WidgetController {
       return;
     }
     const { sessionId, inferenceRevision } = this.state;
-    if (!sessionId || inferenceRevision === null) {
+    if (!sessionId) {
       // Before the first question the selection is used when creating the session.
-      this.state = { ...this.state, inference };
+      this.dispatch({ type: "inference/select", inference });
       return;
     }
+    if (inferenceRevision === null) {
+      // A session exists but its server revision is not known yet; fetching it
+      // keeps the next change CAS-checked instead of silently local.
+      try {
+        const current = await this.client.getSessionInference(sessionId, { signal: this.lifetime.signal });
+        this.dispatch({ type: "inference/set", inference: current.inference, inferenceRevision: current.inference_revision });
+      } catch (error) {
+        this.dispatch({ type: "request/failed", error: describeError(error) });
+        return;
+      }
+    }
+    const revision = this.state.inferenceRevision;
+    if (revision === null) return;
     try {
       const updated = await this.client.setSessionInference(
         sessionId,
-        { inference, expected_inference_revision: inferenceRevision },
+        { inference, expected_inference_revision: revision },
         { signal: this.lifetime.signal },
       );
       this.dispatch({
@@ -269,9 +345,26 @@ export class WidgetController {
 
   private bind(): void {
     const { launcher, closeButton, form, input, root, cancel } = this.view;
-    this.listen(launcher, "click", () => (this.state.open ? this.close() : this.open()));
-    this.listen(closeButton, "click", () => this.close());
+    const close = (): void => {
+      const restore = root.activeElement !== null;
+      this.close();
+      if (restore) launcher.focus();
+    };
+    this.listen(launcher, "click", () => (this.state.open ? close() : this.open()));
+    this.listen(closeButton, "click", close);
     this.listen(cancel, "click", () => void this.cancelAnswer());
+    this.listen(root, "click", (event) => {
+      const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-control]") : null;
+      const turn = target?.closest<HTMLElement>("[data-answer-id]");
+      const answerId = turn?.dataset.answerId;
+      const citationId = target?.closest<HTMLElement>("[data-citation-id]")?.dataset.citationId;
+      if (!target || !answerId) return;
+      if (target.dataset.control === "like" || target.dataset.control === "dislike") {
+        void this.sendFeedback(answerId, target.dataset.control === "like" ? "like" : "dislike");
+      } else if (target.dataset.control === "citation" && citationId) {
+        void this.loadCitation(answerId, citationId);
+      }
+    });
     this.listen(form, "submit", (event) => {
       event.preventDefault();
       void this.send(input.value);
@@ -304,10 +397,10 @@ export class WidgetController {
     const { state, view, selector, inference } = this;
     view.setOpen(state.open);
     view.renderStatus(state);
-    view.renderAnswer(state.answer);
+    view.renderAnswers(state.history, state.answer);
     selector?.renderCatalog(state.catalog);
     selector?.renderEffective(state.selection);
-    if (inference) inference.render(state.inference, this.inferenceProfiles, state.inferenceRevision);
+    inference?.render(state.inference, this.inferenceProfiles, state.inferenceRevision);
   }
 }
 

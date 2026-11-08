@@ -65,7 +65,12 @@ class EvaluationCaseResult(ContractModel):
     required_kb_ids: list[ID] = Field(default_factory=list)
     predicted_kb_ids: list[ID] = Field(default_factory=list)
     retrieved: list[RetrievedEvidence] = Field(default_factory=list)
-    answer_text: str = ""
+    #: Identity of the produced answer, never its text. Grounded answer text is
+    #: corpus prose; a report is an audit artifact, not a republication channel,
+    #: so only a digest plus a length may be recorded. The sole sanctioned way
+    #: to carry an excerpt is ``RetrievedEvidence.quote`` (bounded, opt-in).
+    answer_digest: str | None = Field(default=None, min_length=1, max_length=128)
+    answer_chars: int = Field(default=0, ge=0)
     citation_ids: list[ID] = Field(default_factory=list)
     refused: bool = False
     failure_category: FailureCategory = FailureCategory.NONE

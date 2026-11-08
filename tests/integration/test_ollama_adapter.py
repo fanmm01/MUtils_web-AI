@@ -392,16 +392,16 @@ async def test_guard_allow_list_rejects_a_policy_the_server_never_granted() -> N
 
 async def test_embed_batch_isolation_names_the_unembeddable_input() -> None:
     """One NaN-producing input must not fail every other chunk in the batch."""
-    from qa_contracts.errors import ProviderUnavailable
-
     class _Transport:
-        """Only ``post_json`` is exercised; the whole batch fails when one text does."""
+        """An actual non-finite vector rejects the batch, not a provider outage."""
 
         async def post_json(self, url, body):  # type: ignore[no-untyped-def]
-            inputs = body["input"]
-            if any("bad" in text for text in inputs):
-                raise ProviderUnavailable("runtime returned HTTP 500")
-            return {"embeddings": [[0.5, 0.5] for _ in inputs]}
+            return {
+                "embeddings": [
+                    [float("nan"), 0.5] if "bad" in text else [0.5, 0.5]
+                    for text in body["input"]
+                ]
+            }
 
     runtime = _runtime(_Transport(), CountingGuard())  # type: ignore[arg-type]
     binding = _binding(role=ModelRole.EMBEDDER)

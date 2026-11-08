@@ -12,6 +12,7 @@ import {
   createClient,
   type ChangeReceipt,
   type Client,
+  type Citation,
   type Document,
   type ImportConflict,
   type ImportPreview,
@@ -93,8 +94,11 @@ export interface FakeState {
   versions: Map<string, Snapshot>;
   documents: Map<string, StoredDocument>;
   qa: Map<string, QAPair>;
-  /** null: the feedback routes answer 501 like the P2 server. */
+  /** null makes GET /v1/issues return the scaffold 501 negative case. */
   issues: Issue[] | null;
+  feedback: Map<string, { feedback_id: string; answer_id: string; rating: "like" | "dislike"; idempotency_key: string }>;
+  idempotency: Map<string, string>;
+  feedbackSequence: number;
   /** Bytes whose text contains this marker fail to parse in runWorker(). */
   corruptMarker: string;
   /** Backend-host model platform state (P3). */
@@ -187,6 +191,9 @@ export function createFakeApi(): FakeApi {
     documents: new Map(),
     qa: new Map(),
     issues: null,
+    feedback: new Map(),
+    idempotency: new Map(),
+    feedbackSequence: 0,
     corruptMarker: "%CORRUPT%",
     hostId: "backend-host",
     runtimes: [],
@@ -575,7 +582,7 @@ export function createFakeApi(): FakeApi {
       if (!session) return notFound("session");
       const answerId = nextId("answer");
       const citation = {
-        citation_id: nextId("cit"),
+        citation_id: "cit1",
         chunk_id: "chunk1",
         kb_id: "kb1",
         version_id: "ver1",
@@ -588,8 +595,8 @@ export function createFakeApi(): FakeApi {
       };
       const events: Array<{ seq: number; event: string; data: Body }> = [
         { seq: 1, event: "answer.accepted", data: {} },
-        { seq: 2, event: "inference.bound", data: { binding: { binding_id: "b1", policy: "local_only", roles: [] } } },
-        { seq: 3, event: "selection.resolved", data: { result: { status: "resolved", mode: "explicit", targets: [{ kb_id: "kb1", version_id: "ver1" }] } } },
+          { seq: 2, event: "inference.bound", data: { binding: { binding_id: "b1", policy: "local_only", profile_revision: "profile-r1", roles: [] } } },
+          { seq: 3, event: "selection.resolved", data: { resolved_scope: { scope_id: "scope1", targets: [{ kb_id: "kb1", version_id: "ver1" }] }, result: { status: "resolved", mode: "explicit", targets: [{ kb_id: "kb1", version_id: "ver1" }] } } },
         { seq: 4, event: "retrieval.completed", data: { hit_count: 1 } },
         { seq: 5, event: "citation.ready", data: { citation } },
         { seq: 6, event: "answer.delta", data: { sentence_id: "s1", text: "请先下载安装包。", citation_ids: ["cit1"] } },
@@ -619,6 +626,41 @@ export function createFakeApi(): FakeApi {
       if (!terminal) return notFound("answer events are pending");
       return { status: 200, body: envelope, headers: { "content-type": "text/event-stream" }, sse: true };
     }],
+    ["GET", /^\/v1\/sessions\/([^/]+)\/history$/, ([id]) => {
+      const session = state.sessions.get(id as string);
+      if (!session) return notFound("session");
+      return {
+        status: 200,
+        body: [...state.answers.values()]
+          .filter((answer) => answer.session_id === session.session_id)
+          .map((answer) => ({ turn_id: `turn_${answer.answer_id}`, answer_id: answer.answer_id, question: answer.question, answer_text: "请先下载安装包。", terminal: "completed", created_at: clock() })),
+      };
+    }],
+    ["GET", /^\/v1\/answers\/([^/]+)\/citations\/([^/]+)$/, ([answerId, citationId]) => {
+      const answer = state.answers.get(answerId as string);
+      const citation = answer?.events.find((event) => event.event === "citation.ready")?.data?.citation;
+      if (!answer || !citation || citation.citation_id !== citationId) return notFound("citation");
+      return { status: 200, body: { citation, kb_name: "问答库", document_title: "安装说明" } };
+    }],
+    ["POST", /^\/v1\/answers\/([^/]+)\/feedback$/, ([answerId], _q, body) => {
+      if (!state.answers.has(answerId as string)) return notFound("answer");
+      const key = typeof body?.idempotency_key === "string" ? body.idempotency_key : "";
+      if (!key) return error(422, "VALIDATION_FAILED", "Idempotency-Key is required");
+      const old = state.idempotency.get(`${answerId}:${key}`);
+      if (old) {
+        const replay = state.feedback.get(old);
+        return replay ? { status: 201, body: { ...replay, principal_id: "local-operator", comment: body.comment ?? "", source: "user_dislike", question: state.answers.get(answerId as string)?.question ?? "" } } : notFound("feedback");
+      }
+      const feedbackId = `feedback_${++state.feedbackSequence}`;
+      const feedback = { feedback_id: feedbackId, answer_id: answerId as string, rating: body?.rating, idempotency_key: key ?? "" } as const;
+      state.feedback.set(feedbackId, feedback);
+      if (key) state.idempotency.set(`${answerId}:${key}`, feedbackId);
+      if (body?.rating === "dislike") {
+        const existing = state.issues?.find((issue) => issue.answer_id === answerId);
+        if (state.issues && !existing) state.issues.unshift({ issue_id: `issue_${feedbackId}`, answer_id: answerId as string, question: state.answers.get(answerId as string)?.question ?? "", status: "open", revision: 0, source: "user_dislike", feedback_id: feedbackId, created_at: clock() });
+      }
+      return { status: 201, body: { ...feedback, principal_id: "local-operator", comment: body.comment ?? "", source: "user_dislike", question: state.answers.get(answerId as string)?.question ?? "" } };
+    }],
     ["GET", /^\/v1\/answers\/([^/]+)$/, ([id]) => {
       const answer = state.answers.get(id as string);
       if (!answer) return notFound("answer");
@@ -626,11 +668,18 @@ export function createFakeApi(): FakeApi {
       const completed = answer.events.find((event) => event.event === "answer.completed");
       const citations = answer.events.flatMap((event) => (event.event === "citation.ready" ? [event.data.citation] : []));
       const status = (last?.event ?? "answer.pending").replace("answer.", "");
+      const session = state.sessions.get(answer.session_id);
+      const selection = session?.selection;
+      const resolvedScope = selection && selection.mode === "explicit" && selection.targets.length > 0
+        ? { scope_id: "scope1", policy_version: "p2-keyword", resolved_at: clock(), targets: selection.targets.map((target) => ({ kb_id: target.kb_id, version_id: target.version_id ?? "ver1" })) }
+        : null;
       return { status: 200, body: {
         answer_id: answer.answer_id, session_id: answer.session_id, question: answer.question,
         status: status === "delta" ? "pending" : status,
         text: completed?.data?.answer?.text ?? "",
         citations, used_kb_ids: ["kb1"], created_at: clock(),
+        requested_selection: selection ?? null,
+        resolved_scope: resolvedScope,
       } };
     }],
     ["POST", /^\/v1\/answers\/([^/]+)\/cancel$/, ([id]) => {
@@ -994,6 +1043,10 @@ export function createFakeApi(): FakeApi {
       const after = Number(headers["last-event-id"] ?? 0);
       return { status: 200, body: entry.events.filter((event) => event.id > after) };
     }],
+    ["GET", /^\/v1\/versions\/([^/]+)$/, ([id]) => {
+      const version = state.versions.get(id as string);
+      return version ? { status: 200, body: version } : notFound("version");
+    }],
     ["GET", /^\/v1\/kbs\/([^/]+)\/versions$/, ([id]) => {
       const kb = kbOr404(id as string);
       if (isReply(kb)) return kb;
@@ -1091,7 +1144,45 @@ export function createFakeApi(): FakeApi {
     ["GET", /^\/v1\/issues$/, (_m, query) => {
       if (state.issues === null) return error(501, "FEATURE_NOT_IMPLEMENTED", "'feedback' is not implemented in the scaffold build");
       const wanted = query.get("status");
-      return { status: 200, body: state.issues.filter((issue) => !wanted || (issue.status ?? "open") === wanted) };
+      const limit = Number(query.get("limit") ?? 50);
+      const cursor = query.get("cursor");
+      const filtered = state.issues.filter((issue) => !wanted || (issue.status ?? "open") === wanted)
+        .filter((issue) => !cursor || issue.issue_id > cursor);
+      return { status: 200, body: filtered.slice(0, limit) };
+    }],
+    ["GET", /^\/v1\/issues\/([^/]+)$/, ([id]) => {
+      const issue = state.issues?.find((item) => item.issue_id === id);
+      return issue ? { status: 200, body: issue } : notFound("issue");
+    }],
+    ["PATCH", /^\/v1\/issues\/([^/]+)$/, ([id], _q, body) => {
+      const issue = state.issues?.find((item) => item.issue_id === id);
+      if (!issue) return notFound("issue");
+      if (body?.expected_revision !== issue.revision) return conflict(`issue revision ${body?.expected_revision}`, `issue revision ${issue.revision}`);
+      issue.status = "resolved";
+      issue.linked_version_id = body.linked_version_id ?? issue.linked_version_id;
+      issue.linked_revision_id = body.linked_revision_id ?? issue.linked_revision_id;
+      issue.retest_answer_id = body.retest_answer_id ?? issue.retest_answer_id;
+      issue.resolution_note = body.note ?? "";
+      issue.resolved_by = "local-operator";
+      issue.revision += 1;
+      return { status: 200, body: issue };
+    }],
+    ["POST", /^\/v1\/issues\/([^/]+)\/retest$/, ([id], _q, body) => {
+      const issue = state.issues?.find((item) => item.issue_id === id);
+      if (!issue) return notFound("issue");
+      if (body?.expected_issue_revision !== issue.revision) return conflict(`issue revision ${body?.expected_issue_revision}`, `issue revision ${issue.revision}`);
+      const answerId = nextId("retest");
+      issue.retest_answer_id = answerId;
+      issue.retest_requested_at = clock();
+      issue.revision += 1;
+      const citation = { citation_id: "cit1", chunk_id: "chunk1", kb_id: body.selection?.targets?.[0]?.kb_id ?? "kb1", version_id: body.selection?.targets?.[0]?.version_id ?? "ver1", revision_id: "rev1", revision_digest: "sha256:" + "d".repeat(64), quote: "补充说明", content_hash: "sha256:" + "c".repeat(64), detail_path: `/v1/answers/${answerId}/citations/cit1`, locator: { kind: "markdown_lines", start_line: 1, end_line: 1 } };
+      state.answers.set(answerId, { answer_id: answerId, session_id: "retest-session", question: issue.question, events: [
+        { seq: 1, event: "answer.accepted", data: {} },
+        { seq: 2, event: "citation.ready", data: { citation } },
+        { seq: 3, event: "answer.delta", data: { text: "补充说明", citation_ids: ["cit1"] } },
+        { seq: 4, event: "answer.completed", data: { answer: { answer_id: answerId, session_id: "retest-session", question: issue.question, status: "completed", text: "补充说明", citations: [citation] } } },
+      ], cancelled: false });
+      return { status: 202, body: { handle: { answer_id: answerId, session_id: "retest-session", status: "pending", poll_url: `/v1/answers/${answerId}`, events_url: `/v1/answers/${answerId}/events` } } };
     }],
   ];
   /** Publish (kbScope null) or roll back; the active pointer moves only if `expected` still holds. */

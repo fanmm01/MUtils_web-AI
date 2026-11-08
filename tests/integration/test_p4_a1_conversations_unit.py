@@ -67,6 +67,15 @@ class FakeRepository:
     async def find_idempotent(self, principal_id, operation, key):
         return None
 
+    async def list_turns(self, session_id):
+        return []
+
+    async def update_selection(self, session_id, selection, history_policy, expected):
+        raise NotImplementedError("not needed by these edge tests")
+
+    async def update_inference(self, session_id, inference, expected):
+        raise NotImplementedError("not needed by these edge tests")
+
     async def accept_answer(self, *args, **kwargs):
         raise AssertionError("accept_answer must not be reached by these edge tests")
 
@@ -245,3 +254,143 @@ def test_catalog_rejects_a_client_supplied_scope_object() -> None:
                 {"kb_ids": ["kb1"]},
             )
         )
+
+
+def test_catalog_without_a_knowledge_repository_fails_closed() -> None:
+    from qa_contracts.errors import FeatureNotImplemented
+    from qa_contracts.selection import CatalogQuery
+
+    repository = FakeRepository()
+    service = _service(repository)
+    with pytest.raises(FeatureNotImplemented):
+        run(
+            service.catalog(
+                CatalogQuery(),
+                Principal(principal_id="owner"),
+                AccessScope(principal_id="owner", kb_ids=["kb1"]),
+            )
+        )
+
+
+def test_history_selection_and_inference_require_the_session_owner() -> None:
+    from qa_contracts.models import UpdateSessionInference
+    from qa_contracts.selection import (
+        AutoSelection,
+        SessionSelection,
+        UpdateSessionSelection,
+    )
+
+    repository = FakeRepository()
+    repository.sessions["s1"] = _session()
+    service = _service(repository)
+    owner = Principal(principal_id="owner")
+    viewer = Principal(principal_id="viewer")
+    assert run(service.history("s1", owner)) == []
+    current = run(service.get_selection("s1", owner))
+    assert isinstance(current, SessionSelection)
+    assert run(service.get_inference("s1", owner)).inference_revision == 1
+    for action in (
+        lambda: service.history("s1", viewer),
+        lambda: service.get_selection("s1", viewer),
+        lambda: service.update_selection(
+            "s1",
+            UpdateSessionSelection(selection=AutoSelection(), expected_scope_revision=1),
+            viewer,
+        ),
+    ):
+        with pytest.raises(PermissionDenied):
+            run(action())
+
+    with pytest.raises(NotImplementedError):
+        # The fake has no update methods; a real repository CAS error would
+        # surface, not be swallowed into a fabricated revision.
+        run(
+            service.update_selection(
+                "s1",
+                UpdateSessionSelection(selection=AutoSelection(), expected_scope_revision=1),
+                owner,
+            )
+        )
+    with pytest.raises(NotImplementedError):
+        run(
+            service.update_inference(
+                "s1",
+                UpdateSessionInference(
+                    inference=InferenceSelection(), expected_inference_revision=1
+                ),
+                owner,
+            )
+        )
+
+
+def test_create_session_requires_a_principal() -> None:
+    from qa_contracts.answers import CreateSession
+
+    repository = FakeRepository()
+
+    async def create_session(session):
+        repository.sessions[session.session_id] = session
+        return session
+
+    repository.create_session = create_session  # type: ignore[attr-defined]
+    service = _service(repository)
+    with pytest.raises(PermissionDenied):
+        run(service.create(CreateSession(), {"principal_id": "x"}))
+    created = run(service.create(CreateSession(), Principal(principal_id="owner")))
+    assert created.principal_id == "owner"
+    assert created.scope_revision == 1
+
+
+def test_start_is_idempotent_for_a_live_task() -> None:
+    repository = FakeRepository()
+
+    class _Task:
+        def done(self) -> bool:
+            return False
+
+        def add_done_callback(self, callback) -> None:
+            self.callback = callback
+
+    first = _Task()
+    tasks = {"a1": first}
+    service = _service(repository, tasks=tasks)
+    service.start("a1", AccessScope(principal_id="owner", kb_ids=["kb1"]))
+    assert tasks["a1"] is first
+
+
+def test_cancel_awaits_a_live_task_and_swallows_its_error() -> None:
+    from qa_contracts.answers import AnswerTerminal
+
+    repository = FakeRepository()
+    repository.sessions["s1"] = _session()
+    repository.answers["a1"] = _answer()
+
+    class _Task:
+        def __init__(self, error: BaseException) -> None:
+            self.error = error
+            self.cancelled = False
+
+        def done(self) -> bool:
+            return False
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def __await__(self):
+            async def finish():
+                raise self.error
+
+            return finish().__await__()
+
+    for error in (__import__("asyncio").CancelledError(), RuntimeError("boom")):
+        task = _Task(error)
+        repository.answers["a1"] = _answer()
+        repository.events.clear()
+        service = _service(repository, tasks={"a1": task})
+        result = asyncio.run(service.cancel("a1", Principal(principal_id="owner")))
+        assert task.cancelled
+        # The task never entered execute(), so it wrote nothing; cancel() must
+        # persist the terminal state itself (F9: it used to stay ``pending``).
+        assert result.status == AnswerTerminal.CANCELLED
+        assert repository.answers["a1"].status == AnswerTerminal.CANCELLED
+        assert [event.event for event in repository.events] == ["answer.cancelled"]

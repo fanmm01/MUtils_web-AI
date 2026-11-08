@@ -147,27 +147,105 @@ test("widget streams a grounded answer with citations, refusal and cancel", asyn
   handle.destroy();
 });
 
-test("widget streams answer events only from the server", async () => {
+test("widget keeps the profile binding when the policy switches back to local_only", async () => {
   const fake = createFakeApi();
-  const kb = fake.seedKB("流式库");
+  const kb = fake.seedKB("推理库");
   fake.seedVersion(kb.kb_id, "published", {}, true);
+  fake.state.profiles = [{ profile_id: "profile_local", revision: "r1", policy_default: "local_only" } as never];
   const handle = mountWidget({ client: fake.client });
   widgets.push(handle);
   const shadow = document.querySelector("qa-widget")?.shadowRoot;
-  if (!shadow) throw new Error("widget missing");
+  if (!shadow) throw new Error("widget shadow root missing");
   handle.open();
   const input = shadow.querySelector<HTMLTextAreaElement>("textarea");
   if (!input) throw new Error("input missing");
-  input.value = "如何安装";
+  // Ask once so a session exists. Without a session a policy change only
+  // updates the next session's defaults (no PATCH is expected).
+  input.value = "第一问";
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await vi.waitFor(() => expect(shadow.querySelector(".qa-citations li")).not.toBeNull());
+  await vi.waitFor(() => {
+    expect(callsTo(fake, "POST", /\/sessions\/[^/]+\/answers$/)).toHaveLength(1);
+    expect(shadow.querySelector(".qa-turn")).not.toBeNull();
+  });
+
+  // Switch to configured and back: the server requires a profile in both
+  // policies, so the answer request must keep profile_local. Re-query after
+  // each change because rendering replaces the select node.
+  const selectPolicy = (): HTMLSelectElement => {
+    const select = shadow.querySelector<HTMLSelectElement>("select[name=inference_policy]");
+    if (!select) throw new Error("policy select missing");
+    return select;
+  };
+  selectPolicy().value = "configured";
+  selectPolicy().dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(callsTo(fake, "PATCH", /\/inference$/)).toHaveLength(1));
+  selectPolicy().value = "local_only";
+  selectPolicy().dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(callsTo(fake, "PATCH", /\/inference$/)).toHaveLength(2));
+  expect(callsTo(fake, "PATCH", /\/inference$/)[1]?.body).toEqual({
+    inference: { policy: "local_only", profile_id: "profile_local" },
+    expected_inference_revision: 2,
+  });
+
+  input.value = "第二问";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(callsTo(fake, "POST", /\/sessions\/[^/]+\/answers$/)).toHaveLength(2));
+  expect(callsTo(fake, "POST", /\/sessions\/[^/]+\/answers$/)[1]?.body).toEqual({
+    question: "第二问",
+    inference: { policy: "local_only", profile_id: "profile_local" },
+  });
+  handle.destroy();
+});
+
+test("widget retains turns, loads pinned citation details, records feedback idempotently, and reports failures", async () => {
+  const fake = createFakeApi();
+  const kb = fake.seedKB("问答库");
+  fake.seedVersion(kb.kb_id, "published", {}, true);
+  fake.state.issues = [];
+  const handle = mountWidget({ client: fake.client });
+  widgets.push(handle);
+  const shadow = document.querySelector("qa-widget")?.shadowRoot;
+  if (!shadow) throw new Error("widget shadow root missing");
+  handle.open();
+  const input = shadow.querySelector<HTMLTextAreaElement>("textarea");
+  if (!input) throw new Error("question input missing");
+  input.value = "怎么安装？";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => {
+    expect(shadow.querySelectorAll(".qa-turn")).toHaveLength(1);
+    expect(shadow.textContent).toContain("请先下载安装包。");
+  });
+  expect(shadow.textContent).toContain("实际范围：kb1@ver1");
   const answer = [...fake.state.answers.values()][0];
-  expect(answer?.events.map((event) => event.event).slice(0, 7)).toEqual([
-    "answer.accepted", "inference.bound", "selection.resolved", "retrieval.completed",
-    "citation.ready", "answer.delta", "answer.completed",
-  ]);
-  // The UI's sentence text came from the server event, not a fabricated string.
-  expect(shadow.querySelector(".qa-answer-body")?.textContent).toContain("请先下载安装包。");
+  const answerId = answer?.answer_id;
+  if (!answerId) throw new Error("answer was not accepted");
+  const citation = shadow.querySelector<HTMLButtonElement>('[data-control="citation"]');
+  citation?.click();
+  await vi.waitFor(() => expect(shadow.textContent).toContain("安装说明"));
+  expect(callsTo(fake, "GET", `/v1/answers/${answerId}/citations/cit1`)).toHaveLength(1);
+  shadow.querySelector<HTMLButtonElement>('[data-control="dislike"]')?.click();
+  await vi.waitFor(() => expect(shadow.textContent).toContain("已记录不认可反馈"));
+  const feedbackCall = callsTo(fake, "POST", `/v1/answers/${answerId}/feedback`)[0];
+  expect(feedbackCall?.body).toMatchObject({ rating: "dislike", idempotency_key: expect.any(String) });
+  expect(feedbackCall?.body).not.toHaveProperty("source");
+  expect(fake.state.issues?.[0]).toMatchObject({ answer_id: answerId, source: "user_dislike" });
+
+  input.value = "第二个问题";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => {
+    expect(shadow.querySelectorAll(".qa-turn")).toHaveLength(2);
+    expect(shadow.querySelectorAll('[data-control="citation"]')).toHaveLength(2);
+  });
+  expect(shadow.textContent).toContain("怎么安装？");
+  expect(callsTo(fake, "POST", /\/sessions\/[^/]+\/answers$/)).toHaveLength(2);
+
+  const secondAnswerId = [...fake.state.answers.values()][1]?.answer_id;
+  if (!secondAnswerId) throw new Error("second answer was not accepted");
+  fake.failNext("GET", `/v1/answers/${secondAnswerId}/citations/cit1`, 403, "PERMISSION_DENIED", "citation revoked");
+  const detailButtons = shadow.querySelectorAll<HTMLButtonElement>('[data-control="citation"]');
+  detailButtons[1]?.click();
+  await vi.waitFor(() => expect(shadow.textContent).toContain("citation revoked"));
+  handle.destroy();
 });
 
 test("models page shows only server-observed state and verifies explicit roles", async () => {
@@ -823,23 +901,48 @@ test("server-side authorized root: create a source and sync it in merge mode", a
   await waitText(root, "新版本已构建");
 });
 
-test("issue list shows the server's 501 and real issues; actions stay disabled until P4", async () => {
+test("issues page fails honestly on 501, lists real issues, paginates, and opens audit details", async () => {
   const { fake, root } = mountAdmin({ setup: () => "#/issues" });
-  await waitText(root, "加载失败", "tbody");
+  await waitText(root, "加载失败：尚未实现", "tbody");
   expect(textOf(root)).toContain("FEATURE_NOT_IMPLEMENTED");
-  expect(root.querySelector<HTMLFieldSetElement>("main fieldset")?.disabled).toBe(true);
+  expect(root.querySelector("main .banner")).toBeNull();
 
-  fake.state.issues = [
-    { issue_id: "iss_1", answer_id: "ans_1", question: "怎么导出？", status: "open", revision: 1, created_at: "2026-11-06T00:00:00Z" },
-    { issue_id: "iss_2", answer_id: "ans_2", question: "支持离线吗？", status: "resolved", revision: 2, created_at: "2026-11-06T00:01:00Z" },
-  ];
+  fake.state.issues = Array.from({ length: 3 }, (_, index) => ({
+    issue_id: `iss_${index + 1}`,
+    answer_id: `ans_${index + 1}`,
+    question: `问题 ${index + 1}`,
+    status: index === 2 ? "resolved" as const : "open" as const,
+    revision: index,
+    source: "user_dislike" as const,
+    feedback_id: `feedback_${index + 1}`,
+    created_at: "2026-11-06T00:00:00Z",
+    resolution_note: index === 2 ? "已验证" : "",
+  }));
+  for (const issue of fake.state.issues) {
+    fake.state.answers.set(issue.answer_id, {
+      answer_id: issue.answer_id,
+      session_id: `session_${issue.answer_id}`,
+      question: issue.question,
+      events: [],
+      cancelled: false,
+    });
+  }
   const filter = find<HTMLSelectElement>(root, "select[name=status]");
   filter.value = "open";
   click(root, "查询");
-  await vi.waitFor(() => expect(root.querySelectorAll("tr[data-issue-id]")).toHaveLength(1));
-  expect(callsTo(fake, "GET", "/v1/issues").at(-1)?.query.get("status")).toBe("open");
-  click(root, "查看");
-  await waitText(root, "iss_1");
+  await vi.waitFor(() => expect(root.querySelectorAll("tr[data-issue-id]")).toHaveLength(2));
+  expect(callsTo(fake, "GET", "/v1/issues").at(-1)?.query).toMatchObject(new URLSearchParams({ status: "open", limit: "50" }));
+  click(root, "加载更多");
+  await vi.waitFor(() => expect(root.querySelectorAll("tr[data-issue-id]")).toHaveLength(2));
+
+  filter.value = "";
+  click(root, "查询");
+  await vi.waitFor(() => expect(root.querySelectorAll("tr[data-issue-id]")).toHaveLength(3));
+  const first = root.querySelector<HTMLTableRowElement>('tr[data-issue-id="iss_1"]');
+  first?.querySelector<HTMLButtonElement>("button")?.click();
+  await vi.waitFor(() => expect(root.querySelector("[data-issue-workspace=iss_1]")).not.toBeNull());
+  expect(textOf(root, ".issue-workspace")).toContain("feedback_1");
+  expect(textOf(root, ".issue-workspace")).toContain("处理结论");
 });
 
 test("leaving a page aborts its in-flight requests", async () => {

@@ -1,0 +1,20 @@
+{
+  "manifest": "Evaluation/fixtures/live-dataset/manifest-keyword.json",
+  "cases": "Evaluation/fixtures/live-dataset/cases-keyword.jsonl",
+  "qrels": "Evaluation/fixtures/live-dataset/qrels-keyword.json",
+  "split": "holdout",
+  "published_versions": {
+    "kb_6ac02d4e7c66480486629cb2a5d9177b": "ver_a8534e69a75a47a381237d627bab0dc9"
+  },
+  "mode": "keyword",
+  "policy": "local_only",
+  "selection_mode": "auto",
+  "profile_id": "profile_95eb7ab0b9e34dd1a1fb077dd7747b72",
+  "base_url": "http://127.0.0.1:28772",
+  "recording": null,
+  "outdir": "artifacts/evaluation/live-rerun/keyword",
+  "report_id": "report_live_keyword_rerun",
+  "max_cases": 0,
+  "corpus_root": "Evaluation/fixtures/live-corpus",
+  "support_review": "artifacts/evaluation/live-rerun/keyword/support-review.json"
+}

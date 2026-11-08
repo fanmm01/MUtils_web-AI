@@ -9,7 +9,7 @@ import type { Client, Job, JobState } from "@qa/client";
 import { dataTable, facts, formatTime, idText, row } from "./data.js";
 import { button, createStatusArea, describeError, h, isConflict, toolbar } from "./ui.js";
 
-const STATE_LABEL: Record<JobState, string> = {
+const STATE_LABEL: Record<string, string> = {
   queued: "排队中",
   running: "处理中",
   cancel_requested: "正在取消",
@@ -85,6 +85,7 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
 
   const entries: LogEntry[] = [];
   let after = 0;
+  let resuming = false;
 
   const render = (job: Job): void => {
     const state = jobState(job);
@@ -94,7 +95,7 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
     summary.replaceChildren(
       facts([
         ["任务 ID", idText(job.job_id)],
-        ["状态", h("span", { class: `job-state job-state-${state}` }, STATE_LABEL[state])],
+        ["状态", h("span", { class: `job-state job-state-${state}` }, STATE_LABEL[state] ?? `未知状态（${state}）`)],
         ["进度", progress],
         ["创建时间", formatTime(job.created_at)],
         ["错误码", job.error_code ? h("code", {}, job.error_code) : "—"],
@@ -136,9 +137,28 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
     if (!isTerminal(job) && state !== "cancel_requested") {
       actions.append(button("取消任务", () => void cancel()));
     }
+    if (job.kind === "model_install" && state === "outcome_unknown") {
+      const resumeButton = button("继续安装任务", () => void resume());
+      resumeButton.disabled = resuming;
+      actions.append(resumeButton);
+    }
     if ((state === "failed" || state === "cancelled") && options.retry) {
       const { label, run } = options.retry;
       actions.append(button(label, run));
+    }
+  };
+
+  const resume = async (): Promise<void> => {
+    if (resuming) return;
+    resuming = true;
+    status.pending("继续安装任务：请求中…");
+    try {
+      render(await client.resumeJob(jobId, { signal: options.signal }));
+      status.done("已请求继续安装；以服务端返回的任务状态为准。");
+    } catch (error) {
+      status.fail("继续安装任务", describeError(error));
+    } finally {
+      resuming = false;
     }
   };
 

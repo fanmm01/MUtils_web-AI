@@ -57,6 +57,14 @@ from qa_contracts.models import (
 )
 
 
+class _MissingLocalModel(ModelUnavailable):
+    """The show endpoint explicitly reported an absent local model."""
+
+
+class _UnembeddableInput(ProviderUnavailable):
+    """The runtime rejected an input because its vector is non-finite."""
+
+
 @dataclass(frozen=True, slots=True)
 class OllamaEndpoint:
     """Server-configured endpoint; not part of any request DTO."""
@@ -427,7 +435,7 @@ class OllamaRuntime:
                     model, inputs, binding, dimensions=dimensions, truncate=truncate
                 )
             )
-        except ProviderUnavailable:
+        except _UnembeddableInput:
             if len(inputs) == 1:
                 return [None]
         isolated: list[list[float] | None] = []
@@ -438,7 +446,7 @@ class OllamaRuntime:
                         model, [text], binding, dimensions=dimensions, truncate=truncate
                     ))[0]
                 )
-            except ProviderUnavailable:
+            except _UnembeddableInput:
                 isolated.append(None)
         return isolated
 
@@ -523,10 +531,15 @@ class OllamaInstaller:
             raise ModelCapabilityMissing(ModelRole.GENERATOR.value)
         if selected.location != ExecutionLocation.LOCAL:
             raise InferencePolicyViolation(ModelRole.GENERATOR.value)
-        body = await self._transport.post_json(
-            f"{self._endpoints[selected.target_id]}/api/show",
-            {"name": request.model_ref},
-        )
+        try:
+            body = await self._transport.post_json(
+                f"{self._endpoints[selected.target_id]}/api/show",
+                {"name": request.model_ref},
+            )
+        except _MissingLocalModel:
+            # /show only knows installed models. An absent model still needs a
+            # read-only preview before the user explicitly confirms a pull.
+            body = {}
         license_text = _optional_string(body.get("license"))
         digest = _resolved_digest(body.get("digest"))
         identity_status = "resolved" if digest else "unresolved"
@@ -565,9 +578,11 @@ class OllamaInstaller:
             missing_layers=None,
             target_cache=None,
             license_url=None,
-            unknown_fields=["size", "missing_layers"]
-            if digest
-            else ["size", "missing_layers", "digest"],
+            unknown_fields=(
+                ["size", "missing_layers"]
+                + ([] if digest else ["digest"])
+                + ([] if license_text else ["license"])
+            ),
             created_at=now,
         )
 
@@ -596,6 +611,8 @@ class OllamaInstaller:
             f"{self._endpoints[handle.target_id]}/api/pull",
             {"model": handle.model_ref, "stream": True},
         ):
+            if item.get("error"):
+                raise ProviderUnavailable("runtime model transfer failed")
             status = _optional_string(item.get("status")) or "pulling"
             total = _optional_int(item.get("total"))
             completed = _optional_int(item.get("completed"))
@@ -715,6 +732,27 @@ def _binding_target(binding: RoleBinding) -> str:
 
 
 def _response_json(response: httpx.Response) -> Mapping[str, Any]:
+    if response.status_code in {404, 500}:
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        error = payload.get("error") if isinstance(payload, Mapping) else None
+        path = response.request.url.path
+        if (
+            path == "/api/show"
+            and response.status_code == 404
+            and isinstance(error, str)
+            and re.fullmatch(r"model ['\"].+['\"] not found(?:, try pulling it first)?", error)
+        ):
+            raise _MissingLocalModel("unknown", "model is not installed locally")
+        if (
+            path == "/api/embed"
+            and response.status_code == 500
+            and isinstance(error, str)
+            and re.fullmatch(r"json: unsupported value: (?:NaN|[+-]?Inf)", error)
+        ):
+            raise _UnembeddableInput("runtime returned a non-finite vector")
     _raise_status(response.status_code)
     try:
         body = response.json()
@@ -761,7 +799,7 @@ def _float_vector(value: object) -> list[float]:
     import math
 
     if any(not math.isfinite(component) for component in result):
-        raise ProviderUnavailable("runtime returned a non-finite vector")
+        raise _UnembeddableInput("runtime returned a non-finite vector")
     return result
 
 

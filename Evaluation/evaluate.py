@@ -34,7 +34,15 @@ from Evaluation.dataset import (
     load_qrels,
     validate_labels,
 )
-from Evaluation.report import Observation, build_report, compare_ablations, write_report
+from Evaluation.report import (
+    Observation,
+    _answer_digest,
+    apply_support_review,
+    build_report,
+    compare_ablations,
+    load_support_review,
+    write_report,
+)
 from qa_contracts.answers import (
     Answer,
     AnswerTerminal,
@@ -73,6 +81,7 @@ class Config(BaseModel):
     report_id: str = Field(min_length=1)
     max_cases: int = Field(default=0, ge=0)
     corpus_root: Path | None = None
+    support_review: Path | None = None
 
     @model_validator(mode="after")
     def exclusive_source(self) -> Config:
@@ -94,6 +103,7 @@ class Adapter(Protocol):
     def answer(self, case: Case, config: Config) -> tuple[Answer, float]: ...
     def citation(self, answer_id: str, citation_id: str) -> CitationDetail: ...
     def snapshot(self, version_id: str) -> Snapshot: ...
+    def profile_revision(self, profile_id: str) -> str | None: ...
 
 
 def _selection(case: Case, config: Config) -> dict[str, Any]:
@@ -121,8 +131,11 @@ class HTTPAdapter:
     def __init__(self, config: Config, credential: str) -> None:
         if not config.base_url or not credential:
             raise ValueError("explicit server and credential required")
-        if config.mode != "keyword":
-            raise ValueError("public search API cannot select a retrieval ablation")
+        if config.mode not in {"keyword", "fusion"}:
+            raise ValueError(
+                "the public search API exposes keyword+fusion only; other modes"
+                " need a separately instrumented adapter"
+            )
         # No remote or externally configured inference in the default evaluator.
         parsed = httpx.URL(config.base_url)
         if parsed.scheme != "http" or parsed.host not in {"localhost", "127.0.0.1", "::1"}:
@@ -169,6 +182,12 @@ class HTTPAdapter:
     def snapshot(self, version_id: str) -> Snapshot:
         return Snapshot.model_validate(self._request("GET", f"/v1/versions/{version_id}"))
 
+    def profile_revision(self, profile_id: str) -> str | None:
+        """Resolve the profile's current immutable revision id, not the profile id."""
+        body = self._request("GET", f"/v1/inference-profiles/{profile_id}")
+        revision = body.get("revision") if isinstance(body, dict) else None
+        return str(revision) if revision else None
+
     def close(self) -> None:
         self.client.close()
 
@@ -202,6 +221,19 @@ class RecordedAdapter:
     def snapshot(self, version_id: str) -> Snapshot:
         return Snapshot.model_validate(self.snapshots[version_id])
 
+    def profile_revision(self, profile_id: str) -> str | None:
+        return None
+
+
+def _recall_failure(mode: str) -> FailureCategory:
+    """Name the stage that could actually have lost the evidence for this mode."""
+    return {
+        "keyword": FailureCategory.KEYWORD_RECALL,
+        "vector": FailureCategory.VECTOR_RECALL,
+        "fusion": FailureCategory.FUSION,
+        "fusion_rerank": FailureCategory.RERANK,
+    }.get(mode, FailureCategory.NONE)
+
 
 def _pinned(targets: list[Any], expected: dict[str, str], candidate_kbs: list[str]) -> bool:
     return len({t.kb_id for t in targets}) == len(targets) and all(
@@ -217,6 +249,7 @@ def _observe(
     pinned_snapshots: dict[str, Snapshot] | None = None,
     *,
     live: bool = False,
+    expected_profile_revision: str | None = None,
 ) -> Observation:
     search, search_ms = adapter.search(case, config)
     selected = search.selection_result.targets
@@ -432,7 +465,11 @@ def _observe(
             failure=FailureCategory.AUTHORIZATION,
             notes="answer policy differs from requested local policy",
         )
-    if live and config.profile_id and answer.binding.profile_revision != config.profile_id:
+    if (
+        live
+        and expected_profile_revision is not None
+        and (answer.binding.profile_revision != expected_profile_revision)
+    ):
         return Observation(
             case,
             predicted,
@@ -444,17 +481,26 @@ def _observe(
     validity: list[bool] = []
     cited_evidence: list[RetrievedEvidence] = []
     qrel_by_identity = {rel.identity: rel for rel in qrels if rel.case_id == case.case_id}
+    hit_by_identity = {
+        (hit.kb_id, hit.version_id, hit.revision_id, hit.chunk_id): hit for hit in hits
+    }
     for citation in answer.citations:
-        expected_qrel = qrel_by_identity.get(
-            (citation.kb_id, citation.version_id, citation.revision_id, citation.chunk_id)
-        )
+        identity = (citation.kb_id, citation.version_id, citation.revision_id, citation.chunk_id)
+        expected_qrel = qrel_by_identity.get(identity)
+        source_hit = hit_by_identity.get(identity)
         ok = (
             (citation.kb_id, citation.version_id) in config.published_versions.items()
             and citation.kb_id in case.candidate_kbs
             and bool(citation.locator)
             and citation.detail_path
             == f"/v1/answers/{answer.answer_id}/citations/{citation.citation_id}"
-            and (expected_qrel is None or citation.locator == expected_qrel.locator)
+            # A citation outside qrels is an unverifiable claim, not a pass.
+            and expected_qrel is not None
+            and citation.locator == expected_qrel.locator
+            # It must also be a chunk this run retrieved, with the same immutable
+            # content identity the retriever reported.
+            and source_hit is not None
+            and citation.content_hash == source_hit.content_hash
         )
         try:
             detail = adapter.citation(answer.answer_id, citation.citation_id)
@@ -494,14 +540,15 @@ def _observe(
     ):
         failure, notes = FailureCategory.ROUTING, "routing label or required KB mismatch"
     elif case.answerable and not ranked & refs:
-        failure, notes = (
-            (
-                FailureCategory.KEYWORD_RECALL
-                if config.mode == "keyword"
-                else FailureCategory.VECTOR_RECALL
-            ),
-            "no relevant evidence in top 10",
-        )
+        # Attribute by the mode that was actually run: fusion mixes both channels,
+        # so blaming one channel invents a cause the run cannot support.
+        failure = _recall_failure(config.mode)
+        notes = {
+            FailureCategory.KEYWORD_RECALL: "no relevant evidence in top 10 (keyword)",
+            FailureCategory.VECTOR_RECALL: "no relevant evidence in top 10 (vector)",
+            FailureCategory.FUSION: "no relevant evidence in top 10 (keyword+dense fusion)",
+            FailureCategory.RERANK: "no relevant evidence after reranking",
+        }[failure]
     elif case.answerable and answer.status == AnswerTerminal.REFUSED:
         failure, notes = FailureCategory.REFUSAL, "answerable case refused"
     elif answer.status == AnswerTerminal.COMPLETED and not answer.citations:
@@ -511,7 +558,8 @@ def _observe(
         predicted,
         status,
         evidence,
-        answer_text="",
+        answer_digest=_answer_digest(answer.text),
+        answer_chars=len(answer.text),
         citation_ids=tuple(c.citation_id for c in answer.citations),
         refused=answer.status == AnswerTerminal.REFUSED,
         latency_ms=answer_ms,
@@ -541,6 +589,15 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
     cases = load_cases(config.cases)
     qrels = load_qrels(config.qrels)
     validate_labels(cases, manifest, qrels)
+    # The pinned version must be the exact version the manifest and qrels label,
+    # or every metric would be computed against different bytes without saying so.
+    manifest_versions = {(doc.kb_id, doc.version_id) for doc in manifest.documents}
+    qrel_versions = {(rel.kb_id, rel.version_id) for rel in qrels}
+    pinned = set(config.published_versions.items())
+    if pinned - manifest_versions:
+        raise ValueError("pinned version is not the version labeled in the manifest")
+    if qrel_versions - pinned:
+        raise ValueError("qrels label a version that is not pinned")
     if live:
         if config.corpus_root is None:
             raise ValueError("live evaluation requires an authorized corpus root")
@@ -552,8 +609,11 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
         raise ValueError("live run over 200 cases requires an explicit max_cases budget")
     if config.selection_mode == "oracle" and any(not case.answerable for case in selected):
         raise ValueError("oracle comparison is only defined for answerable cases")
-    if config.mode != "keyword":
-        raise ValueError("public search API cannot select a retrieval ablation")
+    if live and config.mode not in {"keyword", "fusion"}:
+        raise ValueError(
+            "live runs certify keyword or fusion only; vector-only and rerank need"
+            " separately instrumented adapters"
+        )
     if (
         not set(kb for case in selected for kb in case.candidate_kbs)
         <= config.published_versions.keys()
@@ -566,8 +626,13 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
             snap = adapter.snapshot(version_id)
             if snap.kb_id != kb_id or snap.state != SnapshotState.PUBLISHED:
                 raise ValueError("evaluation needs actual published snapshots")
-            if snap.vector_index != "absent":
-                raise ValueError("keyword mode needs a keyword-only published snapshot")
+            if config.mode == "keyword" and snap.vector_index != "absent":
+                raise ValueError(
+                    "live keyword mode needs a keyword-only snapshot; this server"
+                    " fuses dense retrieval, so label it fusion instead"
+                )
+            if config.mode == "fusion" and snap.vector_index != "present":
+                raise ValueError("live fusion mode needs vector-backed published snapshots")
             pinned_snapshots[kb_id] = snap
             if snap.embedding_fingerprint is not None:
                 fingerprints.append(snap.embedding_fingerprint.fingerprint())
@@ -579,6 +644,13 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
             if snap.vector_index != "absent":
                 raise ValueError("keyword recording cannot claim a vector-backed snapshot")
             pinned_snapshots[kb_id] = snap
+    expected_profile_revision = (
+        adapter.profile_revision(config.profile_id)
+        if live and config.profile_id is not None
+        else None
+    )
+    if live and config.profile_id is not None and expected_profile_revision is None:
+        raise ValueError("the configured inference profile has no resolvable revision")
     observed = []
     skipped = []
     started = datetime.now(UTC)
@@ -593,7 +665,17 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
             )
             continue
         try:
-            observed.append(_observe(case, config, adapter, qrels, pinned_snapshots, live=live))
+            observed.append(
+                _observe(
+                    case,
+                    config,
+                    adapter,
+                    qrels,
+                    pinned_snapshots,
+                    live=live,
+                    expected_profile_revision=expected_profile_revision,
+                )
+            )
         except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
             row = Observation(
                 case,
@@ -622,9 +704,9 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
         policy=config.policy,
         mode=config.mode,
     )
-    if live and config.profile_id is not None:
+    if live and expected_profile_revision is not None:
         observed_revisions = {row.profile_revision for row in observed if row.profile_revision}
-        if observed_revisions and observed_revisions != {config.profile_id}:
+        if observed_revisions and observed_revisions != {expected_profile_revision}:
             raise ValueError("observed answer profile revisions differ from the pinned profile")
     environment = EvaluationEnvironment(
         os=platform.platform(),
@@ -633,6 +715,8 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
         finished_at=datetime.now(UTC),
         live=live,
     )
+    if config.support_review is not None:
+        observed = apply_support_review(observed, load_support_review(config.support_review))
     report, extras = build_report(
         config.report_id,
         dataset,
@@ -644,11 +728,19 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
     )
     extras["evaluation_source"] = "live_http" if live else "recorded_fixture_not_quality_evidence"
     if live:
-        extras["model_identity_status"] = (
-            "resolved"
-            if observed and all(row.model_digests for row in observed)
-            else "unresolved/failed"
-        )
+        # A refusal decided before any model call has no binding by design; it
+        # must not make the whole run look like an unverified model identity.
+        inference_cases = [row for row in observed if row.profile_revision is not None]
+        if inference_cases:
+            extras["model_identity_status"] = (
+                "resolved"
+                if all(row.model_digests for row in inference_cases)
+                else "unresolved/failed"
+            )
+        else:
+            # No inference happened, so no model claim is being made: the run is
+            # a selection/refusal evaluation and must still be writable.
+            extras["model_identity_status"] = "not_invoked"
         extras["quality_gate"] = "pending human support review"
     return report, extras
 

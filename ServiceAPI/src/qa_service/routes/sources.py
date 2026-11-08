@@ -15,7 +15,7 @@ from qa_contracts.knowledge import (
 )
 
 from ..business import source_root
-from ..deps import ContainerDep, services_for
+from ..deps import ContainerDep, ScopeDep, ensure_kb, require_kb_access, services_for
 
 router = APIRouter(tags=["sources"])
 
@@ -33,53 +33,72 @@ async def scan_source(root_id: str, container: ContainerDep) -> SourceManifest:
 
 
 @router.post("/v1/kbs/{kb_id}/sources", response_model=Source, status_code=201)
-async def create_source(kb_id: str, body: Source, container: ContainerDep) -> Source:
+async def create_source(
+    kb_id: str, body: Source, container: ContainerDep, scope: ScopeDep
+) -> Source:
     if body.kb_id != kb_id:
         raise ValidationFailed([ErrorDetail(field="kb_id", reason="must match the URL")])
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     return await services.sources.register(body)
 
 
 @router.get("/v1/kbs/{kb_id}/sources", response_model=list[Source])
-async def list_sources(kb_id: str, container: ContainerDep) -> list[Source]:
+async def list_sources(kb_id: str, container: ContainerDep, scope: ScopeDep) -> list[Source]:
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     return await services.sources.list(kb_id)
 
 
 @router.get("/v1/sources/{source_id}", response_model=Source)
-async def get_source(source_id: str, container: ContainerDep) -> Source:
+async def get_source(source_id: str, container: ContainerDep, scope: ScopeDep) -> Source:
     services = await services_for(container)
-    return await services.sources.get(source_id)
+    source = await services.sources.get(source_id)
+    require_kb_access(scope, source.kb_id)
+    return source
 
 
 @router.patch("/v1/sources/{source_id}", response_model=Source)
-async def update_source(source_id: str, body: Source, container: ContainerDep) -> Source:
+async def update_source(
+    source_id: str, body: Source, container: ContainerDep, scope: ScopeDep
+) -> Source:
+    require_kb_access(scope, body.kb_id)
     services = await services_for(container)
     return await services.sources.update(source_id, body)
 
 
 @router.delete("/v1/sources/{source_id}", status_code=204)
-async def delete_source(source_id: str, container: ContainerDep) -> None:
+async def delete_source(source_id: str, container: ContainerDep, scope: ScopeDep) -> None:
     services = await services_for(container)
+    source = await services.sources.get(source_id)
+    require_kb_access(scope, source.kb_id)
     await services.sources.remove(source_id)
 
 
 @router.get("/v1/kbs/{kb_id}/versions", response_model=list[Snapshot])
-async def list_versions(kb_id: str, container: ContainerDep) -> list[Snapshot]:
+async def list_versions(kb_id: str, container: ContainerDep, scope: ScopeDep) -> list[Snapshot]:
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     return await services.versions.list(kb_id)
 
 
 @router.get("/v1/versions/{version_id}", response_model=Snapshot)
-async def get_version(version_id: str, container: ContainerDep) -> Snapshot:
+async def get_version(version_id: str, container: ContainerDep, scope: ScopeDep) -> Snapshot:
     services = await services_for(container)
-    return await services.versions.get(version_id)
+    snapshot = await services.versions.get(version_id)
+    require_kb_access(scope, snapshot.kb_id)
+    return snapshot
 
 
 @router.get("/v1/kbs/{kb_id}/version-diff", response_model=VersionDiff)
 async def diff_versions(
-    kb_id: str, left: str, right: str, container: ContainerDep
+    kb_id: str, left: str, right: str, container: ContainerDep, scope: ScopeDep
 ) -> VersionDiff:
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     difference = await services.versions.diff(left, right)
     versions = await services.versions.list(kb_id)
@@ -100,16 +119,20 @@ async def diff_versions(
 
 @router.post("/v1/versions/{version_id}/publish", response_model=Snapshot)
 async def publish_version(
-    version_id: str, body: PublishRequest, container: ContainerDep
+    version_id: str, body: PublishRequest, container: ContainerDep, scope: ScopeDep
 ) -> Snapshot:
     services = await services_for(container)
+    snapshot = await services.versions.get(version_id)
+    require_kb_access(scope, snapshot.kb_id)
     return await services.versions.publish(version_id, body.expected_active_version_id)
 
 
 @router.post("/v1/kbs/{kb_id}/rollback", response_model=Snapshot)
 async def rollback_version(
-    kb_id: str, body: RollbackRequest, container: ContainerDep
+    kb_id: str, body: RollbackRequest, container: ContainerDep, scope: ScopeDep
 ) -> Snapshot:
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     return await services.versions.rollback(
         kb_id, body.target_version_id, body.expected_active_version_id

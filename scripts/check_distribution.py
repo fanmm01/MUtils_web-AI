@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,9 @@ SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".
 class DistributionReport:
     checked: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    #: Requested paths that do not exist. A missing path proves nothing about
+    #: the artifact, so it must fail the gate instead of counting as clean.
+    missing: list[str] = field(default_factory=list)
 
 
 def _is_weight(path: Path, size: int) -> str | None:
@@ -59,6 +63,11 @@ def scan_artifacts(paths: list[Path]) -> DistributionReport:
             relative = entry.resolve().relative_to(ROOT)
         except ValueError:
             relative = entry
+        if not entry.exists():
+            # Nothing was scanned; claiming a clean result here would let a
+            # typo or an unbuilt artifact pass the distribution gate.
+            report.missing.append(str(relative))
+            continue
         report.checked.append(str(relative))
         candidates = [entry] if entry.is_file() else (
             [
@@ -132,9 +141,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     report = scan_artifacts(args.paths or default_targets())
-    exit_code = 1 if (args.check and report.problems) else 0
+    # A requested path that does not exist is a failure of the scan itself, not
+    # a clean artifact. ``--check`` (and the default P4 gate) must not pass it.
+    missing_failure = bool(args.paths) and bool(report.missing)
+    exit_code = 1 if ((args.check and report.problems) or missing_failure) else 0
     if args.json or args.report is not None:
-        payload = scan_report(report, scanned=bool(args.paths), exit_code=exit_code)
+        payload = scan_report(
+            report,
+            scanned=bool(report.checked),
+            exit_code=exit_code,
+        )
         text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         if args.report is not None:
             args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -145,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"checked {len(report.checked)} path(s); {len(report.problems)} problem(s)")
         for problem in report.problems:
             print(problem)
+        for missing in report.missing:
+            print(f"missing scan target: {missing}", file=sys.stderr)
     if exit_code:
         assert_no_model_weights(report)
     return exit_code
@@ -168,8 +186,10 @@ def scan_report(
         "artifacts": list(report.checked),
         "artifact_count": len(report.checked),
         "problems": list(report.problems),
+        "missing": list(report.missing),
         "ignored_directories": sorted(SKIP_DIRS),
-        "unscanned": [] if scanned else [],
+        # Un-scanned targets are never reported as clean.
+        "unscanned": list(report.missing),
         "exit_code": exit_code,
     }
 

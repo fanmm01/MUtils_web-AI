@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -40,6 +41,36 @@ def test_scan_report_never_claims_an_unscanned_default_is_clean() -> None:
     assert payload["artifact_count"] == 0
     # The JSON round-trips and the exit code is part of the artifact.
     assert json.loads(json.dumps(payload))["exit_code"] == 0
+
+
+def test_missing_scan_target_fails_closed(tmp_path: Path) -> None:
+    """F11: a path that does not exist proves nothing and must not pass."""
+    missing = tmp_path / "does-not-exist"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--json", "--check", str(missing)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert payload["scanned"] is False
+    assert payload["artifact_count"] == 0
+    assert payload["missing"] == [str(missing)]
+    assert payload["unscanned"] == [str(missing)]
+    assert payload["exit_code"] == 1
+
+
+def test_missing_target_does_not_poison_a_real_scan_but_still_fails(tmp_path: Path) -> None:
+    module = _load()
+    existing = tmp_path / "artifact.txt"
+    existing.write_text("x", encoding="utf-8")
+    report = module.scan_artifacts([existing, tmp_path / "absent.gguf"])
+    assert report.checked
+    assert report.missing == [str(tmp_path / "absent.gguf")]
+    payload = module.scan_report(report, scanned=True, exit_code=1)
+    assert payload["scanned"] is True
+    assert payload["missing"] == [str(tmp_path / "absent.gguf")]
 
 
 def test_weight_suffixes_and_large_model_dirs_are_reported(tmp_path: Path) -> None:

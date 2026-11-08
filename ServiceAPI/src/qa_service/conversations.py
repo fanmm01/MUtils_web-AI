@@ -20,7 +20,7 @@ from qa_contracts.answers import (
     Session,
     SubmitAnswer,
 )
-from qa_contracts.errors import NotFound, PermissionDenied, ProviderUnavailable
+from qa_contracts.errors import Conflict, NotFound, PermissionDenied, ProviderUnavailable
 from qa_contracts.models import (
     EffectiveInference,
     InferenceBinding,
@@ -170,9 +170,19 @@ class ConversationService:
                 pass
             except Exception:
                 pass
-            return await self._repository.get_answer(answer_id)
+            current = await self._repository.get_answer(answer_id)
+            if current.status != AnswerTerminal.PENDING:
+                return current
+            # The task was cancelled before it entered execute() (scheduled but
+            # never started), so it wrote nothing: persist the terminal state
+            # here rather than returning a row that stays pending forever.
+            return await self._cancel_without_executor(answer)
         # No live executor (the process restarted, or the task never started):
         # persist the durable terminal state and its event here.
+        return await self._cancel_without_executor(answer)
+
+    async def _cancel_without_executor(self, answer: Answer) -> Answer:
+        answer_id = answer.answer_id
         cancelled = await self._repository.cancel_answer(
             answer_id, AnswerTerminal.PENDING.value
         )
@@ -327,6 +337,7 @@ class ConversationService:
             raise NotFound("qa service")
         if not isinstance(access, AccessScope):
             raise PermissionDenied("submit answer")
+        request_hash = _request_hash(request)
         if key:
             existing = await self._repository.find_idempotent(
                 principal.principal_id, "answer", key
@@ -334,6 +345,16 @@ class ConversationService:
             if existing is not None:
                 session = await self._repository.get_session(existing.session_id)
                 self._authorize(session, principal)
+                # The same key with a different body is a conflict, never a
+                # silent replay of the first answer.
+                stored_hash = await self._repository.request_hash_for(
+                    existing.answer_id
+                )
+                if stored_hash and stored_hash != request_hash:
+                    raise Conflict(
+                        f"idempotency key {key} for a different request",
+                        "a different question/selection was recorded for this key",
+                    )
                 return existing
         session = await self.get(session_id, principal)
         selection = request.selection or session.selection
@@ -343,7 +364,7 @@ class ConversationService:
         if self._model_service is None:
             raise ProviderUnavailable("no model runtime is configured")
         binding = await self._model_service.build_binding(
-            inference.profile_id, await self._active_scopes(access)
+            inference.profile_id, await self._active_scopes(access, selection)
         )
         effective_inference = EffectiveInference(
             selection=inference,
@@ -358,7 +379,7 @@ class ConversationService:
             effective_inference,
             session.inference_revision,
             key or "",
-            "",
+            request_hash,
             binding=binding,
             access=access,
         )
@@ -443,17 +464,14 @@ class ConversationService:
         task.add_done_callback(_forget)
 
     async def _run(self, answer_id: str, access: AccessScope) -> None:
-        from qa_contracts.errors import APIError
-
         try:
             await self.execute(answer_id, access=access)
         except asyncio.CancelledError:
             raise
-        except APIError:
-            # execute() persists the terminal event before raising only for
-            # failures it understands; leave the answer pending for a retry.
-            return
         except Exception:
+            # ``execute`` already persisted a terminal state for every failure
+            # it caught. Anything escaping here is a persistence failure; leave
+            # the row as it is rather than inventing a second terminal event.
             return
 
     async def execute(
@@ -467,6 +485,10 @@ class ConversationService:
 
         The answer keeps the selection/inference revisions and binding recorded
         at acceptance; nothing in this method re-reads the mutable session.
+
+        Every failure before the generator loop must still produce a durable
+        terminal row + event: there is no pending retry worker, so "leave it
+        pending for a retry" is an unrecoverable hang for the client.
         """
         if self._qa is None:
             raise NotFound("qa service")
@@ -476,6 +498,17 @@ class ConversationService:
             answer = await self._repository.get_answer(answer_id)
         if answer.status != AnswerTerminal.PENDING:
             return answer
+        try:
+            return await self._execute_pending(answer, access=access)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            return await self._fail_before_loop(answer, error)
+
+    async def _execute_pending(
+        self, answer: Answer, *, access: AccessScope | None
+    ) -> Answer:
+        answer_id = answer.answer_id
         execution = await self._repository.answer_execution(answer_id)
         binding = await self._binding_for(execution)
         frozen_access = access or execution["access"] or self._answer_access.get(answer_id)
@@ -620,7 +653,10 @@ class ConversationService:
                         ),
                     )
                     call_finished = True
-                    terminal_final = self._terminal_answer(answer, event)
+                    # Map from the scoped copy: a refusal has no answer payload,
+                    # and using the pre-retrieval copy would erase the resolved
+                    # scope and binding this run just pinned.
+                    terminal_final = self._terminal_answer(scoped, event)
                     segment = (
                         segment_id
                         if terminal_final.status == AnswerTerminal.COMPLETED
@@ -644,7 +680,7 @@ class ConversationService:
                 await asyncio.shield(
                     self._repository.finalize_answer(
                         answer.answer_id,
-                        answer.model_copy(
+                        scoped.model_copy(
                             update={
                                 "status": AnswerTerminal.CANCELLED,
                                 "refusal_reason": "cancelled",
@@ -717,14 +753,14 @@ class ConversationService:
         elif completed:
             final = completed[-1].data.answer
         elif refused:
-            final = answer.model_copy(
+            final = scoped.model_copy(
                 update={
                     "status": AnswerTerminal.REFUSED,
                     "refusal_reason": getattr(refused[-1].data, "reason", None),
                 }
             )
         else:
-            final = answer.model_copy(
+            final = scoped.model_copy(
                 update={
                     "status": AnswerTerminal.FAILED,
                     # The event reason is the frozen category; the row keeps a
@@ -815,6 +851,48 @@ class ConversationService:
             )
         await self._repository.append_event(answer.answer_id, event)
 
+    async def _fail_before_loop(self, answer: Answer, error: Exception) -> Answer:
+        """Turn a pre-generation failure into a durable, honest terminal state.
+
+        Nothing retries a pending answer in the background, so leaving it
+        ``pending`` after ``execute`` gave up would hang every SSE client
+        forever. The failure keeps the domain error code when the error has one.
+        """
+        import logging
+
+        from qa_contracts.errors import APIError
+
+        logging.getLogger("qa_service.answers").warning(
+            "answer %s failed before generation: %r",
+            answer.answer_id,
+            error,
+            exc_info=True,
+        )
+        interrupted = answer.model_copy(
+            update={
+                "status": AnswerTerminal.FAILED,
+                "error_code": _error_code(error),
+            }
+        )
+        execution: dict = {}
+        try:
+            execution = await self._repository.answer_execution(answer.answer_id)
+        except Exception:
+            execution = {}
+        finalized = await self._repository.finalize_answer(
+            answer.answer_id, interrupted, AnswerTerminal.PENDING.value
+        )
+        await self._append_terminal(
+            interrupted,
+            "answer.failed",
+            reason=(error.message if isinstance(error, APIError) else "answer_execution_failed"),
+            binding_id=execution.get("binding_id"),
+            scope_revision=int(execution.get("scope_revision") or 0),
+            inference_revision=int(execution.get("inference_revision") or 0),
+            scope_id=None,
+        )
+        return finalized
+
     async def _binding_for(self, execution: dict) -> InferenceBinding:
         if execution.get("binding_id") and self._model_service is not None:
             repository = getattr(self._model_service, "_repository", None)
@@ -885,6 +963,26 @@ def _error_code(error: Exception) -> str:
     code = getattr(error, "code", None)
     value = getattr(code, "value", None)
     return str(value) if value else "answer_execution_failed"
+
+
+def _request_hash(request: SubmitAnswer) -> str:
+    """Bind an answer idempotency key to the exact request it was used with."""
+    import hashlib
+    import json
+
+    payload = {
+        "question": request.question,
+        "selection": (
+            request.selection.model_dump(mode="json") if request.selection else None
+        ),
+        "inference": (
+            request.inference.model_dump(mode="json") if request.inference else None
+        ),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        .encode("utf-8")
+    ).hexdigest()
 
 
 def _segment_id(scope) -> str:

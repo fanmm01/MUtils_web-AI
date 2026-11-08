@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from qa_contracts.base import HTTP_SCHEMA_VERSION, ContractModel
 
@@ -39,8 +39,12 @@ async def health(container: ContainerDep) -> Health:
     return Health(status="ok", mode=container.mode)
 
 
-@router.get("/readyz", response_model=Readiness, status_code=503)
-async def readiness(container: ContainerDep) -> Readiness:
+@router.get(
+    "/readyz",
+    response_model=Readiness,
+    responses={503: {"model": Readiness, "description": "not all probes passed"}},
+)
+async def readiness(container: ContainerDep, response: Response) -> Readiness:
     # Each probe answers a different question; none is inferred from another.
     #   management: the database opened and A1 services can be built
     #   retrieval: published snapshots can be read (keyword index available)
@@ -75,6 +79,9 @@ async def readiness(container: ContainerDep) -> Readiness:
         except Exception:
             answer_ready = False
     ready = bool(management_ready and retrieval_ready is True and answer_ready is True)
+    # The HTTP status must agree with the body: a 503 with ``ready: true`` told
+    # every load balancer the opposite of what the probe concluded.
+    response.status_code = 200 if ready else 503
     return Readiness(
         ready=ready,
         reason=(

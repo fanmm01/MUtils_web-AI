@@ -76,10 +76,9 @@ async def job_events(
     assert jobs is not None
     await jobs.get(job_id)
     after = _cursor(last_event_id)
-    events = await jobs.read_events(job_id, after, 200)
     if accept and "text/event-stream" in accept.lower():
         async def stream():
-            for event in events:
+            async for event in _all_events(jobs, job_id, after):
                 payload = event.model_dump(mode="json")
                 yield (
                     f"id: {event.seq}\n"
@@ -90,8 +89,22 @@ async def job_events(
         return StreamingResponse(stream(), media_type="text/event-stream")
     return [
         JobEventEnvelope(id=event.seq, event=_event_name(event), data=event)
-        for event in events
+        async for event in _all_events(jobs, job_id, after)
     ]
+
+
+async def _all_events(jobs, job_id: str, after: int):
+    """Page through the whole persisted stream so a terminal event is never cut."""
+    cursor = after
+    while True:
+        batch = await jobs.read_events(job_id, cursor, 200)
+        if not batch:
+            return
+        for event in batch:
+            yield event
+        cursor = batch[-1].seq
+        if len(batch) < 200:
+            return
 
 
 @router.post("/v1/jobs/{job_id}/cancel", response_model=Job)

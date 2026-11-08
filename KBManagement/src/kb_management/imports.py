@@ -341,6 +341,12 @@ class ImportService:
         """
         if req.resolution_id is not None and access is None:
             raise PermissionDenied("use import resolution")
+        if access is not None and isinstance(access, AccessScope) and (
+            req.kb_id not in access.kb_ids
+        ):
+            # The URL KB was already authorized by the route; this guards the
+            # service port too, so a direct caller cannot bypass it.
+            raise PermissionDenied("import into knowledge base")
         if self._builder is None:
             raise ProviderUnavailable(
                 "chunking is not configured; set explicit QA_CHUNK_TARGET_TOKENS"
@@ -589,6 +595,8 @@ class ImportService:
         mode: str = "merge",
     ) -> Job:
         """Poll-style sync: scan, preview and enqueue in one server-side action."""
+        if mode not in {"merge", "mirror"}:
+            raise ValidationFailed([_detail("mode", "must be 'merge' or 'mirror'")])
         source_id = str(getattr(source, "source_id", ""))
         kb_id = str(getattr(source, "kb_id", ""))
         manifest = await self.scan(source, selection)

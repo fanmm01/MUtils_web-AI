@@ -3076,6 +3076,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Readiness"];
+                };
+            };
             /** @description Error response */
             401: {
                 headers: {
@@ -3157,7 +3166,7 @@ export interface operations {
                     "application/json": components["schemas"]["APIErrorResponse"];
                 };
             };
-            /** @description Successful Response */
+            /** @description not all probes passed */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10807,7 +10816,9 @@ export interface operations {
     };
     sync_source_v1_sources__source_id__sync_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "merge" | "mirror";
+            };
             header?: never;
             path: {
                 source_id: string;

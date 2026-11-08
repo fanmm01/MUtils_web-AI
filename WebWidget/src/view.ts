@@ -35,8 +35,8 @@ export interface WidgetView extends PanelParts {
   launcher: HTMLButtonElement;
   setOpen(open: boolean): void;
   appendMessage(role: MessageRole, text: string): void;
-  /** Replace the streaming answer block (question + sentences + citations). */
-  renderAnswer(answer: AnswerState | null): void;
+  /** Render retained turns and the current turn; keep feedback/citation focus stable. */
+  renderAnswers(history: AnswerState[], current: AnswerState | null): void;
   resetMessages(): void;
   renderStatus(status: StatusView): void;
   remove(): void;
@@ -131,33 +131,43 @@ export function createInferenceSelector(): InferenceSelector {
     note,
   );
   let change: (() => void) | null = null;
-  const emit = (): void => change?.();
+  let availableProfiles: Array<{ profile_id: string; revision: string; policy_default: string }> = [];
+  const emit = (): void => { policy.dataset.touched = "true"; change?.(); };
   policy.addEventListener("change", emit);
   profile.addEventListener("change", emit);
   const sync = (): void => {
     const configured = policy.value === "configured";
-    profile.disabled = !configured;
-    note.textContent = configured
-      ? "使用服务端推理配置；切换对下一轮问答生效。"
-      : "仅使用本地运行时；服务端不允许回退到远程模型。";
+    note.textContent = availableProfiles.length === 0
+      ? "服务端没有提供可用的推理配置；请先在管理端创建配置。"
+      : configured
+        ? "按服务端推理配置的策略发送；切换对下一轮问答生效。"
+        : "仅使用本地运行时；所选配置的模型仍在本机执行，服务端不允许回退到远程。";
   };
   return {
     element,
     render(current, profiles, revision) {
-      policy.value = current?.policy === "configured" ? "configured" : "local_only";
+      availableProfiles = profiles;
+      if (!policy.dataset.touched) {
+        policy.value = current?.policy === "configured" ? "configured" : "local_only";
+      }
+      const knownProfile = profiles.some((item) => item.profile_id === profile.value);
+      const wanted = current?.profile_id ?? (profiles.length === 1 ? profiles[0]?.profile_id ?? "" : "");
       profile.replaceChildren(
         ...(profiles.length === 0
           ? [h("option", { value: "" }, "（无可用配置）")]
           : profiles.map((item) => h("option", { value: item.profile_id }, `${item.profile_id} @ ${item.revision}`))),
       );
-      profile.value = current?.profile_id ?? profiles[0]?.profile_id ?? "";
+      profile.value = knownProfile ? profile.value : wanted;
       note.dataset.revision = revision === null ? "" : String(revision);
       sync();
     },
     read() {
-      const configured = policy.value === "configured";
-      if (configured && !profile.value) return null;
-      return { policy: configured ? "configured" : "local_only", profile_id: configured ? profile.value : null };
+      const selectedPolicy: "configured" | "local_only" = policy.value === "configured" ? "configured" : "local_only";
+      // Policy and model identity are orthogonal: the server requires a
+      // profile even for local_only, so switching policy must not drop it.
+      const profile_id = profile.value || null;
+      if (!profile_id) return null;
+      return { policy: selectedPolicy, profile_id };
     },
     onChange(handler) {
       change = handler;
@@ -204,44 +214,34 @@ export function createWidgetView(
     appendMessage(role, text) {
       parts.messages.append(renderMessage(role, text));
     },
-    renderAnswer(answer) {
-      parts.messages.querySelector(".qa-answer")?.remove();
-      if (!answer) return;
-      const nodes: Array<HTMLElement> = [renderMessage("user", answer.question)];
-      const body = h("div", { class: "qa-answer-body" });
-      if (answer.sentences.length === 0 && answer.status === "pending") {
-        body.append(h("p", { class: "qa-typing" }, "正在检索并生成…"));
-      } else {
-        body.append(renderSafeText(answer.sentences.join("")));
-      }
-      if (answer.citations.length > 0) {
-        const list = h("ol", { class: "qa-citations" });
-        for (const citation of answer.citations) {
-          list.append(
-            h(
-              "li",
-              { "data-citation-id": citation.citation_id },
-              h("blockquote", {}, renderSafeText(citation.quote)),
-              h(
-                "p",
-                { class: "qa-citation-meta" },
-                `${citation.kb_id} · ${citation.revision_id}`,
-                citation.locator ? ` · ${citation.locator}` : "",
-              ),
-            ),
-          );
+    renderAnswers(history, current) {
+      const active = root.activeElement;
+      const answerId = active?.closest<HTMLElement>("[data-answer-id]")?.dataset.answerId;
+      const citationId = active?.closest<HTMLElement>("[data-citation-id]")?.dataset.citationId;
+      const control = active instanceof HTMLElement ? active.dataset.control : undefined;
+      const openAnswers = new Set(
+        [...parts.messages.querySelectorAll<HTMLDetailsElement>(".qa-turn[data-answer-id]")]
+          .filter((turn) => turn.querySelector<HTMLDetailsElement>(".qa-citation-box")?.open)
+          .map((turn) => turn.dataset.answerId ?? ""),
+      );
+      parts.messages.querySelectorAll(".qa-turn").forEach((node) => node.remove());
+      for (const answer of [...history, ...(current ? [current] : [])]) {
+        const turn = renderTurn(answer);
+        if (openAnswers.has(answer.answerId)) {
+          const box = turn.querySelector<HTMLDetailsElement>(".qa-citation-box");
+          if (box) box.open = true;
         }
-        body.append(h("details", { class: "qa-citation-box" }, h("summary", {}, `引用（${answer.citations.length}）`), list));
+        parts.messages.append(turn);
       }
-      nodes.push(h("div", { class: "qa-answer" }, body));
-      if (answer.status === "refused") {
-        nodes.push(renderMessage("refusal", `无法回答：${answer.refusalReason ?? "证据不足"}`));
-      } else if (answer.status === "failed") {
-        nodes.push(renderMessage("notice", `回答失败${answer.incomplete ? "（输出不完整）" : ""}：${answer.errorCode ?? "未知错误"}`));
-      } else if (answer.status === "cancelled") {
-        nodes.push(renderMessage("notice", "回答已取消。"));
+      if (answerId && control) {
+        const turn = [...parts.messages.querySelectorAll<HTMLElement>("[data-answer-id]")]
+          .find((node) => node.dataset.answerId === answerId);
+        const target = citationId
+          ? [...(turn?.querySelectorAll<HTMLElement>("[data-citation-id]") ?? [])].find((node) => node.dataset.citationId === citationId)
+          : turn;
+        [...(target?.querySelectorAll<HTMLElement>("[data-control]") ?? [])]
+          .find((node) => node.dataset.control === control)?.focus();
       }
-      parts.messages.append(h("div", { class: "qa-answer" }, ...nodes));
     },
     resetMessages,
     renderStatus({ info, error, submitting }) {
@@ -266,6 +266,59 @@ export function createWidgetView(
       host.remove();
     },
   };
+}
+
+function renderTurn(answer: AnswerState): HTMLElement {
+  const body = h("div", { class: "qa-answer-body" });
+  if (answer.sentences.length === 0 && answer.status === "pending") {
+    body.append(h("p", { class: "qa-typing" }, "正在检索并生成…"));
+  } else {
+    body.append(renderSafeText(answer.sentences.join("")));
+  }
+  if (answer.citations.length > 0) {
+    const list = h("ol", { class: "qa-citations" });
+    for (const citation of answer.citations) {
+      const detailsButton = h("button", {
+        type: "button", class: "qa-link", "data-control": "citation", disabled: citation.detailLoading,
+      }, citation.detailLoading ? "正在读取引用…" : citation.detail ? "刷新引用详情" : "查看引用详情");
+      const item = h("li", { "data-citation-id": citation.citation_id },
+        h("blockquote", {}, renderSafeText(citation.quote)),
+        h("p", { class: "qa-citation-meta" }, `${citation.kb_id} · ${citation.version_id} · ${citation.revision_id}`,
+          citation.locator ? ` · ${citation.locator}` : ""),
+        detailsButton,
+      );
+      if (citation.detail) {
+        item.append(h("dl", { class: "qa-citation-detail" },
+          h("dt", {}, "知识库"), h("dd", {}, citation.detail.kb_name),
+          h("dt", {}, "文档"), h("dd", {}, citation.detail.document_title),
+          h("dt", {}, "版本 / 修订"), h("dd", {}, `${citation.detail.citation.version_id} / ${citation.detail.citation.revision_id}`),
+          h("dt", {}, "修订摘要"), h("dd", {}, citation.detail.citation.revision_digest),
+          h("dt", {}, "内容摘要"), h("dd", {}, citation.detail.citation.content_hash),
+        ));
+      }
+      if (citation.detailError) item.append(h("p", { class: "qa-detail-error", role: "alert" }, citation.detailError));
+      list.append(item);
+    }
+    body.append(h("details", { class: "qa-citation-box" }, h("summary", {}, `引用（${answer.citations.length}）`), list));
+  }
+  const nodes: HTMLElement[] = [renderMessage("user", answer.question)];
+  if (answer.scope.length) nodes.push(h("p", { class: "qa-answer-meta" },
+    `实际范围：${answer.scope.map((target) => `${target.kb_id}@${target.version_id}`).join("、")}`));
+  if (answer.inference) nodes.push(h("p", { class: "qa-answer-meta" },
+    `推理修订：${answer.inference.profileRevision ?? "未提供"} · ${answer.inference.roles.join("、") || "无角色"}`));
+  nodes.push(body);
+  if (answer.status === "refused") nodes.push(renderMessage("refusal", `无法回答：${answer.refusalReason ?? "证据不足"}`));
+  else if (answer.status === "failed") nodes.push(renderMessage("notice", `回答失败${answer.incomplete ? "（输出不完整）" : ""}：${answer.errorCode ?? "未知错误"}`));
+  else if (answer.status === "cancelled") nodes.push(renderMessage("notice", "回答已取消。"));
+  if (answer.answerId && ["completed", "refused"].includes(answer.status)) {
+    const actions = h("div", { class: "qa-feedback" },
+      h("button", { type: "button", "data-control": "like", disabled: answer.feedbackPending || Boolean(answer.feedback) }, "有帮助"),
+      h("button", { type: "button", "data-control": "dislike", disabled: answer.feedbackPending || Boolean(answer.feedback) }, "需改进"),
+    );
+    if (answer.feedback) actions.append(h("span", { role: "status" }, `已记录${answer.feedback.rating === "like" ? "认可" : "不认可"}反馈`));
+    nodes.push(actions);
+  }
+  return h("article", { class: "qa-turn", "data-answer-id": answer.answerId, "aria-label": `问题：${answer.question}` }, ...nodes);
 }
 
 function adoptStyles(root: ShadowRoot): void {

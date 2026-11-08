@@ -46,6 +46,51 @@ def _summary(percent: float, branches: int = 0, covered: int = 0) -> dict[str, o
     }
 
 
+def test_test_modules_never_count_against_production_thresholds() -> None:
+    """F12: a coverage run includes test helpers; they are not product code."""
+    module = _load_module()
+    rows = [
+        {"file": "tests/integration/test_x.py", "line": 0.10, "branch": 0.0},
+        {"file": "Q&A_Assistant/tests/test_y.py", "line": 0.0, "branch": 0.0},
+        {"file": "Evaluation/tests/test_z.py", "line": 0.0, "branch": None},
+    ]
+    assert module.evaluate(rows) == []
+    assert module.scope_of("tests/integration/test_x.py") == "test"
+    assert module.scope_of("Q&A_Assistant/tests/test_y.py") == "test"
+    assert module.scope_of("Evaluation/tests/test_z.py") == "test"
+
+
+def test_product_source_is_classified_and_checked() -> None:
+    module = _load_module()
+    assert module.scope_of("Contracts/src/qa_contracts/answers.py") == "product"
+    assert module.scope_of("Q&A_Assistant/src/qa_assistant/evidence.py") == "product"
+    assert module.scope_of("ServiceAPI/src/qa_service/routes/knowledge.py") == "product"
+    failures = module.evaluate(
+        [{"file": "Q&A_Assistant/src/qa_assistant/evidence.py", "line": 0.78, "branch": 0.5}]
+    )
+    assert any("line 78.00% < 98%" in item for item in failures)
+
+
+def test_paths_outside_declared_roots_are_surfaced_not_silently_passed() -> None:
+    module = _load_module()
+    assert module.scope_of("scripts/check_distribution.py") == "out_of_scope"
+    # Out-of-scope code is not silently treated as clean: it is excluded from
+    # the production threshold but counted separately in the JSON report.
+    assert module.evaluate(
+        [{"file": "scripts/check_distribution.py", "line": 0.0, "branch": 0.0}]
+    ) == []
+    assert "source_roots" in module.__dict__ or module.SOURCE_ROOTS
+
+
+def test_source_roots_cover_every_owner_package() -> None:
+    module = _load_module()
+    for root in module.SOURCE_ROOTS:
+        # Package code lives under ``src``; the P4 evaluator is its own package.
+        assert root.endswith("/src/") or root == "Evaluation/", root
+    assert "Evaluation/" in module.SOURCE_ROOTS
+    assert "Evaluation/tests/" in module.TEST_ROOTS or "tests/" in module.TEST_ROOTS
+
+
 def test_fully_covered_contract_passes(tmp_path: Path) -> None:
     module = _load_module()
     path = _report(

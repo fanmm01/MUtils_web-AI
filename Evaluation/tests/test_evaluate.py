@@ -90,7 +90,12 @@ def _config(tmp_path: Path) -> Config:
     )
 
 
-def _adapter(*, bad_detail: bool = False, wrong_hit_version: bool = False) -> FakeAdapter:
+def _adapter(
+    *,
+    bad_detail: bool = False,
+    wrong_hit_version: bool = False,
+    citation_chunk: str = "chunk1",
+) -> FakeAdapter:
     locator = Locator(kind=LocatorKind.MARKDOWN_LINES, start_line=1, end_line=2)
     target = PinnedKBTarget(kb_id="kb1", version_id="ver1")
     scope = ResolvedScope(scope_id="scope1", targets=[target])
@@ -137,7 +142,7 @@ def _adapter(*, bad_detail: bool = False, wrong_hit_version: bool = False) -> Fa
     )
     citation = Citation(
         citation_id="cite1",
-        chunk_id="chunk1",
+        chunk_id=citation_chunk,
         kb_id="kb1",
         version_id="ver1",
         revision_id="rev1",
@@ -323,7 +328,12 @@ def test_recorded_run_rejects_vector_snapshot_and_missing_published_identity(
     draft["state"] = "draft"
     data["snapshots"]["ver1"] = draft
     path.write_text(json.dumps(data), encoding="utf-8")
-    config = _config(tmp_path).model_copy(update={"recording": path})
+    # The manifest/qrels still label ``ver1``; a draft is rejected as not published.
+    # The runner rejects the pinned set that the fixture manifest does not label
+    # before it ever reads the recording, so pin only the labeled version here.
+    config = _config(tmp_path).model_copy(
+        update={"recording": path, "published_versions": {"kb1": "ver1"}}
+    )
     with pytest.raises(ValueError, match="published snapshot identity"):
         evaluate(config, RecordedAdapter(path), live=False)
 
@@ -347,6 +357,41 @@ def test_recorded_run_rejects_vector_snapshot_and_missing_published_identity(
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="vector-backed snapshot"):
         evaluate(config, RecordedAdapter(path), live=False)
+
+
+def test_pinned_version_must_match_the_labeled_manifest_version(tmp_path: Path) -> None:
+    """A pinned version outside the manifest/qrels must be rejected, not scored."""
+    _write_dataset(tmp_path)
+    path = _recording(tmp_path, _adapter())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    other = dict(data["snapshots"]["ver1"])
+    other["version_id"] = "ver_OTHER_RELEASE"
+    data["snapshots"]["ver_OTHER_RELEASE"] = other
+    path.write_text(json.dumps(data), encoding="utf-8")
+    config = _config(tmp_path).model_copy(
+        update={"recording": path, "published_versions": {"kb1": "ver_OTHER_RELEASE"}}
+    )
+    with pytest.raises(ValueError, match="not the version labeled in the manifest"):
+        evaluate(config, RecordedAdapter(path), live=False)
+
+
+def test_citation_outside_qrels_is_invalid(tmp_path: Path) -> None:
+    """An unlabeled chunk must not count as mechanically valid evidence."""
+    case = _case()
+    config = _config(tmp_path)
+    qrel = Qrel(
+        case_id="c1",
+        kb_id="kb1",
+        version_id="ver1",
+        revision_id="rev1",
+        chunk_id="chunk1",
+        locator={"kind": "markdown_lines", "start_line": 1, "end_line": 2},
+        document_key="doc1",
+    )
+    adapter = _adapter(citation_chunk="chunk_OUTSIDE_QRELS")
+    result = _observe(case, config, adapter, [qrel])
+    assert result.citation_valid == (False,)
+    assert result.failure == FailureCategory.CITATION
 
 
 def test_recorded_run_preserves_case_and_evidence_identity(tmp_path: Path) -> None:

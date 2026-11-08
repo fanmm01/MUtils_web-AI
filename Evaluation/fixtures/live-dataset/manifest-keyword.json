@@ -1,0 +1,16 @@
+{
+  "corpus_id": "live-e2e-product-manual",
+  "license_approved": true,
+  "documents": [
+    {
+      "document_key": "doc_install",
+      "kb_id": "kb_6ac02d4e7c66480486629cb2a5d9177b",
+      "path": "docs/install.md",
+      "sha256": "24c7ac428efc75f35f83175e26e8e7e48bdde8d282ec4c7d785611a54bd742df",
+      "format": "md",
+      "version_id": "ver_a8534e69a75a47a381237d627bab0dc9",
+      "license": "synthetic corpus authored for this live verification run",
+      "group": "source_install_group"
+    }
+  ]
+}

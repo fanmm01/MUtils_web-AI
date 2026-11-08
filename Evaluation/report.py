@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,8 @@ class Observation:
     predicted_kbs: list[str]
     selection_status: str
     retrieved: list[RetrievedEvidence]
-    answer_text: str = ""
+    answer_digest: str | None = None
+    answer_chars: int = 0
     citation_ids: tuple[str, ...] = ()
     refused: bool = False
     latency_ms: float | None = None
@@ -48,6 +49,7 @@ class Observation:
     failure: FailureCategory = FailureCategory.NONE
     notes: str = ""
     human_reviewed_citations: int = 0
+    human_supported_citations: int = 0
     model_digests: tuple[str, ...] = ()
     profile_revision: str | None = None
     cited_evidence: tuple[RetrievedEvidence, ...] = ()
@@ -110,6 +112,7 @@ def summarize(
     negative = [o for o in observations if not o.case.answerable]
     all_citation_valid = [valid for o in observations for valid in o.citation_valid]
     citations_reviewed = sum(o.human_reviewed_citations for o in observations)
+    supported_sentences = sum(o.human_supported_citations for o in observations)
     refusal = refusal_metrics(
         [o.case.answerable for o in observations], [o.refused for o in observations]
     )
@@ -118,6 +121,10 @@ def summarize(
         [o.search_latency_ms for o in observations if o.search_latency_ms is not None]
     )
     summary = EvaluationSummary(
+        # The frozen contract requires answered + unanswerable == executed, i.e.
+        # this field partitions by label (answerable cases). ``completed_answers``
+        # and ``refused_answerable_cases`` in extras carry the outcome split so a
+        # refused answerable case can never be read as "answered".
         answered_cases=len(positives),
         unanswerable_cases=len(negative),
         positive_recall=[
@@ -166,8 +173,16 @@ def summarize(
         if observations
         else None,
         "citation_count": len(all_citation_valid),
+        "completed_answers": sum(1 for o in observations if o.case.answerable and not o.refused),
+        "refused_answerable_cases": sum(1 for o in observations if o.case.answerable and o.refused),
+        "answered_cases_definition": (
+            "label partition (answerable cases); see completed_answers for outcomes"
+        ),
         "human_citation_reviews": citations_reviewed,
-        "human_support_review_rate": None,
+        "human_supported_sentences": supported_sentences,
+        "human_support_review_rate": (
+            supported_sentences / citations_reviewed if citations_reviewed else None
+        ),
         "cross_kb_evidence_coverage": sum(
             len({item.kb_id for item in o.retrieved if item.kb_id in o.case.required_kbs})
             == len(o.case.required_kbs)
@@ -182,18 +197,92 @@ def summarize(
     }
 
 
+def load_support_review(path: Path) -> dict[str, tuple[int, int]]:
+    """Read a recorded human per-sentence support review.
+
+    The file is an operator artifact, not something the evaluator can derive:
+    ``{"reviewed_by": "...", "cases": {"<case_id>": {"sentences": 6,
+    "supported": 6}}}``. A case may only claim review when supported<=sentences,
+    and any case missing from the file stays un-reviewed.
+    """
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not str(payload.get("reviewed_by", "")).strip():
+        raise ValueError("support review must name the reviewer")
+    cases = payload.get("cases")
+    if not isinstance(cases, dict):
+        raise ValueError("support review must contain a cases mapping")
+    result: dict[str, tuple[int, int]] = {}
+    for case_id, entry in cases.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"{case_id}: review entry must be an object")
+        sentences, supported = entry.get("sentences"), entry.get("supported")
+        if not isinstance(sentences, int) or not isinstance(supported, int):
+            raise ValueError(f"{case_id}: sentence and support counts must be integers")
+        if sentences < 0 or supported < 0 or supported > sentences:
+            raise ValueError(f"{case_id}: supported cannot exceed reviewed sentences")
+        result[str(case_id)] = (sentences, supported)
+    return result
+
+
+def apply_support_review(
+    observations: list[Observation], review: dict[str, tuple[int, int]]
+) -> list[Observation]:
+    """Attach recorded human support results; never invent them."""
+    unknown = set(review) - {o.case.case_id for o in observations}
+    if unknown:
+        raise ValueError(f"support review names unexecuted cases: {sorted(unknown)}")
+    return [
+        replace(
+            o,
+            human_reviewed_citations=review.get(o.case.case_id, (0, 0))[0],
+            human_supported_citations=review.get(o.case.case_id, (0, 0))[1],
+        )
+        for o in observations
+    ]
+
+
+def _run_fingerprint(report: EvaluationReport) -> str:
+    """Hash the observed run, so relabelling one report cannot pass two runs off."""
+    payload = [
+        {
+            "case_id": case.case_id,
+            "retrieved": [
+                [item.kb_id, item.version_id, item.revision_id, item.chunk_id]
+                for item in case.retrieved
+            ],
+            "citation_ids": list(case.citation_ids),
+            "refused": case.refused,
+            "answer_digest": case.answer_digest,
+            "answer_chars": case.answer_chars,
+            "failure": case.failure_category.value,
+        }
+        for case in report.cases
+    ]
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
 def compare_ablations(reports: list[EvaluationReport]) -> dict[str, Any]:
     """Compare one-variable-at-a-time retrieval runs; refuse relabelled duplicates.
 
     Every report must cover the same dataset hashes, published versions, model
     digests and profile revisions. Only ``scope.mode`` may differ, so a caller
-    cannot present the same search twice under two retrieval names.
+    cannot present the same search twice under two retrieval names. Because the
+    mode label alone is attacker-controlled, identical *observed runs* are also
+    rejected: relabelling one report leaves its evidence and answers unchanged.
     """
     if len(reports) < 2:
         raise ValueError("ablation comparison requires at least two runs")
     modes = [report.scope.mode for report in reports]
     if len(set(modes)) != len(modes):
         raise ValueError("each ablation run must use a distinct retrieval mode")
+    fingerprints = [_run_fingerprint(report) for report in reports]
+    if len(set(fingerprints)) != len(fingerprints):
+        raise ValueError(
+            "ablation runs have identical observations; a relabelled report is not a run"
+        )
     first = reports[0]
     for report in reports[1:]:
         if (
@@ -227,6 +316,7 @@ def compare_ablations(reports: list[EvaluationReport]) -> dict[str, Any]:
             }
             for report in reports
         },
+        "run_fingerprints": dict(zip(modes, fingerprints, strict=True)),
         "deltas_vs": first.scope.mode,
         "metrics_not_comparable": [
             "latency_p50_ms",
@@ -271,7 +361,8 @@ def build_report(
                 for item in o.cited_evidence
                 if _identity(item) not in {_identity(hit) for hit in o.retrieved}
             ],
-            answer_text=o.answer_text,
+            answer_digest=o.answer_digest,
+            answer_chars=o.answer_chars,
             citation_ids=list(o.citation_ids),
             refused=o.refused,
             failure_category=o.failure,
@@ -293,10 +384,43 @@ def build_report(
     return report, extras
 
 
+def _answer_digest(answer_text: str) -> str | None:
+    """Identity of an answer without storing its prose.
+
+    A report records *which* answer was produced (stable digest) and how long it
+    was, never the corpus-derived text itself.
+    """
+    if not answer_text:
+        return None
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(answer_text.encode("utf-8")).hexdigest()
+
+
+def _all_strings(value: object) -> str:
+    """Flatten every string value so a secret cannot hide in a free-text field."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return "\n".join(f"{key} {_all_strings(item)}" for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return "\n".join(_all_strings(item) for item in value)
+    return ""
+
+
 def write_report(
-    report: EvaluationReport, extras: dict[str, Any], outdir: Path
+    report: EvaluationReport,
+    extras: dict[str, Any],
+    outdir: Path,
 ) -> tuple[Path, Path]:
-    """Fail on unsafe output; write no source passages or secrets."""
+    """Fail on unsafe output; write no source passages or secrets.
+
+    The report DTO has no answer-text field at all: grounded answers are corpus
+    prose and a report is an audit artifact, not a republication channel. Only a
+    bounded ``RetrievedEvidence.quote`` may be published, and even that is
+    rejected here. ``answer_digest``/``answer_chars`` preserve identity without
+    copying the text.
+    """
     import re
 
     outdir.mkdir(parents=True, exist_ok=True)
@@ -309,15 +433,22 @@ def write_report(
         forbidden.search(str(key)) for key in payload
     ):
         raise ValueError("unsafe report field")
+    # Secrets can arrive as *values* too (notes, answers, questions): the key-name
+    # check above cannot see them. Scan every string value, not just field names.
+    if forbidden.search(_all_strings(payload)) or forbidden.search(_all_strings(extras)):
+        raise ValueError("report values contain a credential-like secret")
     # An opt-in quotation is not a license to publish raw source text in a report.
     if any(item.get("quote") for case in payload["cases"] for item in case["retrieved"]):
         raise ValueError("reports cannot include copied source excerpts")
     if not report.dataset.licensed and report.environment.live:
         raise ValueError("live report requires approved corpus")
-    if report.environment.live and extras.get("model_identity_status") != "resolved":
-        raise ValueError("live report needs verified immutable model identities")
-    if report.environment.live and not report.scope.model_digests:
+    identity_status = extras.get("model_identity_status")
+    if report.environment.live and identity_status not in {"resolved", "not_invoked"}:
+        raise ValueError("live report needs verified immutable model identities or no model call")
+    if report.environment.live and identity_status == "resolved" and not report.scope.model_digests:
         raise ValueError("live report must pin its model digests")
+    if report.environment.live and identity_status == "not_invoked" and report.scope.model_digests:
+        raise ValueError("a run with no model call cannot pin model digests")
     if json_path.exists() or md_path.exists():
         raise FileExistsError("evaluation reports are immutable; choose a new output directory")
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -84,12 +84,10 @@ class FeedbackService:
         if not isinstance(principal, Principal) or not principal.is_admin:
             raise PermissionDenied("manage issues")
 
-    async def list(self, query: IssueQuery, principal: Principal) -> list[Issue]:
+    async def list(self, query: IssueQuery, principal: Principal):
+        """Return one issue page; the route owns the frozen response shape."""
         self._require_operator(principal)
-        page = await self._repository.list_issues(query)
-        # The route keeps the list shape; ``limit`` is applied by the repository
-        # and the caller can page with ``cursor`` = last issue_id.
-        return page.items
+        return await self._repository.list_issues(query)
 
     async def get(self, issue_id: str, principal: Principal) -> Issue:
         self._require_operator(principal)
@@ -115,6 +113,25 @@ class FeedbackService:
             ) from error
         await self._validate_linked_revision(issue, request, principal)
         retest_answer_id = self._retest_answer_for(issue, request)
+        # A resolution must carry evidence: a linked supplemental revision, a
+        # recorded retest, or an explicit note. Closing with nothing at all
+        # would turn "resolved" into an unverifiable label.
+        if not (
+            request.linked_revision_id
+            or retest_answer_id
+            or request.note.strip()
+        ):
+            raise ValidationFailed(
+                [
+                    {
+                        "field": "note",
+                        "reason": (
+                            "a resolution needs a note, a linked revision,"
+                            " or a retest answer"
+                        ),
+                    }
+                ]
+            )
         now = utc_now()
         return await self._repository.update_issue(
             issue.model_copy(
@@ -179,8 +196,13 @@ class FeedbackService:
 
         if snapshot.state != SnapshotState.PUBLISHED:
             raise Conflict("a published snapshot", f"state {snapshot.state.value}")
-        if not kb_ids or snapshot.kb_id not in kb_ids:
+        if kb_ids and snapshot.kb_id not in kb_ids:
             raise PermissionDenied("link issue to another knowledge base")
+        # A refusal that never resolved a scope (or pinned a KB) has no original
+        # KB to protect: the answer references none. Rejecting every link would
+        # make the refused-feedback loop (supplement -> publish -> retest ->
+        # resolve) impossible, which is the loop this phase exists to deliver.
+        # The revision must still belong to the published version above.
         if request.linked_revision_id not in snapshot.document_revisions.values():
             raise ValidationFailed(
                 [

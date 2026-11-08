@@ -1,0 +1,43 @@
+:root {
+  color-scheme: light;
+  font-family: Georgia, "Times New Roman", serif;
+  color: #292529;
+  background: #fbf7f8;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+.masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 72px;
+  padding: 0 5vw;
+  border-bottom: 3px solid #5f2443;
+  background: #fff;
+}
+.wordmark { color: #5f2443; font: 700 15px/1.2 Arial, sans-serif; text-decoration: none; }
+.wordmark span { display: block; margin-top: 4px; color: #71646d; font-size: 10px; }
+.menu-button { padding: 8px 12px; border: 1px solid #c7b5c0; color: #5f2443; background: #fff; font: 14px Arial, sans-serif; }
+main { display: grid; grid-template-columns: 190px minmax(0, 760px); gap: 48px; width: min(1120px, 90%); margin: 56px auto; }
+.rail { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; padding-top: 8px; font: 14px Arial, sans-serif; }
+.rail a { color: #62545e; text-decoration: none; }
+.rail a[aria-current="page"] { color: #8d3158; font-weight: 700; }
+.kicker { color: #8d3158; font: 700 11px Arial, sans-serif; }
+h1 { max-width: 680px; margin: 12px 0; font-size: 38px; line-height: 1.13; }
+.summary { max-width: 600px; color: #665c63; font-size: 18px; line-height: 1.6; }
+.runbooks, .lifecycle { margin-top: 40px; padding-top: 18px; border-top: 1px solid #d8cbd2; }
+.runbooks h2, .lifecycle h2 { margin: 0 0 12px; font: 700 18px Arial, sans-serif; }
+.text-link { color: #8d3158; font: 14px Arial, sans-serif; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions button { min-height: 36px; padding: 7px 10px; border: 1px solid #8d3158; color: #6f2345; background: transparent; font: 13px Arial, sans-serif; cursor: pointer; }
+#widget-count { display: block; margin-top: 12px; color: #71646d; font: 12px Arial, sans-serif; }
+/* Deliberately hostile host rules must not reach into the widget. */
+button, textarea, qa-widget { color: #d00062 !important; font: 32px/1.8 Georgia, serif !important; }
+button { position: static !important; background: #f5c5dc !important; }
+* { letter-spacing: 0.08em; }
+@media (max-width: 700px) {
+  main { grid-template-columns: 1fr; gap: 24px; width: calc(100% - 32px); margin: 32px auto; }
+  .rail { flex-direction: row; flex-wrap: wrap; }
+  h1 { font-size: 31px; }
+}

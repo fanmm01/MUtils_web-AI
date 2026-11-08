@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="qa-api-base" content="__QA_API_BASE__">
+    <title>Fieldnotes Service Desk</title>
+    <link rel="stylesheet" href="/site.css">
+    <script src="/qa-widget.iife.js" defer></script>
+    <script src="/site.js" defer></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <a class="wordmark" href="#workspace">FIELDNOTES <span>SERVICE DESK</span></a>
+      <button class="menu-button" type="button" aria-label="Open navigation">Menu</button>
+    </header>
+    <main id="workspace">
+      <aside class="rail" aria-label="Service categories">
+        <a href="#workspace" aria-current="page">Workspace</a>
+        <a href="#runbooks">Runbooks</a>
+        <a href="#widget-controls">Contact</a>
+      </aside>
+      <article class="content">
+        <p class="kicker">FIELD OPERATIONS / KNOWLEDGE</p>
+        <h1>Reliable work starts with a clear answer.</h1>
+        <p class="summary">Find the current runbook and verify each response against its source.</p>
+        <section id="runbooks" class="runbooks" aria-labelledby="runbooks-title">
+          <h2 id="runbooks-title">Runbook index</h2>
+          <p>Deployment and service recovery notes are available from the assistant.</p>
+          <a class="text-link" href="#widget-controls">Ask a question</a>
+        </section>
+        <section id="widget-controls" class="lifecycle" aria-labelledby="lifecycle-title">
+          <h2 id="lifecycle-title">Embedded support</h2>
+          <div class="actions">
+            <button id="destroy-primary" type="button">Remove assistant</button>
+            <button id="remount-primary" type="button">Attach assistant</button>
+            <button id="mount-secondary" type="button">Add another session</button>
+            <button id="destroy-secondary" type="button">Remove second session</button>
+          </div>
+          <output id="widget-count" aria-live="polite">0 sessions</output>
+        </section>
+      </article>
+      <div id="widget-mounts"></div>
+    </main>
+  </body>
+</html>

@@ -120,7 +120,7 @@ async def _reconcile_unknown_installs(bundle, jobs) -> None:
         # Presence in the catalog is the proof; persist the model so the model
         # page and /readyz can see what reconciliation just concluded.
         try:
-            await models.inspect_model(handle.model_ref)
+            await models.inspect_model(handle.model_ref, handle.target_id)
         except Exception:
             continue
         try:
@@ -290,7 +290,7 @@ async def _execute_model_install(bundle, jobs, job, cancelled) -> str:
             event="job.failed", diagnostic="model transfer failed",
         )
     try:
-        await models.inspect_model(handle.model_ref)
+        await models.inspect_model(handle.model_ref, handle.target_id)
     except Exception:
         return await _finish(
             jobs, job, JobState.FAILED, error_code="MODEL_CHANGED",
@@ -411,26 +411,27 @@ def _manifest(payload: dict[str, object]):  # type: ignore[no-untyped-def]
 
 
 def run_worker(container: Container, stop_signal: threading.Event) -> None:
-    async def loop() -> None:
-        while not stop_signal.is_set():
-            try:
-                worked = await run_once(container)
-            except Exception:  # noqa: BLE001 - one bad job must not kill the loop
-                # ``_execute_claimed_job`` handles APIError; anything else (a
-                # transport timeout in an adapter, an unexpected provider shape)
-                # used to escape and exit the whole worker, leaving every later
-                # job queued forever while the API process kept accepting work.
-                import logging
+    asyncio.run(_loop(container, stop_signal))
 
-                logging.getLogger("qa_service.worker").exception(
-                    "worker cycle failed; the job lease expires and it is retried"
-                )
-                await asyncio.sleep(1.0)
-                continue
-            if worked is None:
-                await asyncio.sleep(1.0)
 
-    asyncio.run(loop())
+async def _loop(container: Container, stop_signal: threading.Event) -> None:
+    while not stop_signal.is_set():
+        try:
+            worked = await run_once(container)
+        except Exception:  # noqa: BLE001 - one bad job must not kill the loop
+            # ``_execute_claimed_job`` handles APIError; anything else (a
+            # transport timeout in an adapter, an unexpected provider shape)
+            # used to escape and exit the whole worker, leaving every later
+            # job queued forever while the API process kept accepting work.
+            import logging
+
+            logging.getLogger("qa_service.worker").exception(
+                "worker cycle failed; the job lease expires and it is retried"
+            )
+            await asyncio.sleep(1.0)
+            continue
+        if worked is None:
+            await asyncio.sleep(1.0)
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -40,9 +40,7 @@ async def scaffold_scope(request: Request) -> AccessScope:
     list comes from the database, so a request body can never widen it.
     """
     container: Container = request.app.state.container
-    kb_ids = list(container.authorized_kb_ids)
-    if not kb_ids and container.settings.mode == "operational":
-        kb_ids = await _known_kb_ids(container)
+    kb_ids = await authorized_kb_ids(container)
     from qa_contracts.models import InferencePolicy
 
     profile_ids: list[str] = []
@@ -66,19 +64,74 @@ async def scaffold_scope(request: Request) -> AccessScope:
     )
 
 
+async def authorized_kb_ids(container: Container) -> list[str]:
+    """The KB ids this server grants the local operator.
+
+    ``container.authorized_kb_ids`` is the explicit server-side allow-list; when
+    it is empty the operational deployment defaults to every known base. A
+    scaffold build never opens the database, so it grants nothing and lets the
+    feature gate answer 501.
+    """
+    if container.settings.mode != "operational":
+        return []
+    explicit = list(container.authorized_kb_ids)
+    if explicit:
+        return explicit
+    return await _known_kb_ids(container)
+
+
 async def _known_kb_ids(container: Container) -> list[str]:
-    """Read the local operator's bases without failing an unopened database."""
+    """Read the local operator's bases without failing an unopened database.
+
+    Every page is followed: a single ``limit=200`` read silently dropped the
+    201st base from the operator's own scope, making it unsearchable forever.
+    """
     from .business import services
 
     try:
         services_bundle = await services(container)
     except Exception:
         return []
-    page = await services_bundle.knowledge.list(limit=200)
-    return [kb.kb_id for kb in page.items]
+    kb_ids: list[str] = []
+    cursor: str | None = None
+    while True:
+        page = await services_bundle.knowledge.list(limit=200, cursor=cursor)
+        kb_ids.extend(kb.kb_id for kb in page.items)
+        cursor = page.next_cursor
+        if not cursor:
+            return kb_ids
 
 
 ScopeDep = Annotated[AccessScope, Depends(scaffold_scope)]
+
+
+def require_kb_access(access: AccessScope, kb_id: str) -> None:
+    """Reject a management operation on a KB outside the server grant.
+
+    The caller runs this after the scaffold/DB gate (so scaffold answers 501)
+    and after the existence check (so a ghost id is 404). Only then does an
+    unlisted-but-existing KB become 403.
+    """
+    from qa_contracts.errors import PermissionDenied
+
+    if not isinstance(access, AccessScope) or kb_id not in access.kb_ids:
+        raise PermissionDenied("manage knowledge base")
+
+
+async def ensure_kb(container: Container, kb_id: str) -> object:
+    """Load a KB so a ghost id is ``NotFound`` before any authorization check.
+
+    Scaffold mode still answers 501 here: the feature gate must win over the
+    existence probe, exactly as it does for the rest of the route.
+    """
+    from qa_contracts.errors import FeatureNotImplemented
+
+    from .business import services
+
+    if container.settings.mode == "scaffold":
+        raise FeatureNotImplemented(container.settings.mode)
+    bundle = await services(container)
+    return await bundle.knowledge.get(kb_id)
 
 
 async def services_for(container: Container) -> BusinessServices:

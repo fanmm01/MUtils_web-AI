@@ -1,0 +1,21 @@
+{
+  "manifest": "Evaluation/fixtures/live-dataset/manifest-fusion.json",
+  "cases": "Evaluation/fixtures/live-dataset/cases-fusion.jsonl",
+  "qrels": "Evaluation/fixtures/live-dataset/qrels-fusion.json",
+  "split": "holdout",
+  "published_versions": {
+    "kb_2d50df1573a847788c57b3af1508d5d3": "ver_79bc7bd7d93e40bf929246cdc90083ed"
+  },
+  "mode": "fusion",
+  "policy": "local_only",
+  "selection_mode": "auto",
+  "profile_id": "profile_a25c949c461e4234bb0a62a1b28db136",
+  "base_url": "http://127.0.0.1:28771",
+  "recording": null,
+  "outdir": "artifacts/evaluation/live-rerun/fusion",
+  "report_id": "report_live_fusion_rerun",
+  "max_cases": 0,
+  "corpus_root": "Evaluation/fixtures/live-corpus",
+  "support_review": "artifacts/evaluation/live/support-review.json",
+  "_note": "Re-run prerequisite: rebuild the same KB/version on a fresh isolated instance (see docs/P4-A2执行清单.md). The fixture ids above are the ones the archived report used."
+}

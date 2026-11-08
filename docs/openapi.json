@@ -5446,6 +5446,16 @@
       "get": {
         "operationId": "readiness_readyz_get",
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Readiness"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -5544,7 +5554,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "not all probes passed"
           }
         },
         "summary": "Readiness",
@@ -14945,6 +14955,20 @@
             "required": true,
             "schema": {
               "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "merge",
+              "enum": [
+                "merge",
+                "mirror"
+              ],
+              "title": "Mode",
               "type": "string"
             }
           }

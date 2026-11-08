@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 
 from qa_contracts.answers import AskResponse
 from qa_contracts.operations import (
@@ -35,10 +35,17 @@ async def list_issues(
     query: Annotated[IssueQuery, Query()],
     container: ContainerDep,
     principal: PrincipalDep,
+    response: Response,
 ) -> list[Issue]:
     services = await services_for(container)
     assert services.feedback is not None
-    return await services.feedback.list(query, principal)
+    page = await services.feedback.list(query, principal)
+    # The response model is frozen as a bare list, so the cursor travels in a
+    # header instead of changing the schema. Without it the operator could only
+    # ever see the first page and would silently miss later issues.
+    if page.next_cursor:
+        response.headers["X-Next-Cursor"] = page.next_cursor
+    return page.items
 
 
 @router.get("/v1/issues/{issue_id}", response_model=Issue)

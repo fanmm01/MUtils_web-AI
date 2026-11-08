@@ -68,6 +68,13 @@ npm run test:e2e  # 当前固定临时端口，同一时刻只跑一个实例
 | `QA_DATA_DIR` | `var` | 运行数据目录；**仅显式迁移**创建数据库 |
 | `QA_ALLOWED_ORIGINS` | 空 | 逗号分隔；为空时禁用 CORS |
 | `QA_RUNTIME_TARGETS` | 空 | JSON 数组，服务端 allow-list；只含 `target_id`/`kind`/`display_name` |
+| `QA_RUNTIME_ENDPOINTS` | 空 | JSON 对象，`target_id` → 私有端点；只允许 allow-list 内的 Ollama target，本地 target 必须 loopback |
+| `QA_SOURCE_ROOTS` | 空 | JSON 对象，`root_id` → 绝对路径；导入只由服务端扫描，客户端不提交路径 |
+| `QA_CHUNK_TARGET_TOKENS` / `QA_CHUNK_OVERLAP_TOKENS` | 空 | 分块参数；**无隐式默认**，须由真实语料分析确定 |
+| `QA_VECTOR_DIMENSION` | 空 | 设置后才启用向量索引；留空为纯关键词快照 |
+| `QA_VECTOR_NORMALIZED` / `QA_VECTOR_PREPROCESSING` | `true` / `none` | 与嵌入模型文档一致 |
+| `QA_VECTOR_TRUNCATION_POLICY` / `QA_VECTOR_TRUNCATION_TOKENS` | `reject` / 空 | `truncate` 必须同时给 token 上限 |
+| `QA_UPLOAD_MAX_BYTES` | 209715200（200 MiB） | 单文件上传上限；与解析器上限保持同一口径 |
 | `QA_MAX_CANDIDATE_KBS` / `QA_MAX_SELECTED_KBS` / `QA_PROBE_TIMEOUT_MS` | 20 / 3 / 1500 | 选库限额 |
 
 `.env.example` 只有占位，不含凭据。

@@ -1,0 +1,38 @@
+[
+  {
+    "case_id": "live_install_steps",
+    "kb_id": "kb_6ac02d4e7c66480486629cb2a5d9177b",
+    "version_id": "ver_a8534e69a75a47a381237d627bab0dc9",
+    "revision_id": "rev_36947ae4908d4c688bddf2fd675aa876",
+    "chunk_id": "c1c9abcfb64ba7e04a26a83e16f4e8910f6a116a07bccde42fbaee67841b6c98",
+    "locator": {
+      "kind": "text_lines",
+      "start_line": 1,
+      "end_line": 9,
+      "page": null,
+      "sheet": null,
+      "cell_range": null,
+      "paragraph": null,
+      "heading": null
+    },
+    "document_key": "doc_install"
+  },
+  {
+    "case_id": "live_backup_before_restart",
+    "kb_id": "kb_6ac02d4e7c66480486629cb2a5d9177b",
+    "version_id": "ver_a8534e69a75a47a381237d627bab0dc9",
+    "revision_id": "rev_36947ae4908d4c688bddf2fd675aa876",
+    "chunk_id": "c1c9abcfb64ba7e04a26a83e16f4e8910f6a116a07bccde42fbaee67841b6c98",
+    "locator": {
+      "kind": "text_lines",
+      "start_line": 1,
+      "end_line": 9,
+      "page": null,
+      "sheet": null,
+      "cell_range": null,
+      "paragraph": null,
+      "heading": null
+    },
+    "document_key": "doc_install"
+  }
+]

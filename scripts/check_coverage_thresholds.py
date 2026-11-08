@@ -24,12 +24,32 @@ class Threshold:
     branch: float
 
 
+#: Production source roots the thresholds apply to. A coverage report contains
+#: test modules too; those are not product code and must never count toward a
+#: production threshold (or its failures). A file outside every root is
+#: reported as out-of-scope, not silently dropped.
+SOURCE_ROOTS: tuple[str, ...] = (
+    "Contracts/src/",
+    "Q&A_Assistant/src/",
+    "KBManagement/src/",
+    "Infrastructure/src/",
+    "ServiceAPI/src/",
+    "Clients/python/src/",
+    "Clients/cli/src/",
+    # P4-A2's evaluator is product code: it decides report metrics and gates.
+    "Evaluation/",
+)
+
+#: Test trees that may appear in a coverage run and are never product code.
+TEST_ROOTS: tuple[str, ...] = ("tests/", "Q&A_Assistant/tests/", "Evaluation/tests/")
+
 #: P4 Gate freeze (do not lower without a recorded ADR and a re-run).
 #: Key is a path prefix inside the coverage report; ``"*"`` is the fallback.
 THRESHOLDS: dict[str, Threshold] = {
     "Contracts/src": Threshold(line=0.98, branch=0.95),
     "Q&A_Assistant/src": Threshold(line=0.98, branch=0.95),
     "ServiceAPI/src/qa_service/routes": Threshold(line=0.98, branch=0.95),
+    "Evaluation": Threshold(line=0.98, branch=0.95),
     "ServiceAPI/src": Threshold(line=0.95, branch=0.90),
     "KBManagement/src": Threshold(line=0.95, branch=0.90),
     "Infrastructure/src": Threshold(line=0.95, branch=0.90),
@@ -102,6 +122,27 @@ def _threshold_for(filename: str) -> Threshold:
     return THRESHOLDS["*"]
 
 
+def _matches_root(filename: str, roots: tuple[str, ...]) -> bool:
+    """Match a report path against a repo-relative root, absolute or not."""
+    normalized = "/" + filename.lstrip("/")
+    return any(f"/{root}" in normalized for root in roots)
+
+
+def scope_of(filename: str) -> str:
+    """Classify a coverage row as ``product``, ``test`` or ``out_of_scope``.
+
+    Test modules are excluded because a production threshold cannot be met by
+    test helpers, and a low test-helper branch ratio must not be reported as a
+    product regression. Anything outside the declared source roots is surfaced
+    separately so a misconfig is visible instead of silently passing.
+    """
+    if _matches_root(filename, TEST_ROOTS):
+        return "test"
+    if _matches_root(filename, SOURCE_ROOTS):
+        return "product"
+    return "out_of_scope"
+
+
 def _excluded(filename: str) -> str | None:
     for prefix, reason in EXCLUSIONS.items():
         if filename.endswith(prefix):
@@ -114,6 +155,8 @@ def evaluate(rows: list[dict[str, object]]) -> list[str]:
     failures: list[str] = []
     for row in rows:
         filename = str(row["file"])
+        if scope_of(filename) != "product":
+            continue
         if _excluded(filename):
             continue
         threshold = _threshold_for(filename)
@@ -145,12 +188,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     rows = load_python_report(args.report)
     failures = evaluate(rows)
+    scopes = {"product": 0, "test": 0, "out_of_scope": 0}
+    for row in rows:
+        scopes[scope_of(str(row["file"]))] += 1
     if args.json:
         print(
             json.dumps(
                 {
                     "report": str(args.report),
                     "files": len(rows),
+                    "scopes": scopes,
+                    "source_roots": list(SOURCE_ROOTS),
+                    "test_roots": list(TEST_ROOTS),
                     "thresholds": {
                         key: {"line": value.line, "branch": value.branch}
                         for key, value in THRESHOLDS.items()
@@ -165,7 +214,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for failure in failures:
             print(failure)
-        print(f"{len(rows)} file(s); {len(failures)} threshold failure(s)")
+        print(
+            f"{len(rows)} file(s) "
+            f"({scopes['product']} product, {scopes['test']} test, "
+            f"{scopes['out_of_scope']} out of scope); "
+            f"{len(failures)} threshold failure(s)"
+        )
     return 1 if failures else 0
 
 

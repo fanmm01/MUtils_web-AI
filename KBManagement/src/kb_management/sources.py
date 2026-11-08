@@ -259,10 +259,15 @@ class UploadSource:
 
 
 class SourceService:
-    def __init__(self, *, sources: object) -> None:
+    def __init__(self, *, sources: object, knowledge: object | None = None) -> None:
         self._sources = sources
+        self._knowledge = knowledge
 
     async def register(self, req: Source) -> Source:
+        # A source must belong to a base that actually exists; otherwise the
+        # orphan blocks KB deletion and makes a never-created id unclearable.
+        if self._knowledge is not None:
+            await self._knowledge.get(req.kb_id)
         try:
             await self._sources.get(req.source_id)
         except NotFound:
@@ -273,6 +278,8 @@ class SourceService:
         return await self._sources.get(source_id)
 
     async def list(self, kb_id: str) -> list[Source]:
+        if self._knowledge is not None:
+            await self._knowledge.get(kb_id)
         return await self._sources.list(kb_id)
 
     async def update(self, source_id: str, req: Source) -> Source:

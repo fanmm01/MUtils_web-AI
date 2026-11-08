@@ -50,13 +50,20 @@ class ContentService:
         qa_pairs: object,
         builds: BuildQueue | None = None,
         store: object | None = None,
+        knowledge: object | None = None,
     ) -> None:
         self._content = content
         self._qa = qa_pairs
         self._builds = builds
         self._store = store
+        self._knowledge = knowledge
         if builds is not None and store is None:
             raise ValueError("a synchronous content rebuild requires a transaction store")
+
+    async def _require_kb(self, kb_id: str) -> None:
+        """A missing base must be a 404, not an empty (but successful) list."""
+        if self._knowledge is not None:
+            await self._knowledge.get(kb_id)
 
     @asynccontextmanager
     async def _transaction(self) -> AsyncIterator[None]:
@@ -104,6 +111,10 @@ class ContentService:
                 identity, revision, req.expected_revision_id,
                 kb_id=req.kb_id, title=req.title,
             )
+            # Rebuild inside the transaction on purpose: a rebuild failure must
+            # not leave a committed edit that the client was told failed. The
+            # cost (holding the write lock while embedding) is a known G5 limit,
+            # documented in the A1 checklist.
             return await self._receipt(req.kb_id, identity)
 
     async def get(self, document_id: str, revision_id: str | None = None) -> DocumentDetail:
@@ -115,6 +126,7 @@ class ContentService:
     async def list(
         self, kb_id: str, limit: int = 50, cursor: str | None = None
     ) -> Page[Document]:
+        await self._require_kb(kb_id)
         return await self._content.list(kb_id, limit, cursor)
 
     async def delete(self, document_id: str, expected_revision: str | None) -> ChangeReceipt:
@@ -179,6 +191,7 @@ class ContentService:
     async def list_qa(
         self, kb_id: str, limit: int = 50, cursor: str | None = None
     ) -> Page[QAPair]:
+        await self._require_kb(kb_id)
         return await self._qa.list(kb_id, limit, cursor)
 
     async def delete_qa(self, qa_id: str, expected_revision: str | None) -> ChangeReceipt:

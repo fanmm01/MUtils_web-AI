@@ -21,7 +21,7 @@ from qa_contracts.knowledge import (
     UpdateKB,
 )
 
-from ..deps import ContainerDep, services_for
+from ..deps import ContainerDep, ScopeDep, ensure_kb, require_kb_access, services_for
 
 router = APIRouter(prefix="/v1/kbs", tags=["knowledge"])
 
@@ -46,31 +46,39 @@ async def list_kbs(
 async def get_kb(kb_id: str, container: ContainerDep) -> KnowledgeBase:
     services = await services_for(container)
     return await services.knowledge.get(kb_id)
-
-
 @router.patch("/{kb_id}", response_model=KnowledgeBase)
 async def update_kb(
     kb_id: str,
     body: UpdateKB,
     container: ContainerDep,
+    scope: ScopeDep,
     expected_etag: str | None = None,
 ) -> KnowledgeBase:
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     return await services.knowledge.update(kb_id, body, expected_etag)
 
 
 @router.delete("/{kb_id}", status_code=202)
 async def delete_kb(
-    kb_id: str, container: ContainerDep, expected_etag: str | None = None
+    kb_id: str,
+    container: ContainerDep,
+    scope: ScopeDep,
+    expected_etag: str | None = None,
 ) -> None:
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     await services.knowledge.delete(kb_id, expected_etag)
 
 
 @router.post("/{kb_id}/publish", response_model=KnowledgeBase)
 async def publish_kb(
-    kb_id: str, body: PublishRequest, container: ContainerDep
+    kb_id: str, body: PublishRequest, container: ContainerDep, scope: ScopeDep
 ) -> KnowledgeBase:
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
     services = await services_for(container)
     versions = await services.versions.list(kb_id)
     candidates = [

@@ -57,7 +57,8 @@
   width: 380px;
   max-width: calc(100vw - 40px);
   height: 560px;
-  max-height: calc(100vh - 120px);
+  max-height: calc(100dvh - 120px);
+  min-height: 280px;
   border: 1px solid var(--qa-border);
   border-radius: 12px;
   background: var(--qa-surface);
@@ -211,6 +212,66 @@
   background: var(--qa-warn-bg);
 }
 
+.qa-turn {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--qa-border);
+  border-radius: 6px;
+}
+
+.qa-answer-meta {
+  margin: 0;
+  color: var(--qa-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.qa-citation-detail {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) minmax(0, 1fr);
+  gap: 2px 8px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.qa-citation-detail dt { color: var(--qa-muted); }
+.qa-citation-detail dd { margin: 0; }
+.qa-detail-error { color: #9d2929; }
+
+.qa-link,
+.qa-feedback button {
+  min-height: 36px;
+  padding: 5px 8px;
+  border: 1px solid var(--qa-border);
+  border-radius: 4px;
+  background: var(--qa-surface);
+  color: var(--qa-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.qa-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.qa-cancel:focus-visible,
+.qa-link:focus-visible,
+.qa-feedback button:focus-visible,
+.qa-scope select:focus-visible {
+  outline: 3px solid #d2691e;
+  outline-offset: 2px;
+}
+
+.qa-message-refusal {
+  border: 1px solid var(--qa-warn-border);
+  background: var(--qa-warn-bg);
+}
+
 .qa-cancel {
   border: 1px solid #cbd5e1;
   background: #fff;
@@ -282,8 +343,12 @@
 .qa-launcher:focus-visible,
 .qa-close:focus-visible,
 .qa-send:focus-visible,
+.qa-cancel:focus-visible,
+.qa-link:focus-visible,
+.qa-feedback button:focus-visible,
 .qa-input:focus-visible,
-.qa-scope input:focus-visible {
+.qa-scope input:focus-visible,
+.qa-scope select:focus-visible {
   outline: 3px solid #f5a623;
   outline-offset: 2px;
 }

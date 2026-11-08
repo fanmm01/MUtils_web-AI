@@ -1310,17 +1310,26 @@ class SQLiteModelRepository:
             clauses.append("model_id > ?")
             params.append(query.cursor)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        # Verified roles live inside the model_ref JSON, so the role filter runs
+        # in Python over the full ordered candidate set. Filtering only one SQL
+        # page after LIMIT returned ``[]`` with no cursor even when matching
+        # models existed further on. The candidate set is the local catalog
+        # (bounded by installed models), so reading it before slicing is safe.
         rows = await self._store.fetchall(
-            f"SELECT model_id, model_ref FROM model_refs{where} ORDER BY model_id LIMIT ?",
-            (*params, query.limit + 1),
+            f"SELECT model_id, model_ref FROM model_refs{where} ORDER BY model_id",
+            tuple(params),
         )
-        values = [ModelRef.model_validate_json(row["model_ref"]) for row in rows[: query.limit]]
-        if query.role is not None:
-            values = [model for model in values if query.role in model.verified_roles]
-        return Page(
-            items=values,
-            next_cursor=values[-1].model_id if len(rows) > query.limit and values else None,
+        wanted_role = getattr(query, "role", None)
+        matched = [
+            model
+            for model in (ModelRef.model_validate_json(row["model_ref"]) for row in rows)
+            if wanted_role is None or wanted_role in model.verified_roles
+        ]
+        values = matched[: query.limit]
+        next_cursor = (
+            values[-1].model_id if len(matched) > query.limit and values else None
         )
+        return Page(items=values, next_cursor=next_cursor)
 
     async def save_model(self, model: ModelRef) -> None:
         await self._store.execute(
@@ -2174,6 +2183,13 @@ class SQLiteConversationRepository:
             (principal_id, key),
         )
         return self._answer(row) if row is not None else None
+
+    async def request_hash_for(self, answer_id: ID) -> str | None:
+        """The hash the answer was accepted with; ``Answer`` never exposes it."""
+        row = await self._store.fetchone(
+            "SELECT request_hash FROM answers WHERE answer_id = ?", (answer_id,)
+        )
+        return row["request_hash"] if row is not None else None
 
     async def list_turns(self, session_id: ID) -> list[Any]:
         from qa_contracts.answers import PinnedTurn, Turn
