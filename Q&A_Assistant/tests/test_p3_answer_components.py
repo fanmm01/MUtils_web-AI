@@ -181,8 +181,10 @@ def _pinned_search_call(question: str = "database connection pool configuration"
     )
 
 
-def _pinned_answer_call() -> tuple[PinnedAnswerCall, RoleBinding]:
-    search_call, role_binding = _pinned_search_call()
+def _pinned_answer_call(
+    question: str = "database connection pool configuration",
+) -> tuple[PinnedAnswerCall, RoleBinding]:
+    search_call, role_binding = _pinned_search_call(question)
     access = search_call.context.access
     request = PinnedRequestContext(
         session_id="session1",
@@ -615,3 +617,72 @@ def test_carry_policy_never_returns_legacy_answers_to_generation() -> None:
     )
 
     assert filtered == []
+
+
+@pytest.mark.asyncio
+async def test_evidence_rejects_an_unrelated_sentence_sharing_a_verb() -> None:
+    """A shared verb (申请) must not make an unrelated sentence look supported."""
+    question = "如何申请一本中国护照"
+    chunk = _chunk(text="若需正式申请或犯罪学来找到可靠来源").model_copy(
+        update={"chunk_id": "chunk-unrelated", "revision_id": "revision-unrelated"}
+    )
+    reader = EvidenceReader([chunk])
+    guard = EvidenceGuard(snapshots=reader, support_checker=SupportingChecker())
+    call, binding = _pinned_answer_call(question)
+    decision = await guard.check_retrieval(
+        [_hit(chunk)], question, binding, reader, _pinned_search_call(question)[0]
+    )
+
+    assert decision.sufficient is False
+    assert decision.reason == "insufficient_keyword_overlap"
+
+
+@pytest.mark.asyncio
+async def test_evidence_accepts_a_chinese_paraphrase_with_shared_terms() -> None:
+    question = "如何申请一本中国护照"
+    chunk = _chunk(text="护照申请需要本人到场，携带身份证。").model_copy(
+        update={"chunk_id": "chunk-related", "revision_id": "revision-related"}
+    )
+    reader = EvidenceReader([chunk])
+    guard = EvidenceGuard(snapshots=reader, support_checker=SupportingChecker())
+    call, binding = _pinned_answer_call(question)
+    decision = await guard.check_retrieval(
+        [_hit(chunk)], question, binding, reader, _pinned_search_call(question)[0]
+    )
+
+    assert decision.sufficient is True
+    assert decision.reason == "retrieved_evidence"
+
+
+@pytest.mark.asyncio
+async def test_evidence_requires_the_question_focus_not_just_a_shared_clause() -> None:
+    """Sharing 重启服务 does not answer "需要注意什么"."""
+    question = "重启服务前需要注意什么？"
+    chunk = _chunk(text="安装完成后重启服务。").model_copy(
+        update={"chunk_id": "chunk-no-caution", "revision_id": "revision-no-caution"}
+    )
+    reader = EvidenceReader([chunk])
+    guard = EvidenceGuard(snapshots=reader, support_checker=SupportingChecker())
+    call, binding = _pinned_answer_call(question)
+    decision = await guard.check_retrieval(
+        [_hit(chunk)], question, binding, reader, _pinned_search_call(question)[0]
+    )
+
+    assert decision.sufficient is False
+    assert decision.reason == "question_focus_not_covered"
+
+
+@pytest.mark.asyncio
+async def test_evidence_accepts_a_question_whose_focus_is_covered() -> None:
+    question = "重启服务前需要注意什么？"
+    chunk = _chunk(text="重启服务前需注意：先备份配置。").model_copy(
+        update={"chunk_id": "chunk-caution", "revision_id": "revision-caution"}
+    )
+    reader = EvidenceReader([chunk])
+    guard = EvidenceGuard(snapshots=reader, support_checker=SupportingChecker())
+    call, binding = _pinned_answer_call(question)
+    decision = await guard.check_retrieval(
+        [_hit(chunk)], question, binding, reader, _pinned_search_call(question)[0]
+    )
+
+    assert decision.sufficient is True

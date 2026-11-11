@@ -12,6 +12,11 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "build": "npm run build --workspaces --if-present",
     "test:scaffold": "npm run test:scaffold --workspaces --if-present",
-    "test:e2e": "npm run test:e2e --workspaces --if-present"
+    "test:e2e": "npm run test:e2e --workspaces --if-present",
+    "test:coverage": "npm run test:coverage -w @qa/webui",
+    "check:ts-coverage": "python scripts/check_ts_coverage_thresholds.py artifacts/coverage/ts/coverage-final.json"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "5.1.0"
   }
 }

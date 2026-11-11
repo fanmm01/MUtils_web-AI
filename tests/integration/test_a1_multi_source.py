@@ -1286,6 +1286,77 @@ async def test_upload_finish_is_idempotent(tmp_path: Path) -> None:
         first = await source.finish(batch.batch_id)
         second = await source.finish(batch.batch_id)
         assert first == second
-        assert second.complete is True
+        # A client upload can never claim full coverage (§3.3): the client
+        # chooses which files to send, so an omitted file is not a deletion.
+        assert first.complete is False
+        assert first.scan_scope == "partial"
+    finally:
+        await bundle["store"].close()
+
+
+async def test_a_partial_upload_never_authorizes_a_mirror_deletion(tmp_path: Path) -> None:
+    """Re-sending only one of two files must not delete the other via mirror."""
+    import io
+
+    from kb_management.indexing import ChangePlanner
+    from kb_management.sources import UploadSource
+    from qa_infrastructure.repositories import SQLiteUploadRepository
+
+    root = tmp_path / "corpus"
+    root.mkdir()
+    bundle = await _wired(tmp_path, root)
+    source = UploadSource(
+        blobs=object(),
+        uploads=SQLiteUploadRepository(bundle["store"]),
+        sources=bundle["sources"],
+        upload_root=tmp_path / "var" / "uploads",
+    )
+    try:
+        await bundle["source_repo"].put(
+            Source(
+                source_id="up_mirror", kb_id=bundle["kb"].kb_id, kind="upload",
+                display_name="u", revision="r1",
+            ),
+            None,
+        )
+        files = {"a.md": b"# A", "b.md": b"# B"}
+        baseline_batch = await source.begin(
+            UploadManifest.model_validate(
+                {
+                    "source_id": "up_mirror",
+                    "files": [
+                        {
+                            "relative_path": path,
+                            "digest": hashlib.sha256(payload).hexdigest(),
+                            "size": len(payload),
+                        }
+                        for path, payload in files.items()
+                    ],
+                }
+            )
+        )
+        for path, payload in files.items():
+            await source.write(baseline_batch.batch_id, path, io.BytesIO(payload))
+        baseline = await source.finish(baseline_batch.batch_id)
+        assert {entry.relative_path for entry in baseline.files} == {"a.md", "b.md"}
+
+        # Only a.md is re-sent; b.md simply was not uploaded this time.
+        partial_batch = await source.begin(
+            UploadManifest.model_validate(
+                {
+                    "source_id": "up_mirror",
+                    "files": [{
+                        "relative_path": "a.md",
+                        "digest": hashlib.sha256(files["a.md"]).hexdigest(),
+                        "size": len(files["a.md"]),
+                    }],
+                }
+            )
+        )
+        await source.write(partial_batch.batch_id, "a.md", io.BytesIO(files["a.md"]))
+        partial = await source.finish(partial_batch.batch_id)
+        assert partial.complete is False
+        change = ChangePlanner.diff(baseline, partial, mode="mirror")
+        assert change.removed == [], "an upload omission is not a proven deletion"
     finally:
         await bundle["store"].close()

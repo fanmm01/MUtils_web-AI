@@ -18,6 +18,7 @@ from Evaluation.metrics import (
     refusal_metrics,
     selection_precision_recall,
 )
+from Evaluation.provenance import RunProvenance
 from qa_contracts.evaluation import (
     EvaluationCaseResult,
     EvaluationDataset,
@@ -50,9 +51,12 @@ class Observation:
     notes: str = ""
     human_reviewed_citations: int = 0
     human_supported_citations: int = 0
+    human_review_type: str = ""
     model_digests: tuple[str, ...] = ()
     profile_revision: str | None = None
     cited_evidence: tuple[RetrievedEvidence, ...] = ()
+    #: Server-issued receipt observed for this case, if the server provides one.
+    retrieval_receipt: Any | None = None
 
 
 def _identity(item: RetrievedEvidence) -> tuple[str, str, str, str]:
@@ -197,92 +201,198 @@ def summarize(
     }
 
 
-def load_support_review(path: Path) -> dict[str, tuple[int, int]]:
-    """Read a recorded human per-sentence support review.
+def _review_citations(observation: Observation) -> list[list[str]]:
+    return [list(row) for row in sorted({_identity(item) for item in observation.cited_evidence})]
 
-    The file is an operator artifact, not something the evaluator can derive:
-    ``{"reviewed_by": "...", "cases": {"<case_id>": {"sentences": 6,
-    "supported": 6}}}``. A case may only claim review when supported<=sentences,
-    and any case missing from the file stays un-reviewed.
+
+def load_support_review(path: Path) -> dict[str, Any]:
+    """Validate an independently recorded review against immutable identities.
+
+    A legacy case-id-only review is never accepted: its scores could be reused
+    after the answer, model or cited evidence changed (review E3).
     """
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not str(payload.get("reviewed_by", "")).strip():
         raise ValueError("support review must name the reviewer")
+    if payload.get("review_type") not in {"owner_self_check", "independent_blind"}:
+        raise ValueError("support review must declare its review_type")
+    dataset = payload.get("dataset")
+    if not isinstance(dataset, dict) or any(
+        not isinstance(dataset.get(key), str) or not dataset[key].startswith("sha256:")
+        for key in ("manifest_hash", "cases_hash", "qrels_hash")
+    ):
+        raise ValueError("support review requires immutable dataset hashes")
     cases = payload.get("cases")
     if not isinstance(cases, dict):
         raise ValueError("support review must contain a cases mapping")
-    result: dict[str, tuple[int, int]] = {}
     for case_id, entry in cases.items():
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError("support review case_id must be nonempty")
         if not isinstance(entry, dict):
             raise ValueError(f"{case_id}: review entry must be an object")
         sentences, supported = entry.get("sentences"), entry.get("supported")
-        if not isinstance(sentences, int) or not isinstance(supported, int):
+        # ``bool`` is an ``int`` subclass but never a sentence count (review E4).
+        if type(sentences) is not int or type(supported) is not int:
             raise ValueError(f"{case_id}: sentence and support counts must be integers")
         if sentences < 0 or supported < 0 or supported > sentences:
             raise ValueError(f"{case_id}: supported cannot exceed reviewed sentences")
-        result[str(case_id)] = (sentences, supported)
-    return result
+        digest = entry.get("answer_digest")
+        if digest is not None and not (isinstance(digest, str) and digest.startswith("sha256:")):
+            raise ValueError(f"{case_id}: invalid answer digest")
+        citations, models = entry.get("citations"), entry.get("model_digests")
+        if not isinstance(citations, list) or not isinstance(models, list):
+            raise ValueError(f"{case_id}: review requires citation and model identities")
+        if any(
+            not isinstance(row, list)
+            or len(row) != 4
+            or any(not isinstance(item, str) or not item for item in row)
+            for row in citations
+        ):
+            raise ValueError(f"{case_id}: invalid citation identity")
+        if any(not isinstance(item, str) or not item.startswith("sha256:") for item in models):
+            raise ValueError(f"{case_id}: invalid model identity")
+        if entry.get("profile_revision") is not None and not isinstance(
+            entry["profile_revision"], str
+        ):
+            raise ValueError(f"{case_id}: invalid profile revision")
+    return payload
 
 
 def apply_support_review(
-    observations: list[Observation], review: dict[str, tuple[int, int]]
+    observations: list[Observation],
+    review: dict[str, Any],
+    *,
+    dataset_manifest_hash: str,
+    dataset_cases_hash: str,
+    dataset_qrels_hash: str | None,
 ) -> list[Observation]:
-    """Attach recorded human support results; never invent them."""
-    unknown = set(review) - {o.case.case_id for o in observations}
+    """Attach only scores whose dataset, answer and model identity all match."""
+    if not isinstance(review, dict) or not isinstance(review.get("dataset"), dict):
+        raise ValueError("legacy case-id-only support reviews cannot be reused")
+    expected = {
+        "manifest_hash": dataset_manifest_hash,
+        "cases_hash": dataset_cases_hash,
+        "qrels_hash": dataset_qrels_hash,
+    }
+    if review["dataset"] != expected:
+        raise ValueError("support review dataset identity differs from this run")
+    cases = review.get("cases")
+    if not isinstance(cases, dict):
+        raise ValueError("support review must contain a cases mapping")
+    unknown = set(cases) - {o.case.case_id for o in observations}
     if unknown:
         raise ValueError(f"support review names unexecuted cases: {sorted(unknown)}")
-    return [
-        replace(
-            o,
-            human_reviewed_citations=review.get(o.case.case_id, (0, 0))[0],
-            human_supported_citations=review.get(o.case.case_id, (0, 0))[1],
+    result: list[Observation] = []
+    for observation in observations:
+        entry = cases.get(observation.case.case_id)
+        if entry is None:
+            result.append(observation)
+            continue
+        if (
+            entry.get("answer_digest") != observation.answer_digest
+            or entry.get("citations") != _review_citations(observation)
+            or entry.get("model_digests") != sorted(observation.model_digests)
+            or entry.get("profile_revision") != observation.profile_revision
+        ):
+            raise ValueError(
+                f"{observation.case.case_id}: support review answer, citation or model"
+                " identity changed"
+            )
+        result.append(
+            replace(
+                observation,
+                human_reviewed_citations=entry["sentences"],
+                human_supported_citations=entry["supported"],
+                human_review_type=review.get("review_type", ""),
+            )
         )
-        for o in observations
-    ]
+    return result
 
 
-def _run_fingerprint(report: EvaluationReport) -> str:
-    """Hash the observed run, so relabelling one report cannot pass two runs off."""
-    payload = [
-        {
-            "case_id": case.case_id,
-            "retrieved": [
-                [item.kb_id, item.version_id, item.revision_id, item.chunk_id]
-                for item in case.retrieved
-            ],
-            "citation_ids": list(case.citation_ids),
-            "refused": case.refused,
-            "answer_digest": case.answer_digest,
-            "answer_chars": case.answer_chars,
-            "failure": case.failure_category.value,
-        }
-        for case in report.cases
-    ]
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+def _report_digest(report: EvaluationReport) -> str:
+    """Bind a run provenance sidecar to the complete serialized report."""
     import hashlib
 
-    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+    content = json.dumps(
+        report.model_dump(mode="json"),
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def compare_ablations(reports: list[EvaluationReport]) -> dict[str, Any]:
-    """Compare one-variable-at-a-time retrieval runs; refuse relabelled duplicates.
+def _assert_receipt_matches_observations(
+    report: EvaluationReport, provenance: RunProvenance
+) -> None:
+    """A receipt must agree with facts the report can be checked against.
 
-    Every report must cover the same dataset hashes, published versions, model
-    digests and profile revisions. Only ``scope.mode`` may differ, so a caller
-    cannot present the same search twice under two retrieval names. Because the
-    mode label alone is attacker-controlled, identical *observed runs* are also
-    rejected: relabelling one report leaves its evidence and answers unchanged.
+    The receipt says "keyword ran with no vectors"; the observed run must then
+    show no vector fingerprint. Claiming fusion without a fingerprint, or
+    reranking without a reranker binding, is a contradiction even if the
+    receipt's own ``config_hash`` is internally consistent.
+    """
+    declared = provenance.retrieval_config
+    fingerprints = declared.get("embedding_fingerprints") or []
+    rerank_enabled = bool(declared.get("rerank_enabled"))
+    rerank_digest = declared.get("rerank_model_digest")
+    observed_fingerprints = set(report.scope.embedding_fingerprints)
+
+    if fingerprints and not set(fingerprints) <= observed_fingerprints:
+        raise ValueError("receipt declares embedding fingerprints the report never observed")
+    if not fingerprints and observed_fingerprints:
+        raise ValueError("report observed vector fingerprints but the receipt declares none")
+    if rerank_enabled:
+        if not rerank_digest:
+            raise ValueError("reranking receipt requires a reranker model digest")
+        if not report.scope.model_digests or any(
+            not str(digest).startswith("sha256:") for digest in report.scope.model_digests
+        ):
+            raise ValueError("reranking receipt requires observed model digests")
+    elif rerank_digest:
+        raise ValueError("receipt names a reranker while reranking is disabled")
+
+
+def _observation_signature(report: EvaluationReport) -> tuple[object, ...]:
+    """Per-case observed retrieval/answer outcome, ignoring summary formatting."""
+    return tuple(
+        (
+            case.case_id,
+            tuple(
+                sorted((r.kb_id, r.version_id, r.revision_id, r.chunk_id) for r in case.retrieved)
+            ),
+            tuple(sorted(case.citation_ids)),
+            case.refused,
+            case.failure_category.value,
+            case.answer_digest,
+        )
+        for case in report.cases
+    )
+
+
+def compare_ablations(
+    reports: list[EvaluationReport], *, provenances: list[RunProvenance] | None = None
+) -> dict[str, Any]:
+    """Compare retrieval modes on identical inputs; never certify by label alone.
+
+    Provenance travels *with* a report, so it is a caller-supplied declaration,
+    not a trusted root. Two layers are kept separate:
+
+    * unverified (today): a server-issued run receipt does not exist, so equal
+      observations across differently labelled arms are rejected as a relabelled
+      duplicate, and genuinely different observations are returned marked
+      ``provenance_verified: False`` -- usable as an observation, not as proof
+      that the modes were really different.
+    * verified (BLOCKED): only a server-signed receipt could establish that two
+      equal-observation arms were independent zero-gain runs.
     """
     if len(reports) < 2:
         raise ValueError("ablation comparison requires at least two runs")
     modes = [report.scope.mode for report in reports]
     if len(set(modes)) != len(modes):
         raise ValueError("each ablation run must use a distinct retrieval mode")
-    fingerprints = [_run_fingerprint(report) for report in reports]
-    if len(set(fingerprints)) != len(fingerprints):
-        raise ValueError(
-            "ablation runs have identical observations; a relabelled report is not a run"
-        )
+    if provenances is not None and len(provenances) != len(reports):
+        raise ValueError("every report needs exactly one provenance record")
     first = reports[0]
     for report in reports[1:]:
         if (
@@ -299,8 +409,95 @@ def compare_ablations(reports: list[EvaluationReport]) -> dict[str, Any]:
             raise ValueError("ablation runs must pin identical model digests")
         if report.scope.profile_revisions != first.scope.profile_revisions:
             raise ValueError("ablation runs must pin identical profile revisions")
+
+    signatures = [_observation_signature(report) for report in reports]
+    identical = len(set(signatures)) == 1
+    if provenances is None:
+        raise ValueError(
+            "ablation requires a provenance sidecar for every report; without one,"
+            " differently labelled copies cannot be distinguished from separate runs"
+        )
+    for report, prov in zip(reports, provenances, strict=True):
+        if prov.report_digest != _report_digest(report):
+            raise ValueError("run provenance does not match report contents")
+        if prov.pinned_versions != report.scope.published_versions or (
+            prov.dataset_manifest_hash,
+            prov.dataset_cases_hash,
+            prov.dataset_qrels_hash,
+        ) != (report.dataset.manifest_hash, report.dataset.cases_hash, report.dataset.qrels_hash):
+            raise ValueError("run provenance does not match report dataset or published versions")
+        if (prov.source == "live_http") != report.environment.live:
+            raise ValueError("run provenance source does not match report environment")
+    if len({prov.run_id for prov in provenances}) != len(provenances):
+        raise ValueError("ablation arms must have distinct run identities")
+    # A receipt is the only server-authenticated evidence of the mode. It must
+    # exist, round-trip the contract, agree with the report's own label, and be
+    # consistent with the observable facts of the run (scope vector refs,
+    # binding roles). A bare "server_reported" string proves nothing.
+    verified = all(
+        prov.mode_verification == "server_reported"
+        and prov.retrieval_receipt_id
+        and prov.retrieval_receipt_id != "unused"
+        for prov in provenances
+    )
+    receipt_ids = [prov.retrieval_receipt_id for prov in provenances if prov.retrieval_receipt_id]
+    if len(set(receipt_ids)) != len(receipt_ids):
+        raise ValueError("ablation arms must not reuse one server receipt")
+    for report, prov in zip(reports, provenances, strict=True):
+        if prov.retrieval_receipt_id is None:
+            # An unverified arm makes no claim, so there is nothing to cross-check.
+            # It may still be compared as a layer-1 observation (below).
+            continue
+        if prov.retrieval_mode != report.scope.mode:
+            raise ValueError("server receipt mode disagrees with the report's declared mode")
+        _assert_receipt_matches_observations(report, prov)
+    if identical:
+        # Without an unforgeable receipt, equal observations cannot distinguish
+        # two real retrieval modes from one run relabelled twice.
+        raise ValueError(
+            "relabelled duplicate: identical observations with self-declared or"
+            " unverified provenance cannot prove distinct retrieval modes"
+        )
+    # Zero gain is legitimate only when the arms differ observably but every
+    # reported metric lands on the same value; identical observations are not a
+    # measurement at all (rejected above).
+    metric_keys = (
+        "positive_recall",
+        "mrr_at_10",
+        "ndcg_at_10",
+        "required_kb_recall",
+        "citation_mechanical_validity",
+        "refusal_accuracy",
+    )
+    same_metrics = all(
+        getattr(report.summary, key) == getattr(first.summary, key)
+        for key in metric_keys
+        for report in reports[1:]
+    )
+    zero_gain = (
+        {
+            "status": "zero_gain_observation",
+            "arms": [report.scope.mode for report in reports],
+            "provenance_verified": verified,
+            "counts_toward_ablation": False,
+            "note": "distinct observations, identical aggregate metrics",
+        }
+        if same_metrics
+        else None
+    )
     return {
         "modes": modes,
+        "provenance_verified": verified,
+        "not_a_verified_ablation": not verified,
+        "ablation_verification": (
+            "verified by server retrieval receipts"
+            if verified
+            else "blocked: no server-issued run receipt exists"
+        ),
+        "retrieval_receipts": {
+            mode: prov.retrieval_receipt_id for mode, prov in zip(modes, provenances, strict=True)
+        },
+        "zero_gain_observation": zero_gain,
         "runs": {
             report.scope.mode: {
                 "recall_at_10": (
@@ -316,7 +513,9 @@ def compare_ablations(reports: list[EvaluationReport]) -> dict[str, Any]:
             }
             for report in reports
         },
-        "run_fingerprints": dict(zip(modes, fingerprints, strict=True)),
+        "run_fingerprints": {
+            mode: prov.fingerprint() for mode, prov in zip(modes, provenances, strict=True)
+        },
         "deltas_vs": first.scope.mode,
         "metrics_not_comparable": [
             "latency_p50_ms",
@@ -408,6 +607,66 @@ def _all_strings(value: object) -> str:
     return ""
 
 
+#: Only the evaluator's own fixed enum values are exempt from the value scan.
+#: A field *name* is never sufficient: ``extras`` is caller-controlled, so
+#: ``extras={"status": "Bearer ..."}`` must still be rejected (review 5e).
+_ENUM_VALUES = frozenset(
+    {
+        "keyword",
+        "vector",
+        "fusion",
+        "fusion_rerank",
+        "resolved",
+        "no_match",
+        "needs_clarification",
+        "pending",
+        "completed",
+        "refused",
+        "failed",
+        "cancelled",
+        "none",
+        "routing",
+        "keyword_recall",
+        "vector_recall",
+        "rerank",
+        "generation",
+        "support",
+        "citation",
+        "refusal",
+        "runtime",
+        "authorization",
+        "local_only",
+        "configured",
+        "local",
+        "configured_remote",
+        "tuning",
+        "holdout",
+        "smoke",
+        "unverified",
+        "server_reported",
+        "not_applicable",
+        "owner_self_check",
+        "independent_blind",
+    }
+)
+
+
+def _non_enum_strings(value: object) -> str:
+    """Flatten strings, dropping only values that are exact known enum members.
+
+    Skipping by *field name* let a caller hide a credential in ``extras.status``;
+    skipping by value keeps the legitimate ``failure_category="authorization"``
+    writable without exempting arbitrary text.
+    """
+    if isinstance(value, dict):
+        return "\n".join(_non_enum_strings(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return "\n".join(_non_enum_strings(item) for item in value)
+    if isinstance(value, str):
+        return "" if value in _ENUM_VALUES else value
+    return ""
+
+
 def write_report(
     report: EvaluationReport,
     extras: dict[str, Any],
@@ -423,19 +682,33 @@ def write_report(
     """
     import re
 
-    outdir.mkdir(parents=True, exist_ok=True)
     json_path, md_path = outdir / "report.json", outdir / "report.md"
+    provenance_path = outdir / "provenance.json"
     payload = report.model_dump(mode="json")
-    forbidden = re.compile(
-        r"(api[_-]?key|password|credential|authorization|bearer\s|\btoken\b)", re.I
-    )
-    if any(forbidden.search(str(key)) for key in extras) or any(
-        forbidden.search(str(key)) for key in payload
+    forbidden_key = re.compile(r"(?:api[_-]?key|password|credential|authorization|token)", re.I)
+    if any(forbidden_key.search(str(key)) for key in extras) or any(
+        forbidden_key.search(str(key)) for key in payload
     ):
         raise ValueError("unsafe report field")
-    # Secrets can arrive as *values* too (notes, answers, questions): the key-name
-    # check above cannot see them. Scan every string value, not just field names.
-    if forbidden.search(_all_strings(payload)) or forbidden.search(_all_strings(extras)):
+    # Only recognizable credential *shapes* are secrets: an ordinary question
+    # containing "password" and the authorization enum stay writable, while a
+    # token in any value (including caller-provided extras) is rejected. A bare
+    # 20+ char token must contain a non-hex letter and must not be one of the
+    # evaluator's own identifiers (run id, source label, digest).
+    credential = re.compile(
+        r"(?:Bearer\s+\S{6,}"
+        r"|(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential)"
+        r"\s*(?:[:=]|\s+is\s+)\s*\S{6,}"
+        r"|(?:sk|ghp|gho|github_pat|xox[abp])[_-][A-Za-z0-9_-]{10,}"
+        r"|(?<![A-Za-z0-9_-])"
+        r"(?!(?:run_|recorded_fixture|live_http|sha256:|ver_|kb_|rev_|doc_|chunk_|receipt_|answer_|session_|profile_|job_|issue_|feedback_|binding_|segment_|generation_|call_|discovery_|scope_|preview_)[A-Za-z0-9_:.-]*)"
+        r"(?=[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-]))"
+        r"(?=[A-Za-z0-9_-]*[g-zG-Z_-])[A-Za-z0-9_-]{20,})",
+        re.I,
+    )
+    if credential.search(_non_enum_strings(payload)) or credential.search(
+        _non_enum_strings(extras)
+    ):
         raise ValueError("report values contain a credential-like secret")
     # An opt-in quotation is not a license to publish raw source text in a report.
     if any(item.get("quote") for case in payload["cases"] for item in case["retrieved"]):
@@ -449,29 +722,64 @@ def write_report(
         raise ValueError("live report must pin its model digests")
     if report.environment.live and identity_status == "not_invoked" and report.scope.model_digests:
         raise ValueError("a run with no model call cannot pin model digests")
-    if json_path.exists() or md_path.exists():
+    if json_path.exists() or md_path.exists() or provenance_path.exists():
         raise FileExistsError("evaluation reports are immutable; choose a new output directory")
+    claimed = extras.get("run_provenance")
+    provenance = RunProvenance.model_validate(claimed) if claimed is not None else None
+    if provenance is not None:
+        if provenance.pinned_versions != report.scope.published_versions:
+            raise ValueError("run provenance does not match published versions")
+        provenance_dataset = (
+            provenance.dataset_manifest_hash,
+            provenance.dataset_cases_hash,
+            provenance.dataset_qrels_hash,
+        )
+        report_dataset = (
+            report.dataset.manifest_hash,
+            report.dataset.cases_hash,
+            report.dataset.qrels_hash,
+        )
+        if provenance_dataset != report_dataset:
+            raise ValueError("run provenance does not match dataset hashes")
+        provenance = provenance.model_copy(update={"report_digest": _report_digest(report)})
+    # Nothing above may touch the filesystem: a rejected report must not leave an
+    # empty output directory behind (review 5e).
+    outdir.mkdir(parents=True, exist_ok=True)
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    lines = [
-        "# P4-A2 Evaluation",
-        "",
-        f"Report: {report.report_id}",
-        f"Split: {report.dataset.split}; live: {report.environment.live}",
-        (
-            f"Dataset hashes: {report.dataset.manifest_hash}, "
-            f"{report.dataset.cases_hash}, {report.dataset.qrels_hash}"
-        ),
-        f"Published versions: {report.scope.published_versions}",
-        (
-            f"Model digests: {report.scope.model_digests}; "
-            f"profile revisions: {report.scope.profile_revisions}"
-        ),
-        f"Environment: {report.environment.os}, Python {report.environment.python}",
-        f"Executed: {len(report.cases)}; skipped: {len(report.skipped)}",
-        "",
-        "## Aggregates",
-        "",
-    ]
+    lines = ["# P4-A2 Evaluation", ""]
+    if extras.get("not_quality_evidence") or extras.get("source") == "fake_transport":
+        # A deterministic fake transport can produce self-consistent receipts
+        # without ever touching a real model. Anyone reading the Markdown alone
+        # must see that this is protocol evidence, never quality evidence.
+        lines.extend(
+            [
+                "> **NOT QUALITY EVIDENCE.** This report was produced by a",
+                "> deterministic fake embedder/generator transport. It demonstrates",
+                "> protocol and receipt wiring only; it does not measure model quality",
+                "> or retrieval effectiveness.",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            f"Report: {report.report_id}",
+            f"Split: {report.dataset.split}; live: {report.environment.live}",
+            (
+                f"Dataset hashes: {report.dataset.manifest_hash}, "
+                f"{report.dataset.cases_hash}, {report.dataset.qrels_hash}"
+            ),
+            f"Published versions: {report.scope.published_versions}",
+            (
+                f"Model digests: {report.scope.model_digests}; "
+                f"profile revisions: {report.scope.profile_revisions}"
+            ),
+            f"Environment: {report.environment.os}, Python {report.environment.python}",
+            f"Executed: {len(report.cases)}; skipped: {len(report.skipped)}",
+            "",
+            "## Aggregates",
+            "",
+        ]
+    )
     for name, value in report.summary.model_dump(mode="json").items():
         lines.append(f"- {name}: {value}")
     for name, value in extras.items():
@@ -496,4 +804,11 @@ def write_report(
     for item in report.skipped:
         lines.append(f"- {item.case_id}: blocked ({item.blocked_by}); {item.reason}")
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if provenance is not None:
+        # The sidecar is what lets ``--compare`` verify a run; a report written
+        # without it could never be used as an ablation arm (review 01-①).
+        provenance_path.write_text(
+            json.dumps(provenance.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
     return json_path, md_path

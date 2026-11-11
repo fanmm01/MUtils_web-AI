@@ -19,7 +19,7 @@ const ports = {
 };
 const origins = [ports.siteA, ports.siteB].map((port) => `https://127.0.0.1:${port}`);
 const apiOrigin = `https://127.0.0.1:${ports.apiTls}`;
-const python = join(repo, ".venv", "Scripts", "python.exe");
+const python = join(repo, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 const widgetBundle = join(repo, "WebWidget", "dist", "qa-widget.iife.js");
 const workDir = mkdtempSync(join(tmpdir(), "qa-p4-widget-e2e-"));
 const certFile = join(workDir, "localhost.pem");
@@ -95,6 +95,10 @@ async function createPublishedKb(name, title, text) {
     title,
     text,
   });
+  // An ordinary edit may already have published the rebuilt snapshot (§3.2.1);
+  // publishing again with the old expected value would be a spurious 409.
+  const current = await apiJson(`/v1/kbs/${encodeURIComponent(kb.kb_id)}`);
+  if (current.active_version_id) return kb.kb_id;
   const versions = await apiJson(`/v1/kbs/${encodeURIComponent(kb.kb_id)}/versions`);
   const versionId = versions.at(-1)?.version_id;
   if (!versionId) throw new Error(`no ready version created for ${name}`);
@@ -102,6 +106,34 @@ async function createPublishedKb(name, title, text) {
     expected_active_version_id: null,
   });
   return kb.kb_id;
+}
+
+/**
+ * The issues list has a frozen bare-list body and carries its cursor in the
+ * response header. A cross-origin browser can only read that header when the
+ * server exposes it, so the fixture seeds more rows than one API page.
+ */
+function seedIssues() {
+  const script = [
+    "import sqlite3, sys",
+    "db = sys.argv[1]",
+    "connection = sqlite3.connect(db)",
+    "with connection:",
+    "    for index in range(51):",
+    "        issue_id = f'issue_seed_{index:03d}'",
+    "        connection.execute(",
+    "            'INSERT OR REPLACE INTO issues (issue_id, answer_id, question, status, revision, created_at) '",
+    "            \"VALUES (?, ?, ?, 'open', 0, '2026-11-09T00:00:00Z')\",",
+    "            (issue_id, f'answer_seed_{index:03d}', f'跨源分页问题 {index}'),",
+    "        )",
+    "connection.close()",
+  ].join("\n");
+  const result = spawnSync(python, ["-c", script, join(dataDir, "qa.sqlite3")], {
+    cwd: repo,
+    env,
+    stdio: "inherit",
+  });
+  if (result.status !== 0) throw new Error("could not seed the issue pagination fixture");
 }
 
 function readRequest(request) {
@@ -113,16 +145,51 @@ function readRequest(request) {
   });
 }
 
+/**
+ * OpenSSL is not on the Windows system PATH by default: Git for Windows keeps it
+ * under mingw64\bin (Git Bash adds that directory, PowerShell and Explorer do
+ * not). Resolve the binary explicitly and surface spawn errors instead of a
+ * misleading "OpenSSL is required".
+ */
+function resolveOpenssl() {
+  if (process.env.QA_OPENSSL) return process.env.QA_OPENSSL;
+  const probe = spawnSync("openssl", ["version"], { stdio: "ignore" });
+  if (probe.status === 0) return "openssl";
+  const roots = [
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    "C:\\Program Files",
+    "D:\\Program Files",
+  ].filter(Boolean);
+  const candidates = roots.flatMap((root) => [
+    join(root, "Git", "mingw64", "bin", "openssl.exe"),
+    join(root, "Git", "usr", "bin", "openssl.exe"),
+  ]);
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
 async function start() {
   if (!existsSync(python)) throw new Error(`Missing ${python}; run uv sync --all-packages first`);
   if (!existsSync(widgetBundle)) throw new Error("Build @qa/widget before starting this isolated E2E harness");
 
-  const certResult = spawnSync("openssl", [
+  const openssl = resolveOpenssl();
+  if (!openssl) {
+    throw new Error(
+      "Could not find OpenSSL. Set QA_OPENSSL to the openssl executable " +
+      "(Git for Windows ships it at <Git>\\mingw64\\bin\\openssl.exe).",
+    );
+  }
+  const certResult = spawnSync(openssl, [
     "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyFile,
     "-out", certFile, "-days", "1", "-subj", "/CN=127.0.0.1",
     "-addext", "subjectAltName=IP:127.0.0.1",
-  ], { cwd: workDir, stdio: "ignore" });
-  if (certResult.status !== 0) throw new Error("Could not create the throwaway HTTPS certificate; OpenSSL is required");
+  ], { cwd: workDir, stdio: "pipe", encoding: "utf8" });
+  if (certResult.status !== 0) {
+    const reason = certResult.error?.code
+      ?? (certResult.stderr ?? "").trim().split("\n").slice(-1)[0]
+      ?? `exit ${certResult.status}`;
+    throw new Error(`Could not create the throwaway HTTPS certificate with ${openssl}: ${reason}`);
+  }
 
   const digest = `sha256:${"a".repeat(64)}`;
   const model = "p4-widget-protocol:fixture";
@@ -180,8 +247,11 @@ async function start() {
   await waitForApi();
 
   await apiJson("/v1/models/discovery", "POST", { target_ids: ["p4-widget-protocol"] });
+  // This fixture's runtime reports one model identity; the public scorer now
+  // requires an explicit reranker binding. That role is served by the real
+  // deterministic local adapter (no model-backed verification is fabricated).
   const profile = await apiJson("/v1/inference-profiles", "POST", {
-    roles: Object.fromEntries(["generator", "support_checker", "token_counter"].map((role) => [role, {
+    roles: Object.fromEntries(["generator", "support_checker", "token_counter", "reranker"].map((role) => [role, {
       model_id: model,
       exact_tag: "fixture",
       digest,
@@ -202,6 +272,8 @@ async function start() {
     "Fieldnotes recovery runbook",
     "Fieldnotes recovery begins by preserving the incident log before restarting a worker.",
   );
+
+  seedIssues();
 
   const tls = {
     cert: readFileSync(certFile),

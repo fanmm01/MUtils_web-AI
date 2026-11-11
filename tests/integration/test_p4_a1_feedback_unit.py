@@ -34,6 +34,21 @@ class FakeRepository:
     def __init__(self) -> None:
         self.issues: dict[str, Issue] = {}
         self.recorded: list[Any] = []
+        self.retests: dict[tuple[str, str, str], dict[str, str]] = {}
+
+    async def find_retest(self, principal_id, issue_id, idempotency_key):
+        return self.retests.get((principal_id, issue_id, idempotency_key))
+
+    async def record_retest_key(
+        self, principal_id, issue_id, idempotency_key, request_hash, answer_id
+    ):
+        key = (principal_id, issue_id, idempotency_key)
+        if key in self.retests:
+            raise Conflict("replayed", "another retest already recorded this key")
+        self.retests[key] = {
+            "request_hash": request_hash,
+            "answer_id": answer_id,
+        }
 
     async def find_feedback(self, principal_id, answer_id, idempotency_key):
         return None
@@ -85,7 +100,8 @@ class FakeConversations:
         self.started: list[str] = []
         self.accept_error = accept_error
 
-    async def get_answer(self, answer_id, principal):
+    async def get_answer(self, answer_id, principal, access=None):
+        # Every answer read now carries the caller's current grant (§3.2.6).
         from qa_contracts.answers import Answer
 
         return Answer(answer_id=answer_id, session_id="s1", question="q")
@@ -199,6 +215,63 @@ def test_successful_retest_records_the_answer_before_starting() -> None:
     assert repository.issues["issue_1"].revision == 1
     assert conversations.started == ["answer_retest"]
     assert conversations.cancelled == []
+
+
+def test_a_retest_replayed_with_the_same_key_returns_the_same_answer() -> None:
+    repository = FakeRepository()
+    repository.issues["issue_1"] = _issue()
+    conversations = FakeConversations()
+    service = FeedbackService(repository=repository, conversations=conversations)
+    operator = Principal(principal_id="operator", is_admin=True)
+
+    first = run(
+        service.retest("issue_1", RetestRequest(), operator, None, idempotency_key="retest-1")
+    )
+    replay = run(
+        service.retest("issue_1", RetestRequest(), operator, None, idempotency_key="retest-1")
+    )
+    assert replay.answer_id == first.answer_id
+    assert conversations.accepted == ["answer_retest"], "a replay must not accept a second answer"
+
+
+def test_a_retest_key_reused_with_a_different_body_conflicts() -> None:
+    repository = FakeRepository()
+    repository.issues["issue_1"] = _issue()
+    conversations = FakeConversations()
+    service = FeedbackService(repository=repository, conversations=conversations)
+    operator = Principal(principal_id="operator", is_admin=True)
+    from qa_contracts.selection import AutoSelection
+
+    run(service.retest("issue_1", RetestRequest(), operator, None, idempotency_key="retest-1"))
+    with pytest.raises(Conflict):
+        run(
+            service.retest(
+                "issue_1",
+                RetestRequest(selection=AutoSelection()),
+                operator,
+                None,
+                idempotency_key="retest-1",
+            )
+        )
+    assert conversations.accepted == ["answer_retest"]
+
+
+def test_a_losing_duplicate_retest_cancels_its_accepted_answer() -> None:
+    """Two concurrent requests with one key: the loser must not leave an answer."""
+    repository = FakeRepository()
+    repository.issues["issue_1"] = _issue()
+    conversations = FakeConversations()
+    service = FeedbackService(repository=repository, conversations=conversations)
+    operator = Principal(principal_id="operator", is_admin=True)
+
+    async def lose_the_key(principal_id, issue_id, key, request_hash, answer_id):
+        raise Conflict("duplicate key", "another retest already claimed it")
+
+    repository.record_retest_key = lose_the_key  # type: ignore[method-assign]
+    with pytest.raises(Conflict):
+        run(service.retest("issue_1", RetestRequest(), operator, None, idempotency_key="race"))
+    assert conversations.started == []
+    assert conversations.cancelled == ["answer_retest"]
 
 
 def test_closing_a_resolved_issue_reopens_only_through_a_valid_transition() -> None:

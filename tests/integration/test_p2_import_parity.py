@@ -73,9 +73,14 @@ def test_a_b_a_imports_use_new_jobs_but_replay_one_confirmation(api: TestClient)
         job = job_response.json()
         assert job["state"] == "succeeded", job
         version_id = job["result_version_id"]
+        # §3.2.1: the worker already published this version; the caller's
+        # ``expected`` pointer is the previous one, so the CAS replay targets the
+        # now-active version and stays a no-op.
+        active = api.get(f"/v1/kbs/{kb_id}").json()["active_version_id"]
+        assert active == version_id
         published = api.post(
             f"/v1/versions/{version_id}/publish",
-            json={"expected_active_version_id": expected},
+            json={"expected_active_version_id": active},
         )
         assert published.status_code == 200, published.text
         return version_id

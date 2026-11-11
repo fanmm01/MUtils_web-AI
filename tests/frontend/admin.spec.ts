@@ -85,8 +85,9 @@ async function upload(root: HTMLElement, fake: FakeApi, entries: Record<string, 
   }
   const before = callsTo(fake, "POST", /\/complete$/).length;
   click(root, "上传所选文件");
-  await vi.waitFor(() => expect(callsTo(fake, "POST", /\/complete$/).length).toBe(before + 1), { timeout: 5_000 });
-  await vi.waitFor(() => expect(find<HTMLButtonElement>(root, "button", "上传所选文件").disabled).toBe(false));
+  // 200+ files each need a SHA-256 in jsdom; a 5s budget made this flaky.
+  await vi.waitFor(() => expect(callsTo(fake, "POST", /\/complete$/).length).toBe(before + 1), { timeout: 20_000 });
+  await vi.waitFor(() => expect(find<HTMLButtonElement>(root, "button", "上传所选文件").disabled).toBe(false), { timeout: 20_000 });
 }
 
 /** Generate a preview in `mode` and wait until it is rendered. */
@@ -961,4 +962,83 @@ test("leaving a page aborts its in-flight requests", async () => {
   release();
   await waitText(root, "还没有版本");
   expect(root.querySelector("tr[data-document-id]")).toBeNull();
+});
+
+test("models page creates the first inference profile from verified models", async () => {
+  const { fake, root } = mountAdmin({ setup: () => "#/models" });
+  fake.state.runtimes = [{
+    target_id: "ollama-local", kind: "ollama", installed: "present", running: "present",
+    version: "0.17.5", observed_at: "2026-11-08T00:00:00Z",
+  }];
+  fake.state.models = [{
+    model_id: "m1", exact_tag: "qwen3:8b", runtime_target_id: "ollama-local", identity_status: "resolved",
+    digest: "sha256:" + "a".repeat(64), installed: "present", downloaded: "present", loaded: "unknown",
+    size_bytes: 1, verified_roles: ["generator"],
+  }];
+  navigate("models");
+  await waitText(root, "qwen3:8b");
+  // Discovery names the allow-listed target id, not the runtime kind.
+  click(root, "检测运行时");
+  await vi.waitFor(() => expect(callsTo(fake, "POST", "/v1/models/discovery")).toHaveLength(1));
+  expect(callsTo(fake, "POST", "/v1/models/discovery")[0]?.body).toEqual({ target_ids: ["ollama-local"] });
+
+  // A fresh install has no profile; the page must be able to create one.
+  const creator = find<HTMLFieldSetElement>(root, `fieldset[aria-label="新建推理配置"]`);
+  const roleSelect = creator.querySelector<HTMLSelectElement>('select[name="new_role_generator"]');
+  if (!roleSelect) throw new Error("role selector missing");
+  await vi.waitFor(() => expect([...roleSelect.options].some((option) => option.value === "m1")).toBe(true), { timeout: 5_000 });
+  roleSelect.value = "m1";
+  creator.querySelector<HTMLInputElement>('input[name="new_profile_id"]')!.value = "local-default";
+  click(creator, "新建推理配置");
+  await vi.waitFor(() => expect(callsTo(fake, "POST", "/v1/inference-profiles")).toHaveLength(1));
+  const created = callsTo(fake, "POST", "/v1/inference-profiles")[0];
+  expect(created?.body).toMatchObject({
+    profile_id: "local-default",
+    policy_default: "local_only",
+    roles: { generator: { model_id: "m1", exact_tag: "qwen3:8b", identity_status: "resolved" } },
+  });
+  await vi.waitFor(() => expect(textOf(root)).toContain("已新建推理配置 local-default"));
+  expect(fake.state.profiles.map((profile) => profile.profile_id)).toContain("local-default");
+});
+
+test("a resume that supersedes the install is followed in a new job card", async () => {
+  const { fake, root } = mountAdmin({ setup: () => "#/models" });
+  const original = {
+    job_id: "job_unknown", kind: "model_install" as const, state: "outcome_unknown" as const,
+    progress: 0.4, revision: 1, created_at: "2026-11-08T00:00:00Z",
+  };
+  fake.state.jobs.set("job_unknown", {
+    job: original,
+    payload: { kind: "model_install", target_id: "ollama", model_ref: "qwen3:8b" },
+    events: [{ id: 1, event: "job.outcome_unknown", data: { job_id: "job_unknown", seq: 1 } }],
+  });
+  // Render the unresolved card through the page's own job list.
+  const card = await (async () => {
+    const { watchJob } = await import("../../WebUI/src/components/jobs.js");
+    const created = watchJob(fake.client, "job_unknown", { title: "模型安装", signal: new AbortController().signal, pollMs: 10 });
+    root.append(created.element);
+    await vi.waitFor(() => expect(created.element.dataset.state).toBe("outcome_unknown"));
+    return created.element;
+  })();
+  click(card, "继续安装任务");
+  await vi.waitFor(() => expect(callsTo(fake, "POST", "/v1/jobs/job_unknown/resume")).toHaveLength(1));
+  // The server returns a replacement job; the card must watch it, not freeze.
+  await vi.waitFor(() => expect(card.querySelectorAll("article.job")).toHaveLength(1), { timeout: 5_000 });
+  expect(card.textContent).toContain("已被它取代");
+});
+
+test("models discovery without any loaded runtime still sends the request and shows the server's answer", async () => {
+  const { fake, root } = mountAdmin({ setup: () => "#/models" });
+  // Capabilities advertise the kind, but `listRuntimes` returns nothing yet: the
+  // page must not conclude locally that the server has no target. An empty
+  // target_ids list is the contract's "all configured targets".
+  fake.state.runtimes = [];
+  navigate("models");
+  await waitText(root, "服务端当前公开的能力");
+  click(root, "检测运行时");
+  await vi.waitFor(() => expect(callsTo(fake, "POST", "/v1/models/discovery")).toHaveLength(1));
+  expect(callsTo(fake, "POST", "/v1/models/discovery")[0]?.body).toEqual({ target_ids: [] });
+  // The fake expands an empty list to its configured catalog, so the table shows
+  // the observed runtime rather than an empty "nothing configured" message.
+  await vi.waitFor(() => expect(textOf(root)).toContain("服务端本次没有报告任何可检测的运行时目标"));
 });

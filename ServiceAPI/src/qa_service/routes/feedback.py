@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Header, Query, Response
 
 from qa_contracts.answers import AskResponse
 from qa_contracts.operations import (
@@ -23,11 +23,15 @@ router = APIRouter(tags=["feedback"])
 
 @router.post("/v1/answers/{answer_id}/feedback", response_model=Feedback, status_code=201)
 async def submit_feedback(
-    answer_id: str, body: FeedbackInput, container: ContainerDep, principal: PrincipalDep
+    answer_id: str,
+    body: FeedbackInput,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> Feedback:
     services = await services_for(container)
     assert services.feedback is not None
-    return await services.feedback.submit(answer_id, body, principal)
+    return await services.feedback.submit(answer_id, body, principal, scope)
 
 
 @router.get("/v1/issues", response_model=list[Issue])
@@ -57,11 +61,15 @@ async def get_issue(issue_id: str, container: ContainerDep, principal: Principal
 
 @router.patch("/v1/issues/{issue_id}", response_model=Issue)
 async def resolve_issue(
-    issue_id: str, body: IssueResolution, container: ContainerDep, principal: PrincipalDep
+    issue_id: str,
+    body: IssueResolution,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> Issue:
     services = await services_for(container)
     assert services.feedback is not None
-    return await services.feedback.resolve(issue_id, body, principal)
+    return await services.feedback.resolve(issue_id, body, principal, scope)
 
 
 @router.post("/v1/issues/{issue_id}/retest", response_model=AskResponse, status_code=202)
@@ -71,8 +79,11 @@ async def retest_issue(
     container: ContainerDep,
     principal: PrincipalDep,
     scope: ScopeDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> AskResponse:
     services = await services_for(container)
     assert services.feedback is not None
-    answer = await services.feedback.retest(issue_id, body, principal, scope)
+    answer = await services.feedback.retest(
+        issue_id, body, principal, scope, idempotency_key=idempotency_key
+    )
     return AskResponse(answer=answer)

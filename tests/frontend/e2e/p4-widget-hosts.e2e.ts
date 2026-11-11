@@ -123,6 +123,108 @@ test("site A: destroy stops requests, remount and two concurrent instances stay 
   await expect(page.locator("qa-widget")).toHaveCount(1);
 });
 
+test("site A: the cross-origin browser can read the issue cursor header and page through it", async ({ page }) => {
+  await page.goto(SITE_A);
+  await expect(page.locator("main h1")).toBeVisible();
+
+  // The header split only works for a browser when CORS exposes the header and
+  // the response is a real (non-opaque) cross-origin response. Earlier cases in
+  // this run add their own dislike issues, so the first page is full but the
+  // total is not assumed to be exactly the seeded count.
+  const result = await page.evaluate(async () => {
+    const base = document.querySelector('meta[name="qa-api-base"]')!.getAttribute("content")!;
+    const seen: string[] = [];
+    const cursors: string[] = [];
+    let header: string | null = null;
+    let firstType = "";
+    let overlaps = 0;
+    let lastPageLength = -1;
+    let lastPageHeader: string | null = "unset";
+    // Negative control: an opaque (no-cors) response hides the same header even
+    // though the server sends it, so a pass above is not a tautology.
+    const opaque = await fetch(`${base}/v1/issues?limit=50`, { mode: "no-cors" });
+    const opaqueHeader = opaque.headers.get("X-Next-Cursor");
+    for (let page = 0; page < 10; page += 1) {
+      const query = new URLSearchParams({ limit: "50" });
+      if (header) query.set("cursor", header);
+      const response = await fetch(`${base}/v1/issues?${query}`, { credentials: "omit" });
+      const rows = (await response.json()) as Array<{ issue_id: string }>;
+      if (page === 0) firstType = response.type;
+      const nextHeader = response.headers.get("X-Next-Cursor");
+      overlaps += rows.filter((row) => seen.includes(row.issue_id)).length;
+      seen.push(...rows.map((row) => row.issue_id));
+      if (nextHeader) cursors.push(nextHeader);
+      lastPageLength = rows.length;
+      lastPageHeader = nextHeader;
+      if (!nextHeader) break;
+      header = nextHeader;
+    }
+    return {
+      firstType,
+      total: seen.length,
+      cursors,
+      overlaps,
+      lastPageLength,
+      lastPageHeader,
+      opaqueType: opaque.type,
+      opaqueHeader,
+    };
+  });
+
+  // A cross-origin response of type "opaque" hides both the body and the header.
+  expect(result.firstType).toBe("cors");
+  // The seeded fixture has 51 issues plus issues from earlier cases in this run.
+  expect(result.total).toBeGreaterThanOrEqual(51);
+  // Only the last page omits the cursor header; every page was a real header read
+  // through CORS, not a header spliced in by the page's own script.
+  expect(result.cursors.length).toBeGreaterThanOrEqual(1);
+  expect(result.overlaps).toBe(0);
+  expect(result.lastPageHeader).toBeNull();
+  expect(result.lastPageLength).toBeGreaterThan(0);
+  // The same server response is unreadable under no-cors, so the header assertion
+  // above reflects the CORS expose rule and not an artefact of the page.
+  expect(result.opaqueType).toBe("opaque");
+  expect(result.opaqueHeader).toBeNull();
+});
+
+test("site A: an empty target list discovers every allow-listed runtime end to end", async ({ page }) => {
+  await page.goto(SITE_A);
+  await expect(page.locator("main h1")).toBeVisible();
+
+  // The contract treats an empty `target_ids` as "every configured target"
+  // (model_ports.authorize_discovery), so the UI may send [] instead of guessing
+  // IDs locally. This proves the real HTTP path, not a local inference: the
+  // request goes out, the report names the runtime, and the ordinary listing
+  // exposes it afterwards.
+  const result = await page.evaluate(async () => {
+    const base = document.querySelector('meta[name="qa-api-base"]')!.getAttribute("content")!;
+    const request = await fetch(`${base}/v1/models/discovery`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ target_ids: [] }),
+      credentials: "omit",
+    });
+    const report = (await request.json()) as {
+      runtimes?: Array<{ target_id: string; running?: string; installed?: string }>;
+    };
+    const list = await fetch(`${base}/v1/models/runtimes`, { credentials: "omit" });
+    const runtimes = (await list.json()) as Array<{ target_id: string }>;
+    return {
+      discoveryStatus: request.status,
+      cors: request.type,
+      reported: report.runtimes ?? [],
+      listed: runtimes.map((runtime) => runtime.target_id),
+    };
+  });
+
+  expect(result.cors).toBe("cors");
+  expect([200, 202]).toContain(result.discoveryStatus);
+  // The protocol stand-in is the only configured target in this harness.
+  expect(result.reported.map((runtime) => runtime.target_id)).toContain("p4-widget-protocol");
+  expect(result.reported[0]?.running).toBe("present");
+  expect(result.listed).toContain("p4-widget-protocol");
+});
+
 test("site B: narrow mobile viewport keeps the panel inside the viewport and keyboard usable", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 700 });
   await page.goto(SITE_B);

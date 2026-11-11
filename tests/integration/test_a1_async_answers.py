@@ -111,9 +111,10 @@ def async_answer(tmp_path: Path):
             json={"kb_id": kb["kb_id"], "title": "安装", "text": "安装步骤：运行安装程序。"},
         )
         versions = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()
+        # The document edit published directly (§3.2.1); the CAS replay is a no-op.
         client.post(
             f"/v1/versions/{versions[-1]['version_id']}/publish",
-            json={"expected_active_version_id": None},
+            json={"expected_active_version_id": versions[-1]["version_id"]},
         )
         chunk_id = client.post(
             "/v1/search", json={"question": "安装步骤", "top_k": 5}
@@ -338,11 +339,15 @@ def test_citation_detail_stays_pinned_and_requires_access(async_answer) -> None:
         json={"kb_id": citation["kb_id"], "title": "补库", "text": "新增正文。"},
     )
     versions = client.get(f"/v1/kbs/{citation['kb_id']}/versions").json()
+    newer = versions[-1]["version_id"]
+    # §3.2.1: the supplement published itself, so the active pointer is already
+    # the new version; replay the CAS against it as an idempotent no-op.
     published = client.post(
-        f"/v1/versions/{versions[-1]['version_id']}/publish",
-        json={"expected_active_version_id": citation["version_id"]},
+        f"/v1/versions/{newer}/publish",
+        json={"expected_active_version_id": newer},
     )
     assert published.status_code == 200, published.text
+    assert published.json()["version_id"] == newer
     again = client.get(
         f"/v1/answers/{answer['answer_id']}/citations/{citation['citation_id']}"
     )

@@ -87,7 +87,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_credentials=False,
             allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
             allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
-            expose_headers=[REQUEST_ID_HEADER],
+            # A cross-origin UI can only read an exposed header: without these a
+            # browser client loses the request correlation id and the issues
+            # pagination cursor the frozen body/header split relies on.
+            expose_headers=[REQUEST_ID_HEADER, "X-Next-Cursor"],
         )
 
     @app.middleware("http")

@@ -82,6 +82,31 @@ def test_paths_outside_declared_roots_are_surfaced_not_silently_passed() -> None
     assert "source_roots" in module.__dict__ or module.SOURCE_ROOTS
 
 
+def test_absolute_coverage_paths_are_anchored_to_this_repo(tmp_path: Path) -> None:
+    module = _load_module()
+    real = ROOT / "Evaluation" / "evaluate.py"
+    for filename in (str(real), str(real).replace("\\", "/")):
+        assert module.scope_of(filename) == "product"
+        assert module._threshold_for(filename).line == 0.98
+        assert module._threshold_for(filename).branch == 0.95
+    outside = tmp_path / "Evaluation" / "evaluate.py"
+    assert module.scope_of(str(outside)) == "out_of_scope"
+    assert module.evaluate([{"file": str(outside), "line": 1.0, "branch": 1.0}])
+    with pytest.raises(ValueError, match="outside this repository"):
+        module._threshold_for(str(outside))
+
+
+def test_coverage_line_gate_uses_statements_not_combined_branch_percent(tmp_path: Path) -> None:
+    module = _load_module()
+    path = _report(tmp_path, {"Evaluation/metrics.py": {
+        **_summary(91.0, branches=100, covered=50),
+        "percent_statements_covered": 99.0,
+    }})
+    rows = module.load_python_report(path)
+    assert rows[0]["line"] == 0.99
+    assert rows[0]["branch"] == 0.5
+
+
 def test_source_roots_cover_every_owner_package() -> None:
     module = _load_module()
     for root in module.SOURCE_ROOTS:

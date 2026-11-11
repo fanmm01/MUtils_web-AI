@@ -221,6 +221,24 @@ class SQLiteKnowledgeRepository:
         next_cursor = items[-1].kb_id if len(rows) > limit else None
         return Page(items=items, next_cursor=next_cursor)
 
+    async def list_authorized(
+        self, kb_ids: list[str], limit: int = 50, cursor: str | None = None
+    ) -> Page[KnowledgeBase]:
+        """Filter the server grant in SQL before slicing or exposing a cursor."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        if not kb_ids:
+            return Page(items=[], next_cursor=None)
+        rows = await self._store.fetchall(
+            "SELECT * FROM kbs WHERE kb_id > ?"
+            " AND kb_id IN (SELECT value FROM json_each(?))"
+            " ORDER BY kb_id LIMIT ?",
+            (cursor or "", _json(kb_ids), limit + 1),
+        )
+        items = [_kb(row) for row in rows[:limit]]
+        next_cursor = items[-1].kb_id if len(rows) > limit else None
+        return Page(items=items, next_cursor=next_cursor)
+
     async def create(self, kb: KnowledgeBase) -> KnowledgeBase:
         async with self._store.transaction():
             existing = await self._store.fetchone("SELECT 1 FROM kbs WHERE kb_id = ?", (kb.kb_id,))
@@ -927,6 +945,12 @@ class SQLiteJobRepository:
         self._store = store
 
     async def enqueue(self, command: JobCommand, key: str) -> Job:
+        """Enqueue once. An active job with the same dedupe key wins.
+
+        The lookup-then-insert runs inside one write transaction, and a partial
+        unique index over active states backs it, so two concurrent confirmations
+        for the same target/model cannot both start a transfer.
+        """
         async with self._store.transaction():
             if command.idempotency_key:
                 row = await self._store.fetchone(
@@ -935,16 +959,32 @@ class SQLiteJobRepository:
                 )
                 if row is not None:
                     return _job(row)
+            if command.dedupe_key is not None:
+                row = await self._store.fetchone(
+                    "SELECT * FROM jobs WHERE kind = ? AND dedupe_key = ?"
+                    " AND state IN (?, ?, ?) ORDER BY created_at, job_id LIMIT 1",
+                    (
+                        command.kind.value,
+                        command.dedupe_key,
+                        JobState.QUEUED.value,
+                        JobState.RUNNING.value,
+                        JobState.CANCEL_REQUESTED.value,
+                    ),
+                )
+                if row is not None:
+                    return _job(row)
             await self._store.execute(
                 "INSERT INTO jobs (job_id, kind, state, progress, revision, idempotency_key,"
-                " diagnostics, payload, created_at) VALUES (?, ?, ?, 0, 0, ?, '[]', ?,"
-                " strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                " diagnostics, payload, created_at, dedupe_key)"
+                " VALUES (?, ?, ?, 0, 0, ?, '[]', ?,"
+                " strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?)",
                 (
                     key,
                     command.kind.value,
                     JobState.QUEUED.value,
                     command.idempotency_key,
                     _json(command.payload),
+                    command.dedupe_key,
                 ),
             )
             row = await self._store.fetchone("SELECT * FROM jobs WHERE job_id = ?", (key,))
@@ -1332,20 +1372,53 @@ class SQLiteModelRepository:
         return Page(items=values, next_cursor=next_cursor)
 
     async def save_model(self, model: ModelRef) -> None:
-        await self._store.execute(
-            "INSERT INTO model_refs"
-            " (model_id, runtime_target_id, exact_tag, model_ref, observed_at)"
-            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(model_id) DO UPDATE SET"
-            " runtime_target_id = excluded.runtime_target_id, exact_tag = excluded.exact_tag,"
-            " model_ref = excluded.model_ref, observed_at = excluded.observed_at",
-            (
-                model.model_id,
-                model.runtime_target_id,
-                model.exact_tag,
-                model.model_dump_json(),
-                utc_now().isoformat(),
-            ),
-        )
+        """Persist an observation, keeping verification tied to the same bytes.
+
+        A fresh discovery builds a ``ModelRef`` with no roles, so writing it
+        verbatim made a rediscovered model look unverified and could drop it out
+        of ``/readyz``. Verification belongs to the runtime + digest it tested:
+        it survives rediscovery of the same identity and is cleared only when
+        the digest or runtime target changed.
+        """
+        async with self._store.transaction():
+            row = await self._store.fetchone(
+                "SELECT model_ref FROM model_refs WHERE model_id = ?", (model.model_id,)
+            )
+            verified_roles = []
+            locally_adapted_roles = []
+            if row is not None:
+                previous = ModelRef.model_validate_json(row["model_ref"])
+                if (
+                    model.identity_status == "resolved"
+                    and previous.identity_status == "resolved"
+                    and previous.digest == model.digest
+                    and previous.runtime_target_id == model.runtime_target_id
+                ):
+                    verified_roles = list(previous.verified_roles)
+                    # Local adapters do not depend on model bytes at all, so
+                    # they survive any rediscovery of the same tag.
+                    locally_adapted_roles = list(previous.locally_adapted_roles)
+            stored = model.model_copy(
+                update={
+                    "verified_roles": verified_roles,
+                    "locally_adapted_roles": locally_adapted_roles,
+                }
+            )
+            await self._store.execute(
+                "INSERT INTO model_refs"
+                " (model_id, runtime_target_id, exact_tag, model_ref, observed_at)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT(model_id) DO UPDATE SET"
+                " runtime_target_id = excluded.runtime_target_id,"
+                " exact_tag = excluded.exact_tag,"
+                " model_ref = excluded.model_ref, observed_at = excluded.observed_at",
+                (
+                    stored.model_id,
+                    stored.runtime_target_id,
+                    stored.exact_tag,
+                    stored.model_dump_json(),
+                    utc_now().isoformat(),
+                ),
+            )
 
     async def get_profile(self, profile_id: ID, revision: ID | None) -> InferenceProfile:
         if revision is None:
@@ -1504,11 +1577,14 @@ class SQLiteModelRepository:
     async def save_verification(
         self, result: ModelVerification, *, model_digest: str | None = None
     ) -> None:
-        """Replace, never accumulate, the roles a verification covers.
+        """Merge one role test into the advertised set; never clear untested roles.
 
-        A role that failed this run must stop being advertised, or a model whose
-        digest changed keeps looking usable forever. Only roles whose identity
-        matches the current catalog digest stay verified.
+        A verification only speaks for the roles it actually exercised. Overwriting
+        the whole set made a later generator-only run erase an earlier embedder
+        verification (and the reverse), so ``/readyz`` and profile building saw a
+        model lose capabilities nobody had disproved. Roles that failed this run
+        are still removed; roles absent from it are kept, but only while the
+        catalog row still describes the identity this verification tested.
         """
         async with self._store.transaction():
             await self._store.execute(
@@ -1529,13 +1605,35 @@ class SQLiteModelRepository:
             )
             if row is not None:
                 model = ModelRef.model_validate_json(row["model_ref"])
+                # Verification is only meaningful for the bytes it tested.
+                same_identity = (
+                    model_digest is not None
+                    and model.identity_status == "resolved"
+                    and model.digest == model_digest
+                )
+                tested = {role.value for role in result.verified_roles}
+                tested |= {role.value for role in result.failed_roles}
+                # Locally adapted roles are neither proven nor disproven by a
+                # runtime probe; they must not clear a role nor be cleared as if
+                # they had failed.
+                tested |= {role.value for role in result.locally_adapted_roles}
+                kept = [
+                    role
+                    for role in model.verified_roles
+                    if role.value not in tested and same_identity
+                ]
                 successful = {role.value for role in result.verified_roles}
-                # Keep a role only if it succeeded now; failures clear it.
+                advertised = successful | {role.value for role in kept}
+                adapted = {role.value for role in model.locally_adapted_roles}
+                adapted |= {role.value for role in result.locally_adapted_roles}
                 updated = model.model_copy(
                     update={
                         "verified_roles": [
-                            role for role in ModelRole if role.value in successful
-                        ]
+                            role for role in ModelRole if role.value in advertised
+                        ],
+                        "locally_adapted_roles": [
+                            role for role in ModelRole if role.value in adapted
+                        ],
                     }
                 )
                 await self._store.execute(
@@ -2263,6 +2361,10 @@ class SQLiteConversationRepository:
     ) -> Answer:
         async with self._store.transaction():
             session = await self.get_session(session_id)
+            # §5.2: the recorded idempotency answer wins over the current
+            # session defaults. A replay after a PATCH must return the original
+            # answer even though its recorded revisions no longer match the
+            # session, rather than becoming a spurious conflict.
             if key:
                 row = await self._store.fetchone(
                     "SELECT * FROM answers WHERE principal_id = ? AND session_id = ?"
@@ -2277,6 +2379,20 @@ class SQLiteConversationRepository:
                             f"original request {row['request_hash']}",
                         )
                     return existing
+            # The caller resolved defaults from an earlier read. If a PATCH
+            # committed in between, recording the passed revisions would pin a
+            # new answer to superseded defaults; fail so the caller re-resolves
+            # inside the next attempt (§3.5, §5.2).
+            if (
+                int(session.scope_revision) != scope_revision
+                or int(session.inference_revision) != inference_revision
+            ):
+                raise Conflict(
+                    "session revision"
+                    f" {scope_revision}/{inference_revision}",
+                    f"session revision"
+                    f" {session.scope_revision}/{session.inference_revision}",
+                )
             answer_id = f"answer_{uuid.uuid4().hex}"
             answer = Answer(
                 answer_id=answer_id,
@@ -2427,12 +2543,15 @@ class SQLiteConversationRepository:
         event: Any,
         *,
         segment_id: str | None = None,
+        unanswered_issue: dict[str, Any] | None = None,
     ) -> Answer:
         """Commit the terminal row and its terminal event together.
 
         A client that can read the terminal event therefore always reads a
         terminal row, and a crash cannot leave a completed answer without its
-        terminal event (or the reverse).
+        terminal event (or the reverse). When the answer was refused, the same
+        transaction also records the issue for a question nobody answered;
+        ``answer_id`` is its key, so a replay or a restart cannot duplicate it.
         """
         async with self._store.transaction():
             row = await self._store.fetchone(
@@ -2465,7 +2584,33 @@ class SQLiteConversationRepository:
                     event.timestamp.isoformat(),
                 ),
             )
+            if unanswered_issue is not None:
+                await self._record_unanswered_issue(answer_id, unanswered_issue)
             return result
+
+    async def _record_unanswered_issue(
+        self, answer_id: ID, issue: dict[str, Any]
+    ) -> None:
+        """Insert the refusal issue exactly once, keyed by its answer."""
+        from qa_contracts.operations import IssueStatus
+
+        row = await self._store.fetchone(
+            "SELECT issue_id FROM issues WHERE answer_id = ?", (answer_id,)
+        )
+        if row is not None:
+            return
+        await self._store.execute(
+            "INSERT INTO issues (issue_id, answer_id, question, status,"
+            " linked_version_id, linked_revision_id, revision, created_at, source)"
+            " VALUES (?, ?, ?, ?, NULL, NULL, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?)",
+            (
+                str(issue["issue_id"]),
+                answer_id,
+                str(issue.get("question") or ""),
+                IssueStatus.OPEN.value,
+                issue["source"].value,
+            ),
+        )
 
 
 class SQLiteFeedbackRepository:
@@ -2579,6 +2724,41 @@ class SQLiteFeedbackRepository:
         )
         return await self.get_issue(row["issue_id"]) if row is not None else None
 
+    async def find_retest(
+        self, principal_id: ID, issue_id: ID, idempotency_key: str
+    ) -> dict[str, str] | None:
+        """The answer a previous retest recorded for this key, if any."""
+        row = await self._store.fetchone(
+            "SELECT request_hash, answer_id FROM issue_retests"
+            " WHERE principal_id = ? AND issue_id = ? AND idempotency_key = ?",
+            (principal_id, issue_id, idempotency_key),
+        )
+        if row is None:
+            return None
+        return {"request_hash": str(row["request_hash"]), "answer_id": str(row["answer_id"])}
+
+    async def record_retest_key(
+        self,
+        principal_id: ID,
+        issue_id: ID,
+        idempotency_key: str,
+        request_hash: str,
+        answer_id: ID,
+    ) -> None:
+        """Bind a retest key to its answer; a concurrent replay becomes a conflict."""
+        async with self._store.transaction():
+            if await self.find_retest(principal_id, issue_id, idempotency_key) is not None:
+                raise Conflict(
+                    f"idempotency key {idempotency_key} for a different retest",
+                    "another retest already recorded this key",
+                )
+            await self._store.execute(
+                "INSERT INTO issue_retests (principal_id, issue_id, idempotency_key,"
+                " request_hash, answer_id, created_at)"
+                " VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                (principal_id, issue_id, idempotency_key, request_hash, answer_id),
+            )
+
     async def create_issue(self, issue: object) -> object:
         await self._store.execute(
             "INSERT INTO issues (issue_id, answer_id, question, status, linked_version_id,"
@@ -2608,29 +2788,10 @@ class SQLiteFeedbackRepository:
         return issue
 
     async def get_issue(self, issue_id: ID) -> object:
-        from qa_contracts.operations import FeedbackSource, Issue, IssueStatus
-
         row = await self._store.fetchone("SELECT * FROM issues WHERE issue_id = ?", (issue_id,))
         if row is None:
             raise NotFound("issue")
-        return Issue(
-            issue_id=row["issue_id"],
-            answer_id=row["answer_id"],
-            question=row["question"],
-            status=IssueStatus(row["status"]),
-            linked_version_id=row["linked_version_id"],
-            linked_revision_id=row["linked_revision_id"],
-            revision=int(row["revision"]),
-            source=FeedbackSource(row["source"] or FeedbackSource.USER_DISLIKE.value),
-            feedback_id=row["feedback_id"],
-            assigned_principal_id=row["assigned_principal_id"],
-            resolution_note=row["resolution_note"] or "",
-            resolved_by=row["resolved_by"],
-            resolved_at=row["resolved_at"],
-            retest_answer_id=row["retest_answer_id"],
-            retest_requested_at=row["retest_requested_at"],
-            created_at=row["created_at"],
-        )
+        return self._issue_row(row)
 
     async def list_issues(self, query: object) -> Page[object]:
         clauses: list[str] = []
@@ -2649,9 +2810,34 @@ class SQLiteFeedbackRepository:
             f"SELECT * FROM issues{where} ORDER BY issue_id LIMIT ?",
             (*params, limit + 1),
         )
-        items = [await self.get_issue(row["issue_id"]) for row in rows[:limit]]
+        # One query for the page: re-reading every issue by id was N+1 and made
+        # a large page serialize N extra SQLite round-trips.
+        items = [self._issue_row(row) for row in rows[:limit]]
         next_cursor = items[-1].issue_id if len(rows) > limit else None
         return Page(items=items, next_cursor=next_cursor)
+
+    @staticmethod
+    def _issue_row(row: Any) -> object:
+        from qa_contracts.operations import FeedbackSource, Issue, IssueStatus
+
+        return Issue(
+            issue_id=row["issue_id"],
+            answer_id=row["answer_id"],
+            question=row["question"],
+            status=IssueStatus(row["status"]),
+            linked_version_id=row["linked_version_id"],
+            linked_revision_id=row["linked_revision_id"],
+            revision=int(row["revision"]),
+            source=FeedbackSource(row["source"] or FeedbackSource.USER_DISLIKE.value),
+            feedback_id=row["feedback_id"],
+            assigned_principal_id=row["assigned_principal_id"],
+            resolution_note=row["resolution_note"] or "",
+            resolved_by=row["resolved_by"],
+            resolved_at=row["resolved_at"],
+            retest_answer_id=row["retest_answer_id"],
+            retest_requested_at=row["retest_requested_at"],
+            created_at=row["created_at"],
+        )
 
     async def update_issue(self, issue: object, expected_revision: int) -> object:
         async with self._store.transaction():

@@ -249,6 +249,17 @@
             ],
             "default": null
           },
+          "retrieval_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RetrievalReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "selection_result": {
             "anyOf": [
               {
@@ -1885,6 +1896,102 @@
           "data"
         ],
         "title": "RetrievalCompletedV2",
+        "type": "object"
+      },
+      "RetrievalConfig": {
+        "additionalProperties": false,
+        "description": "The retrieval configuration a receipt claims actually ran.\n\nDeliberately explicit rather than a free-form dict: an evaluator can\nrecompute :meth:`fingerprint` and a caller cannot smuggle a path, endpoint or\ncredential into the hashed payload.",
+        "properties": {
+          "embedding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Embedding Fingerprints",
+            "type": "array"
+          },
+          "keyword_profile": {
+            "minLength": 1,
+            "title": "Keyword Profile",
+            "type": "string"
+          },
+          "probe_budget": {
+            "minimum": 0,
+            "title": "Probe Budget",
+            "type": "integer"
+          },
+          "rerank_enabled": {
+            "default": false,
+            "title": "Rerank Enabled",
+            "type": "boolean"
+          },
+          "rerank_model_digest": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rerank Model Digest"
+          },
+          "top_k": {
+            "minimum": 1,
+            "title": "Top K",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "keyword_profile",
+          "top_k",
+          "probe_budget"
+        ],
+        "title": "RetrievalConfig",
+        "type": "object"
+      },
+      "RetrievalReceipt": {
+        "additionalProperties": false,
+        "description": "Server-computed record of the retrieval arm that ran for one call.\n\nThis is *declarative evidence*, not proof of execution: a report may use it\nonly together with observable facts (scope vector refs, binding roles). The\nDTO validates that the claim is self-consistent; it cannot validate the core.",
+        "properties": {
+          "config": {
+            "$ref": "#/$defs/RetrievalConfig"
+          },
+          "config_hash": {
+            "minLength": 1,
+            "title": "Config Hash",
+            "type": "string"
+          },
+          "effective_mode": {
+            "enum": [
+              "keyword",
+              "vector",
+              "fusion",
+              "fusion_rerank"
+            ],
+            "title": "Effective Mode",
+            "type": "string"
+          },
+          "issued_at": {
+            "format": "date-time",
+            "title": "Issued At",
+            "type": "string"
+          },
+          "receipt_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Receipt Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "effective_mode",
+          "config",
+          "config_hash"
+        ],
+        "title": "RetrievalReceipt",
         "type": "object"
       },
       "RoleBinding": {

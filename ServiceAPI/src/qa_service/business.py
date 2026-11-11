@@ -73,6 +73,12 @@ class BusinessServices:
     qa: QAService | None = None
     evidence_reader: object | None = None
     feedback: object | None = None
+    #: Same SnapshotPublisher the versions route uses; the import worker
+    #: publishes a built snapshot with it unless the request staged the build.
+    publisher: object | None = None
+    #: The store that owns both KB pointers and job rows, so the worker can
+    #: publish and finish one job in a single transaction (cancel race).
+    store: object | None = None
 
 
 async def services(
@@ -99,7 +105,7 @@ async def services(
     parser = ParserRegistry()
     profile = chunk_profile or _profile_from_settings(container)
     model_service = build_model_runtime(container)
-    provider = _provider_bundle(model_service)
+    provider = _provider_bundle_for(container)
     vector = _vector_wiring(container, model_service, provider)
     builder = (
         IndexBuilder(
@@ -158,6 +164,9 @@ async def services(
             builds=rebuilds,
             store=container.store,
             knowledge=container.knowledge,
+            # Plan §3.2.1: an ordinary edit publishes by default; ``stage=true``
+            # is the explicit opt-out that leaves the new READY version inactive.
+            publisher=publisher,
         ),
         imports=ImportService(
             knowledge=container.knowledge,
@@ -191,7 +200,29 @@ async def services(
         qa=qa_service,
         evidence_reader=evidence_reader,
         feedback=feedback_service,
+        publisher=publisher,
+        store=container.store,
     )
+
+
+def _apply_retrieval_mode(retriever: object, mode: str) -> None:
+    """Give the retriever the deployment's arm selection.
+
+    ``auto`` is the default and changes nothing. An explicit arm must be
+    honoured by the retrieval layer; if that layer does not support mode
+    selection yet, the deployment fails loudly instead of pretending the
+    requested arm ran (which would also make the receipt lie).
+    """
+    if mode == "auto":
+        return
+    setter = getattr(retriever, "set_retrieval_mode", None)
+    if setter is None:
+        from qa_contracts.errors import FeatureNotImplemented
+
+        raise FeatureNotImplemented(
+            f"retrieval mode {mode} requires a mode-aware retriever"
+        )
+    setter(mode)
 
 
 def _provider_bundle(model_service: object | None) -> object | None:
@@ -202,6 +233,28 @@ def _provider_bundle(model_service: object | None) -> object | None:
 
     runtime = getattr(model_service, "_runtime", None)
     return build_provider(runtime) if isinstance(runtime, OllamaRuntime) else None
+
+
+def _provider_bundle_for(container: object) -> object | None:
+    """Provider bundle including the server-configured external adapter (G1).
+
+    The external endpoint comes only from settings; a request can never supply
+    it. With no endpoint the adapter is absent and a ``configured_remote``
+    binding fails explicitly instead of silently using the local runtime.
+    """
+    from qa_infrastructure.ollama import OllamaRuntime
+    from qa_infrastructure.openai_compatible import build_external_runtime
+    from qa_infrastructure.providers import build_provider
+
+    settings = getattr(container, "settings", None)
+    model_service = build_model_runtime(container)  # type: ignore[arg-type]
+    runtime = getattr(model_service, "_runtime", None)
+    local = runtime if isinstance(runtime, OllamaRuntime) else None
+    endpoint = getattr(settings, "external_model_endpoint", None)
+    external = build_external_runtime(endpoint=endpoint) if endpoint else None
+    if local is None and external is None:
+        return None
+    return build_provider(local, external=external)
 
 
 def _build_qa_services(
@@ -221,6 +274,10 @@ def _build_qa_services(
     index_root = container.settings.data_dir / "indexes"
     keyword = BM25Index(index_root)
     vector = vector or _VectorWiring()
+    # Deployment-level arm selection (R4 ablations). ``auto`` is the historical
+    # behaviour; an explicit arm is passed down so the retriever can enforce it
+    # and refuse rather than silently degrade when a snapshot cannot serve it.
+    retrieval_mode = container.settings.retrieval_mode
     retriever = HybridRetriever(
         keyword_reader=keyword,
         vector_reader=vector.reader,
@@ -229,11 +286,13 @@ def _build_qa_services(
         embedder=getattr(provider, "embedder", None),
         reranker=getattr(provider, "reranker", None),
     )
+    _apply_retrieval_mode(retriever, retrieval_mode)
     federation = FederatedRetriever(
         retriever=retriever,
         snapshots=reader,
         embedder=getattr(provider, "embedder", None),
     )
+    _apply_retrieval_mode(federation, retrieval_mode)
     router = KnowledgeRouter(
         catalog=AuthorizedKnowledgeCatalog(
             source=container.knowledge.all if container.knowledge is not None else None
@@ -245,7 +304,11 @@ def _build_qa_services(
     context = ContextBuilder(
         token_counter=(
             getattr(provider, "token_counter", None) or _UnavailableTokenCounter()
-        )
+        ),
+        # A rewriter is optional: without one the pinned question is used
+        # unchanged. It must be an adapter that accepts the REWRITER role, not
+        # the generator adapter (whose role check would always fail).
+        rewriter=getattr(provider, "rewriter", None),
     )
     guard = EvidenceGuard(
         snapshots=evidence,
@@ -272,6 +335,10 @@ def _build_qa_services(
         access=container.answer_access,
         snapshot_reader=reader,
         citation_resolver=guard,
+        # Server-side retrieval profile; the receipt is computed from this and
+        # the real scopes, never from a request field (P4 R4).
+        keyword_profile=container.settings.chunking.keyword_profile,
+        retrieval_mode=container.settings.retrieval_mode,
     )
     return qa, conversations, evidence
 

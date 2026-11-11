@@ -267,6 +267,14 @@ def test_execute_requires_a_qa_service_and_records_pre_loop_failures() -> None:
             self.finalized.append(result)
             return result
 
+        async def finalize_answer_with_event(
+            self, answer_id, result, expected, event, **kwargs
+        ):
+            self.answer = result
+            self.finalized.append(result)
+            self.events.append(event)
+            return result
+
         async def append_event(self, answer_id, event):
             self.events.append(event)
 
@@ -426,7 +434,9 @@ class _QA:
             SelectedRetrieval(question=question, scope=scope, binding_id="b", hits=[]),
         )
 
-    async def answer_selected(self, generation, context, pinned, binding, selected):
+    async def answer_selected(
+        self, generation, context, pinned, binding, selected, *, retrieval_question=None
+    ):
         if self.error is not None:
             raise self.error
         for event in self.events:
@@ -606,3 +616,49 @@ def test_cancel_of_a_task_that_never_started_persists_a_terminal_row() -> None:
     assert result.status == AnswerTerminal.CANCELLED
     assert repository.cancel_called is True
     assert [event.event for event in repository.events] == ["answer.cancelled"]
+
+
+def test_generator_format_failure_logs_shape_not_corpus(caplog, monkeypatch) -> None:
+    """Default diagnostics describe the structure, never the model's sentences."""
+    import logging
+
+    from qa_assistant.generation import GeneratorFormatInvalid
+    from qa_service.conversations import _log_generator_diagnostics
+
+    monkeypatch.delenv("QA_GENERATOR_EXCERPT_LOG", raising=False)
+    corpus_sentence = "运行安装程序并在完成后重启服务。"
+    error = GeneratorFormatInvalid(
+        "generator_format_invalid",
+        '```json\n{"text": "' + corpus_sentence + '", "citation": "chunk_1"}\n```',
+    )
+    with caplog.at_level(logging.WARNING, logger="qa_service.answers"):
+        _log_generator_diagnostics("answer_1", error, [])
+    message = caplog.text
+    assert "generator_format_invalid" in message and "answer_1" in message
+    # The actionable structure: wrong key name and a fence.
+    assert "'citation'" in message and "fenced=True" in message
+    # The corpus sentence must not reach the log by default.
+    assert corpus_sentence not in message
+    assert "excerpt" not in message
+
+
+def test_excerpt_logging_is_explicit_and_labeled(caplog, monkeypatch) -> None:
+    """An operator can opt in, and the log says it may contain corpus text."""
+    import logging
+
+    from qa_assistant.generation import GeneratorFormatInvalid
+    from qa_service.conversations import _log_generator_diagnostics
+
+    monkeypatch.setenv("QA_GENERATOR_EXCERPT_LOG", "1")
+    error = GeneratorFormatInvalid("generator_format_invalid", '{"citation": "c1"}')
+    with caplog.at_level(logging.WARNING, logger="qa_service.answers"):
+        _log_generator_diagnostics("answer_1", error, [])
+    assert "excerpt_may_contain_corpus" in caplog.text
+    assert "citation" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="qa_service.answers"):
+        _log_generator_diagnostics(
+            "answer_2", GeneratorFormatInvalid("claim_not_supported", "x"), []
+        )
+    assert caplog.text == ""

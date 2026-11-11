@@ -64,9 +64,10 @@ def scan_artifacts(paths: list[Path]) -> DistributionReport:
         except ValueError:
             relative = entry
         if not entry.exists():
-            # Nothing was scanned; claiming a clean result here would let a
-            # typo or an unbuilt artifact pass the distribution gate.
-            report.missing.append(str(relative))
+            # Nothing was scanned. Preserve the caller's exact target path:
+            # an absolute missing artifact inside the repo must stay absolute,
+            # just like one outside it; relative requests stay relative.
+            report.missing.append(str(entry))
             continue
         report.checked.append(str(relative))
         candidates = [entry] if entry.is_file() else (

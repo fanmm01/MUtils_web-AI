@@ -100,7 +100,12 @@ def load_python_report(path: Path) -> list[dict[str, object]]:
         rows.append(
             {
                 "file": normalized,
-                "line": float(summary.get("percent_covered", 0.0)) / 100.0,
+                # coverage.py's percent_covered mixes statements and branches;
+                # the frozen line gate must measure statements alone.
+                "line": float(
+                    summary.get("percent_statements_covered",
+                                summary.get("percent_covered", 0.0))
+                ) / 100.0,
                 "branch": _branch_ratio(summary),
             }
         )
@@ -115,17 +120,39 @@ def _branch_ratio(summary: dict[str, object]) -> float | None:
     return float(covered or 0) / float(total)
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _repo_relative(filename: str) -> str | None:
+    """Anchor every coverage filename to the actual repository root.
+
+    An unrelated repository can contain the same ``Evaluation/`` or ``src/``
+    suffix. Suffix matching alone would accept its coverage at this project's
+    threshold, or let it masquerade as an excluded file.
+    """
+    path = Path(filename.replace("\\", "/"))
+    resolved = (path if path.is_absolute() else ROOT / path).resolve(strict=False)
+    try:
+        return resolved.relative_to(ROOT).as_posix()
+    except ValueError:
+        return None
+
+
 def _threshold_for(filename: str) -> Threshold:
+    """Choose the frozen threshold for a repo-anchored path."""
+    relative = _repo_relative(filename)
+    if relative is None:
+        raise ValueError(f"coverage file is outside this repository: {filename}")
     for prefix, threshold in THRESHOLDS.items():
-        if prefix != "*" and filename.startswith(prefix):
+        if prefix != "*" and relative.startswith(prefix):
             return threshold
     return THRESHOLDS["*"]
 
 
 def _matches_root(filename: str, roots: tuple[str, ...]) -> bool:
-    """Match a report path against a repo-relative root, absolute or not."""
-    normalized = "/" + filename.lstrip("/")
-    return any(f"/{root}" in normalized for root in roots)
+    """Match only paths anchored under this repository."""
+    relative = _repo_relative(filename)
+    return relative is not None and any(relative.startswith(root) for root in roots)
 
 
 def scope_of(filename: str) -> str:
@@ -144,8 +171,9 @@ def scope_of(filename: str) -> str:
 
 
 def _excluded(filename: str) -> str | None:
+    normalized = filename.replace("\\", "/")
     for prefix, reason in EXCLUSIONS.items():
-        if filename.endswith(prefix):
+        if normalized.endswith(prefix):
             return reason
     return None
 
@@ -155,6 +183,9 @@ def evaluate(rows: list[dict[str, object]]) -> list[str]:
     failures: list[str] = []
     for row in rows:
         filename = str(row["file"])
+        if _repo_relative(filename) is None:
+            failures.append(f"{filename}: coverage file is outside this repository")
+            continue
         if scope_of(filename) != "product":
             continue
         if _excluded(filename):

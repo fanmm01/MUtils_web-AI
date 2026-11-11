@@ -38,6 +38,19 @@ from qa_infrastructure.ollama import (
 
 from .container import Container
 
+#: Roles whose adapter actually calls the runtime, so a probe proves something.
+MODEL_BACKED_ROLES: frozenset[str] = frozenset({"embedder", "generator"})
+#: Roles served by a deterministic local adapter (lexical rerank, whitespace
+#: support check, character-count estimate). They never call the model, so a
+#: runtime probe cannot fail them either. Reporting them as ``failed`` made the
+#: UI unable to build any profile at all: the QA core requires
+#: ``support_checker`` and ``token_counter``, yet they could never be verified
+#: (review N4). They are reported as *locally adapted* instead: neither a
+#: model-backed verification nor a failure.
+LOCALLY_ADAPTED_ROLES: frozenset[str] = frozenset(
+    {"support_checker", "token_counter", "reranker"}
+)
+
 
 class ModelRuntimeService:
     """Application-layer wiring between routes and the model ports."""
@@ -121,8 +134,6 @@ class ModelRuntimeService:
         await self._repository.save_discovery(report)
         # Enumerate and persist the observed catalog for each probed target so
         # ordinary listing stays offline; the report itself keeps only statuses.
-        from qa_contracts.models import ModelQuery
-
         for status in report.runtimes:
             from qa_contracts.models import RuntimeTarget
 
@@ -133,10 +144,30 @@ class ModelRuntimeService:
             if target is None or status.running != "present":
                 continue
             del RuntimeTarget
-            observed = await self._runtime.list_models(target, ModelQuery())
+            observed = await self._all_models(target)
             for model in observed:
                 await self._repository.save_model(model)
         return report
+
+    async def _all_models(self, target: object) -> list:
+        """Follow the catalog's local cursor so a large catalog is not truncated."""
+        from qa_contracts.models import ModelQuery
+
+        collected: list = []
+        seen: set[str] = set()
+        cursor: str | None = None
+        while True:
+            page = await self._runtime.list_models(
+                target, ModelQuery(limit=200, cursor=cursor)
+            )
+            fresh = [item for item in page if item.model_id not in seen]
+            if not fresh:
+                return collected
+            collected.extend(fresh)
+            seen.update(item.model_id for item in fresh)
+            if len(page) < 200:
+                return collected
+            cursor = page[-1].model_id
 
     async def list_runtimes(self) -> list[RuntimeStatus]:
         return await self._repository.list_runtimes()
@@ -181,8 +212,6 @@ class ModelRuntimeService:
         ``_targets[0]`` blindly mixed catalogs of different runtimes and could
         record a same-named model from the wrong endpoint.
         """
-        from qa_contracts.models import ModelQuery
-
         resolved_target = target_id
         if resolved_target is None:
             # Only unambiguous when exactly one runtime is configured.
@@ -196,7 +225,7 @@ class ModelRuntimeService:
         )
         if target is None:
             raise ProviderUnavailable("model target is not configured")
-        observed = await self._runtime.list_models(target, ModelQuery(limit=200))
+        observed = await self._all_models(target)
         match = next((item for item in observed if item.exact_tag == model_ref), None)
         if match is None:
             raise ProviderUnavailable("model is not present after transfer")
@@ -319,15 +348,9 @@ class ModelRuntimeService:
 
             raise ProviderUnavailable("job repository is not wired")
         # Two confirmations for the same target/model while a transfer is still
-        # active must not start a second pull; return the existing job instead.
-        active = await jobs.list_active(JobKind.MODEL_INSTALL.value)
-        for job in active:
-            payload = await jobs.payload(job.job_id)
-            if (
-                payload.get("target_id") == preview.target_id
-                and payload.get("model_ref") == preview.model_ref
-            ):
-                return job
+        # active must not start a second pull. The database enforces this with a
+        # partial unique index over active states (``dedupe_key``), so the race
+        # between two simultaneous confirmations resolves before either pulls.
         return await jobs.enqueue(
             JobCommand(
                 kind=JobKind.MODEL_INSTALL,
@@ -339,9 +362,14 @@ class ModelRuntimeService:
                     "handle_id": handle.handle_id,
                 },
                 idempotency_key=idempotency_key or None,
+                dedupe_key=f"{preview.target_id}\x1f{preview.model_ref}",
             ),
             f"install-{preview.preview_id}",
         )
+
+    async def get_preview(self, preview_id: str):
+        """Read one persisted install preview; the worker compares identities to it."""
+        return await self._repository.get_preview(preview_id)
 
     async def verify_model(
         self, model_id: str, roles: list, access: AccessScope
@@ -369,6 +397,7 @@ class ModelRuntimeService:
         )
         verified: list = []
         failed: list = []
+        locally_adapted: list = []
         for role in roles:
             binding = RoleBinding(
                 role=role,
@@ -377,6 +406,17 @@ class ModelRuntimeService:
                 location=ExecutionLocation.LOCAL,
                 runtime_target_id=model.runtime_target_id,
             )
+            if role.value in LOCALLY_ADAPTED_ROLES:
+                # Deterministic local adapter: the runtime cannot be asked to
+                # prove or disprove it. It is neither verified against the model
+                # nor a failure (review N4).
+                locally_adapted.append(role)
+                continue
+            if role.value not in MODEL_BACKED_ROLES:
+                # A role with no adapter at all (rewriter) cannot be validated
+                # yet; saying "verified" would fabricate a capability.
+                failed.append(role)
+                continue
             try:
                 await self._guard.check(binding)
                 if role == ModelRole.EMBEDDER:
@@ -408,6 +448,7 @@ class ModelRuntimeService:
             runtime_version=None,
             verified_roles=verified,
             failed_roles=failed,
+            locally_adapted_roles=locally_adapted,
         )
         # The tested identity is storage metadata, not part of the frozen DTO.
         await self._repository.save_verification(result, model_digest=model.digest)
@@ -451,6 +492,29 @@ class ModelRuntimeService:
                     runtime_target_id=runtime_target_id,
                 )
             )
+        # The QA core requires support_checker and token_counter, but both are
+        # served by deterministic local adapters (LOCALLY_ADAPTED_ROLES) and a
+        # profile need not list them. Binding them to the generator's identity
+        # keeps the immutable binding role-complete; no model call is made for
+        # these roles, and reporting them as missing used to fail every answer
+        # from a minimal profile.
+        from qa_contracts.models import ModelRole as _Role
+
+        present = {bound.role for bound in roles}
+        generator = profile.roles.get(_Role.GENERATOR)
+        if generator is not None:
+            for optional in (_Role.SUPPORT_CHECKER, _Role.TOKEN_COUNTER):
+                if optional in present:
+                    continue
+                roles.append(
+                    RoleBinding(
+                        role=optional,
+                        policy=profile.policy_default,
+                        identity=generator,
+                        location=ExecutionLocation.LOCAL,
+                        runtime_target_id=generator.runtime_target_id,
+                    )
+                )
         candidates: list[CandidateEmbedder] = []
         if active_scopes is not None:
             embedder = profile.roles.get(ModelRole.EMBEDDER)

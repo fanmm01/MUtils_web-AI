@@ -6,6 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +72,48 @@ def test_missing_target_does_not_poison_a_real_scan_but_still_fails(tmp_path: Pa
     payload = module.scan_report(report, scanned=True, exit_code=1)
     assert payload["scanned"] is True
     assert payload["missing"] == [str(tmp_path / "absent.gguf")]
+
+
+def test_missing_absolute_target_inside_repo_preserves_requested_path() -> None:
+    """Absolute requests remain absolute even when the path is under ROOT."""
+    module = _load()
+    with tempfile.TemporaryDirectory(prefix="dist-gate-", dir=ROOT) as temp:
+        missing = Path(temp) / "absent.gguf"
+        assert missing.is_absolute() and not missing.exists()
+        report = module.scan_artifacts([missing])
+        assert report.checked == []
+        assert report.missing == [str(missing)]
+        payload = module.scan_report(report, scanned=bool(report.checked), exit_code=1)
+        assert payload["unscanned"] == [str(missing)]
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--json", "--check", str(missing)],
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 1
+        assert json.loads(result.stdout)["missing"] == [str(missing)]
+
+
+def test_missing_relative_target_inside_repo_preserves_requested_path() -> None:
+    module = _load()
+    with tempfile.TemporaryDirectory(prefix="dist-gate-", dir=ROOT) as temp:
+        missing = Path(temp).relative_to(ROOT) / "absent.gguf"
+        assert not missing.is_absolute() and not missing.exists()
+        report = module.scan_artifacts([missing])
+        assert report.missing == [str(missing)]
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--json", "--check", str(missing)],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 1
+        assert json.loads(result.stdout)["unscanned"] == [str(missing)]
+
+
+def test_missing_absolute_target_outside_repo_preserves_requested_path(tmp_path: Path) -> None:
+    module = _load()
+    assert not tmp_path.is_relative_to(ROOT)
+    missing = tmp_path / "absent.gguf"
+    report = module.scan_artifacts([missing])
+    assert report.checked == [] and report.missing == [str(missing)]
 
 
 def test_weight_suffixes_and_large_model_dirs_are_reported(tmp_path: Path) -> None:

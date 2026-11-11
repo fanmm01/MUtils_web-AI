@@ -303,6 +303,27 @@ class OllamaRuntime:
                     )
                 ]
             )
+        refs = await self._catalog(target)
+        if query.runtime_target_id is not None and query.runtime_target_id != target.target_id:
+            return []
+        # The catalog is returned whole by the runtime (no server-side cursor),
+        # so page it locally: a fixed ``[:limit]`` silently hid every model
+        # after the first page, making a 201st model undiscoverable and
+        # unverifiable forever. The runtime's own order is preserved.
+        start = 0
+        if query.cursor:
+            start = next(
+                (
+                    index + 1
+                    for index, item in enumerate(refs)
+                    if item.model_id == query.cursor
+                ),
+                len(refs),
+            )
+        return refs[start : start + query.limit]
+
+    async def _catalog(self, target: RuntimeTarget) -> list[ModelRef]:
+        """Read the complete runtime catalog as one page."""
         body = await self._transport.get(f"{self._endpoint(target.target_id)}/api/tags")
         rows = body.get("models")
         if not isinstance(rows, list):
@@ -336,27 +357,17 @@ class OllamaRuntime:
                 digest=digest,
             )
             refs.append(ref)
-        if query.runtime_target_id is not None and query.runtime_target_id != target.target_id:
-            return []
-        return refs[: query.limit]
+        return refs
 
     async def inspect(self, ref: ModelRef) -> ModelRef:
         target = self._target(ref.runtime_target_id)
-        body = await self._transport.get(f"{self._endpoint(target.target_id)}/api/tags")
-        rows = body.get("models")
-        if not isinstance(rows, list):
-            raise ProviderUnavailable("runtime returned an invalid model list")
-        observed: Mapping[str, Any] | None = None
-        for row in rows:
-            if not isinstance(row, Mapping):
-                continue
-            name = _optional_string(row.get("name")) or _optional_string(row.get("model"))
-            if name == ref.exact_tag:
-                observed = row
-                break
-        if observed is None:
+        observed_ref = next(
+            (item for item in await self._catalog(target) if item.exact_tag == ref.exact_tag),
+            None,
+        )
+        if observed_ref is None:
             raise ModelUnavailable(ref.model_id, "model is not present in the runtime catalog")
-        digest = _resolved_digest(observed.get("digest"))
+        digest = observed_ref.digest
         if ref.identity_status == "resolved" and (digest is None or digest != ref.digest):
             raise ModelChanged(ref.digest or "unresolved", digest or "unresolved")
         if ref.identity_status != "resolved" and digest is None:
@@ -457,12 +468,23 @@ class OllamaRuntime:
     ) -> AsyncIterator[DraftFragment]:
         return self._stream(request, binding)
 
+    def stream_for_role(
+        self,
+        request: GenerationRequest,
+        binding: RoleBinding,
+        role: ModelRole,
+    ) -> AsyncIterator[DraftFragment]:
+        """Stream under an explicit role (rewriter uses the same runtime/model)."""
+        return self._stream(request, binding, role=role)
+
     async def _stream(
         self,
         request: GenerationRequest,
         binding: RoleBinding,
+        *,
+        role: ModelRole = ModelRole.GENERATOR,
     ) -> AsyncIterator[DraftFragment]:
-        await self._check(binding, ModelRole.GENERATOR)
+        await self._check(binding, role)
         if request.binding_id == "":
             raise ValidationFailed([ErrorDetail(field="binding_id", reason="is required")])
         if request.prompt == "":
@@ -731,6 +753,22 @@ def _binding_target(binding: RoleBinding) -> str:
     return target_id
 
 
+def _operation_of(url: httpx.URL) -> str | None:
+    """The Ollama API operation this request addresses, ignoring any prefix.
+
+    A server-configured endpoint may legitimately carry a path prefix
+    (``http://host/ollama``), so comparing the whole path to ``/api/show``
+    silently disabled the error classification: a genuine "model not found"
+    became a generic 404 and a NaN embedding became a generic provider error.
+    Match the operation suffix instead.
+    """
+    path = url.path.rstrip("/")
+    for operation in ("/api/show", "/api/embed", "/api/generate", "/api/tags", "/api/pull"):
+        if path.endswith(operation):
+            return operation
+    return None
+
+
 def _response_json(response: httpx.Response) -> Mapping[str, Any]:
     if response.status_code in {404, 500}:
         try:
@@ -738,16 +776,16 @@ def _response_json(response: httpx.Response) -> Mapping[str, Any]:
         except ValueError:
             payload = None
         error = payload.get("error") if isinstance(payload, Mapping) else None
-        path = response.request.url.path
+        operation = _operation_of(response.request.url)
         if (
-            path == "/api/show"
+            operation == "/api/show"
             and response.status_code == 404
             and isinstance(error, str)
             and re.fullmatch(r"model ['\"].+['\"] not found(?:, try pulling it first)?", error)
         ):
             raise _MissingLocalModel("unknown", "model is not installed locally")
         if (
-            path == "/api/embed"
+            operation == "/api/embed"
             and response.status_code == 500
             and isinstance(error, str)
             and re.fullmatch(r"json: unsupported value: (?:NaN|[+-]?Inf)", error)

@@ -506,8 +506,10 @@ def test_ask_runs_configured_profile_and_audits_model_call(model_api) -> None:
     )
     versions = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()
     version_id = versions[-1]["version_id"]
+    # §3.2.1: the document edit already published; the CAS replay is a no-op.
     published = client.post(
-        f"/v1/versions/{version_id}/publish", json={"expected_active_version_id": None}
+        f"/v1/versions/{version_id}/publish",
+        json={"expected_active_version_id": version_id},
     )
     assert published.status_code == 200, published.text
     strict = TestClient(client.app, raise_server_exceptions=True)
@@ -952,7 +954,7 @@ def test_retest_records_the_answer_and_rejects_a_stale_issue_revision(model_api)
     versions = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()
     client.post(
         f"/v1/versions/{versions[-1]['version_id']}/publish",
-        json={"expected_active_version_id": None},
+        json={"expected_active_version_id": versions[-1]["version_id"]},
     )
     chunk_id = client.post(
         "/v1/search", json={"question": "安装步骤", "top_k": 5}

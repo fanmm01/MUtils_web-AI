@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { ensurePublished } from "./publish-helpers.js";
 
 async function setupKb(page: Page, name: string): Promise<{ kbId: string; corpus: string }> {
   const created = await page.request.post("/v1/kbs", { data: { name } });
@@ -50,9 +51,7 @@ async function uploadAndConfirm(page: Page, corpus: string, mode: "merge" | "mir
     await card.locator("dt", { hasText: "结果版本" }).locator("xpath=following-sibling::dd[1]").innerText()
   ).trim();
   expect(versionId).toMatch(/^ver_/);
-  await page.getByRole("button", { name: "发布此版本" }).first().click();
-  await page.getByRole("button", { name: "确认发布" }).click();
-  await expect(page.locator("main")).toContainText(`已发布：版本 ${versionId} 现在是活动版本`);
+  await ensurePublished(page, versionId);
   return versionId;
 }
 

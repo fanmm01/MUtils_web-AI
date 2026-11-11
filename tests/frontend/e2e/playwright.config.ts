@@ -19,7 +19,11 @@ const channel = process.env.QA_E2E_BROWSER_CHANNEL ?? "msedge";
 
 export default defineConfig({
   testDir: ".",
+  // The P4 host cases need their own HTTPS sites and protocol stand-in
+  // (playwright.p4.config.ts); collecting them here would make `npm run
+  // test:e2e` fail on ports this config never starts.
   testMatch: "*.e2e.ts",
+  testIgnore: "p4-widget-hosts.e2e.ts",
   outputDir: "./test-results",
   fullyParallel: false,
   workers: 1,

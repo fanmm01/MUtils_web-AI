@@ -16,5 +16,5 @@
   "report_id": "report_live_fusion_rerun",
   "max_cases": 0,
   "corpus_root": "Evaluation/fixtures/live-corpus",
-  "support_review": "artifacts/evaluation/live/support-review.json"
+  "support_review": "artifacts/evaluation/live-rerun/fusion/support-review.json"
 }

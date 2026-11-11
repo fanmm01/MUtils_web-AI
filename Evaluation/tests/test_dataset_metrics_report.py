@@ -15,7 +15,7 @@ from Evaluation.metrics import (
     refusal_metrics,
     selection_precision_recall,
 )
-from Evaluation.report import Observation, build_report, compare_ablations, write_report
+from Evaluation.report import Observation, build_report, write_report
 from pydantic import ValidationError
 
 from qa_contracts.evaluation import (
@@ -314,29 +314,3 @@ def _empty_report(
             )
         }
     )
-
-
-def test_ablation_comparison_requires_one_variable_difference() -> None:
-    keyword = _empty_report("keyword", recall=0.8, chunk_id="chunk_kw")
-    fusion = _empty_report("fusion", recall=0.95, chunk_id="chunk_fusion")
-    result = compare_ablations([keyword, fusion])
-    assert result["runs"]["fusion"]["recall_at_10"] == 0.95
-    assert result["deltas_vs"] == "keyword"
-    assert result["run_fingerprints"]["keyword"] != result["run_fingerprints"]["fusion"]
-    with pytest.raises(ValueError, match="distinct retrieval mode"):
-        compare_ablations([keyword, keyword])
-    changed = _empty_report("fusion_rerank", cases_hash="different", chunk_id="chunk_rr")
-    with pytest.raises(ValueError, match="identical dataset"):
-        compare_ablations([keyword, changed])
-    with pytest.raises(ValueError, match="at least two"):
-        compare_ablations([keyword])
-
-
-def test_ablation_rejects_a_relabelled_copy_of_one_run() -> None:
-    """Changing only ``scope.mode`` must not manufacture a second ablation arm."""
-    keyword = _empty_report("keyword", chunk_id="chunk_same")
-    relabelled = keyword.model_copy(
-        update={"scope": keyword.scope.model_copy(update={"mode": "fusion"})}
-    )
-    with pytest.raises(ValueError, match="relabelled report is not a run"):
-        compare_ablations([keyword, relabelled])

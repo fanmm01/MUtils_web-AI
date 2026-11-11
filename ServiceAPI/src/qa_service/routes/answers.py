@@ -64,7 +64,30 @@ async def ask(
 ) -> AskResponse:
     services = await services_for(container)
     assert services.conversations is not None
+    key = read_idempotency_key(request)
     session_id = body.session_id
+    submitted = SubmitAnswer(
+        question=body.question,
+        selection=body.selection,
+        inference=body.inference,
+    )
+    # Plan §5.2: the idempotency record is consulted before a session is
+    # created. A retry of ``/v1/ask`` must replay the original answer and its
+    # session instead of auto-creating a second session for the same key. The
+    # service compares the stored request hash and the named session, so a key
+    # reused for another question or session is a 409, not a replay.
+    existing = (
+        await services.conversations.idempotent_answer(
+            key, submitted, principal, session_id
+        )
+        if key
+        else None
+    )
+    if existing is not None:
+        current = await services.conversations.get_answer(
+            existing.answer_id, principal, scope
+        )
+        return AskResponse(answer=current)
     if session_id is None:
         created = await services.conversations.create(
             CreateSession(selection=body.selection, inference=body.inference), principal
@@ -72,14 +95,10 @@ async def ask(
         session_id = created.session_id
     accepted = await services.conversations.accept(
         session_id,
-        SubmitAnswer(
-            question=body.question,
-            selection=body.selection,
-            inference=body.inference,
-        ),
+        submitted,
         principal,
         scope,
-        key=read_idempotency_key(request),
+        key=key,
     )
     if accepted.status != AnswerTerminal.PENDING:
         return AskResponse(answer=accepted)
@@ -88,11 +107,15 @@ async def ask(
     services.conversations.start(accepted.answer_id, scope)
     deadline = asyncio.get_running_loop().time() + body.wait_seconds
     while asyncio.get_running_loop().time() < deadline:
-        current = await services.conversations.get_answer(accepted.answer_id, principal)
+        current = await services.conversations.get_answer(
+            accepted.answer_id, principal, scope
+        )
         if current.status != AnswerTerminal.PENDING:
             return AskResponse(answer=current)
         await asyncio.sleep(0.05)
-    current = await services.conversations.get_answer(accepted.answer_id, principal)
+    current = await services.conversations.get_answer(
+        accepted.answer_id, principal, scope
+    )
     if current.status != AnswerTerminal.PENDING:
         return AskResponse(answer=current)
     return AskResponse(
@@ -117,11 +140,13 @@ async def create_session(
 
 @router.get("/v1/sessions/{session_id}/history", response_model=list[Turn])
 async def history(
-    session_id: str, container: ContainerDep, principal: PrincipalDep
+    session_id: str, container: ContainerDep, principal: PrincipalDep, scope: ScopeDep
 ) -> list[Turn]:
     services = await services_for(container)
     assert services.conversations is not None
-    return await services.conversations.history(session_id, principal)
+    # The current server grant travels with every history read: revoking a KB
+    # must also close its old answers (§3.2.6), not just new lookups.
+    return await services.conversations.history(session_id, principal, scope)
 
 
 @router.get("/v1/sessions/{session_id}/selection", response_model=SessionSelection)
@@ -176,20 +201,22 @@ async def submit_answer(
 
 @router.get("/v1/answers/{answer_id}", response_model=Answer)
 async def get_answer(
-    answer_id: str, container: ContainerDep, principal: PrincipalDep
+    answer_id: str, container: ContainerDep, principal: PrincipalDep, scope: ScopeDep
 ) -> Answer:
     services = await services_for(container)
     assert services.conversations is not None
-    return await services.conversations.get_answer(answer_id, principal)
+    return await services.conversations.get_answer(answer_id, principal, scope)
 
 
 @router.post("/v1/answers/{answer_id}/cancel", response_model=Answer)
 async def cancel_answer(
-    answer_id: str, container: ContainerDep, principal: PrincipalDep
+    answer_id: str, container: ContainerDep, principal: PrincipalDep, scope: ScopeDep
 ) -> Answer:
     services = await services_for(container)
     assert services.conversations is not None
-    return await services.conversations.cancel(answer_id, principal)
+    # Cancelling must not disclose a revoked answer either: the read inside
+    # checks the caller's current grant before returning any body (§3.2.6).
+    return await services.conversations.cancel(answer_id, principal, scope)
 
 
 @router.get(
@@ -226,6 +253,7 @@ async def answer_events(
     request: Request,
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
 ):
     services = await services_for(container)
     assert services.conversations is not None
@@ -238,7 +266,11 @@ async def answer_events(
             raise ValidationFailed(
                 [ErrorDetail(field="Last-Event-ID", reason="must be an integer")]
             ) from exc
-    events = await services.conversations.answer_events(answer_id, principal, after)
+    # Every replay and live poll below uses this scope: a revoked KB must not
+    # keep streaming historical answer events.
+    events = await services.conversations.answer_events(
+        answer_id, principal, after, access=scope
+    )
     accept = request.headers.get("Accept", "")
     if "text/event-stream" in accept.lower():
         async def stream():
@@ -268,12 +300,14 @@ async def answer_events(
                         terminal_seen = True
                 if terminal_seen:
                     return
-                answer = await services.conversations.get_answer(answer_id, principal)
+                answer = await services.conversations.get_answer(
+                    answer_id, principal, scope
+                )
                 if answer.status != AnswerTerminal.PENDING:
                     # The terminal state is durable but its event write may have
                     # raced; drain one final time and then stop.
                     pending = await services.conversations.answer_events(
-                        answer_id, principal, seen
+                        answer_id, principal, seen, access=scope
                     )
                     if pending:
                         continue
@@ -285,7 +319,7 @@ async def answer_events(
                     yield ": keep-alive\n\n"
                 await asyncio.sleep(SSE_POLL_SECONDS)
                 pending = await services.conversations.answer_events(
-                    answer_id, principal, seen
+                    answer_id, principal, seen, access=scope
                 )
 
         return StreamingResponse(

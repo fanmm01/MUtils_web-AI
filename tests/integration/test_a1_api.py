@@ -18,10 +18,12 @@ def _create_kb(client: TestClient, name: str = "产品") -> dict[str, object]:
     return response.json()
 
 
-def _document(client: TestClient, kb_id: str, title: str, text: str) -> dict[str, object]:
+def _document(
+    client: TestClient, kb_id: str, title: str, text: str, *, stage: bool = False
+) -> dict[str, object]:
     response = client.post(
         f"/v1/kbs/{kb_id}/documents",
-        json={"kb_id": kb_id, "title": title, "text": text},
+        json={"kb_id": kb_id, "title": title, "text": text, "stage": stage},
     )
     assert response.status_code == 202, response.text
     return response.json()
@@ -199,7 +201,10 @@ def test_upload_import_publish_and_versions(api: TestClient, tmp_path: Path) -> 
     assert put.status_code == 202, put.text
     completed = api.post(f"/v1/uploads/{batch_id}/complete")
     assert completed.status_code == 202, completed.text
-    assert completed.json()["complete"] is True
+    # Client uploads never claim full source coverage (§3.3), so they can never
+    # authorize a mirror removal. The file list is still exactly what arrived.
+    assert completed.json()["complete"] is False
+    assert completed.json()["scan_scope"] == "partial"
     assert completed.json()["files"][0]["relative_path"] == "install.md"
 
     preview = api.post(
@@ -230,8 +235,10 @@ def test_upload_import_publish_and_versions(api: TestClient, tmp_path: Path) -> 
 
     versions = api.get(f"/v1/kbs/{kb['kb_id']}/versions").json()
     assert [item["version_id"] for item in versions] == [version_id]
+    # A confirmed import publishes its snapshot itself (§3.2.1); an operator
+    # publish is only a redundant CAS-checked replay of the same pointer.
     published = api.post(
-        f"/v1/versions/{version_id}/publish", json={"expected_active_version_id": None}
+        f"/v1/versions/{version_id}/publish", json={"expected_active_version_id": version_id}
     )
     assert published.status_code == 200, published.text
     assert published.json()["state"] == "published"
@@ -589,22 +596,20 @@ def test_documents_and_qa_pairs_enter_a_rebuilt_snapshot(api: TestClient) -> Non
 
     versions = api.get(f"/v1/kbs/{kb['kb_id']}/versions").json()
     latest = [item for item in versions if item["version_id"] == qa_version][0]
-    assert latest["state"] == "ready"
+    # §3.2.1: an ordinary content edit builds and *publishes*; only an explicit
+    # ``stage=true`` would leave the new version READY-but-inactive.
+    assert latest["state"] == "published"
     assert set(latest["document_revisions"]) == {
         document["document_id"],
         qa.json()["document_id"],
     }
+    assert api.get(f"/v1/kbs/{kb['kb_id']}").json()["active_version_id"] == qa_version
+    assert qa.json()["requires_publish"] is False
 
     chunks = _snapshot_chunks(api, kb["kb_id"], qa_version)
     texts = [chunk["text"] for chunk in chunks]
     assert any("备份" in text for text in texts)
     assert any(text.startswith("Question: 怎么备份？") for text in texts)
-
-    published = api.post(
-        f"/v1/versions/{qa_version}/publish", json={"expected_active_version_id": None}
-    )
-    assert published.status_code == 200, published.text
-    assert api.get(f"/v1/kbs/{kb['kb_id']}").json()["active_version_id"] == qa_version
 
     # A later edit rebuilds from the whole base and keeps both content kinds.
     edited = api.patch(
@@ -632,8 +637,9 @@ def test_deleting_the_only_qa_publishes_an_empty_snapshot(api: TestClient) -> No
     )
     assert qa.status_code == 202, qa.text
     initial = qa.json()["version_id"]
+    # The edit already published ``initial``; this is a no-op CAS replay.
     assert api.post(
-        f"/v1/versions/{initial}/publish", json={"expected_active_version_id": None}
+        f"/v1/versions/{initial}/publish", json={"expected_active_version_id": initial}
     ).status_code == 200
     pair = api.get(f"/v1/qa-pairs/{qa.json()['document_id']}").json()
     deleted = api.delete(
@@ -644,13 +650,10 @@ def test_deleting_the_only_qa_publishes_an_empty_snapshot(api: TestClient) -> No
     empty_version = deleted.json()["version_id"]
     assert empty_version and empty_version != initial
     snapshot = api.get(f"/v1/versions/{empty_version}").json()
-    assert snapshot["state"] == "ready"
+    # The empty snapshot was published by the same delete that built it.
+    assert snapshot["state"] == "published"
     assert snapshot["document_revisions"] == {}
     assert _snapshot_chunks(api, kb["kb_id"], empty_version) == []
-    assert api.post(
-        f"/v1/versions/{empty_version}/publish",
-        json={"expected_active_version_id": initial},
-    ).status_code == 200
     assert api.get(f"/v1/kbs/{kb['kb_id']}").json()["active_version_id"] == empty_version
 
 
@@ -658,8 +661,9 @@ def test_deleting_the_only_document_publishes_an_empty_snapshot(api: TestClient)
     kb = _create_kb(api)
     receipt = _document(api, kb["kb_id"], "single", "only document")
     initial = receipt["version_id"]
+    # Already active from the create; replaying the same CAS is a no-op.
     assert api.post(
-        f"/v1/versions/{initial}/publish", json={"expected_active_version_id": None}
+        f"/v1/versions/{initial}/publish", json={"expected_active_version_id": initial}
     ).status_code == 200
     document_id = receipt["document_id"]
     latest = api.get(f"/v1/documents/{document_id}").json()
@@ -672,10 +676,7 @@ def test_deleting_the_only_document_publishes_an_empty_snapshot(api: TestClient)
     assert version and version != initial
     assert api.get(f"/v1/versions/{version}").json()["document_revisions"] == {}
     assert _snapshot_chunks(api, kb["kb_id"], version) == []
-    assert api.post(
-        f"/v1/versions/{version}/publish",
-        json={"expected_active_version_id": initial},
-    ).status_code == 200
+    assert api.get(f"/v1/kbs/{kb['kb_id']}").json()["active_version_id"] == version
 
 
 def test_deleted_qa_pair_leaves_the_next_snapshot(api: TestClient) -> None:
@@ -938,7 +939,11 @@ def test_feedback_supplement_retest_resolve_chain_is_durable(api: TestClient) ->
     _document(api, kb["kb_id"], "安装", "安装步骤：运行安装程序。")
     versions = api.get(f"/v1/kbs/{kb['kb_id']}/versions").json()
     first_version = versions[-1]["version_id"]
-    api.post(f"/v1/versions/{first_version}/publish", json={"expected_active_version_id": None})
+    # The create already published it; replay the same CAS (a no-op).
+    api.post(
+        f"/v1/versions/{first_version}/publish",
+        json={"expected_active_version_id": first_version},
+    )
     first_snapshot = api.get(f"/v1/versions/{first_version}").json()
     selected = ExplicitSelection(targets=[KBTarget(kb_id=kb["kb_id"], version_id=first_version)])
 
@@ -980,17 +985,14 @@ def test_feedback_supplement_retest_resolve_chain_is_durable(api: TestClient) ->
     assert feedback.json()["question"] == "安装步骤"
     issue = api.get("/v1/issues").json()[0]
 
-    # Operator supplements the KB and publishes a new version.
+    # Operator supplements the KB; §3.2.1 publishes the new version directly.
     _document(api, kb["kb_id"], "安装与回滚", "回滚步骤：先停止服务。")
     versions = api.get(f"/v1/kbs/{kb['kb_id']}/versions").json()
     second_version = versions[-1]["version_id"]
     assert second_version != first_version
-    published = api.post(
-        f"/v1/versions/{second_version}/publish",
-        json={"expected_active_version_id": first_version},
-    )
-    assert published.status_code == 200, published.text
-    second_snapshot = published.json()
+    second_snapshot = api.get(f"/v1/versions/{second_version}").json()
+    assert second_snapshot["state"] == "published"
+    assert api.get(f"/v1/kbs/{kb['kb_id']}").json()["active_version_id"] == second_version
     new_revisions = {
         revision
         for document_id, revision in second_snapshot["document_revisions"].items()
@@ -1153,12 +1155,17 @@ def test_issue_resolution_rejects_cross_kb_and_unpublished_links(api: TestClient
     original = _create_kb(api, "original")
     other = _create_kb(api, "other")
     original_doc = _document(api, original["kb_id"], "original", "Original knowledge base text")
-    other_doc = _document(api, other["kb_id"], "other", "Other knowledge base text")
+    # Explicit staging keeps the other base's version READY (never published),
+    # which is exactly the link this test must reject.
+    other_doc = _document(
+        api, other["kb_id"], "other", "Other knowledge base text", stage=True
+    )
     original_version = api.get(f"/v1/kbs/{original['kb_id']}/versions").json()[-1]
     other_version = api.get(f"/v1/kbs/{other['kb_id']}/versions").json()[-1]
+    assert other_version["state"] == "ready"
     assert api.post(
         f"/v1/versions/{original_version['version_id']}/publish",
-        json={"expected_active_version_id": None},
+        json={"expected_active_version_id": original_version["version_id"]},
     ).status_code == 200
     selected = ExplicitSelection(targets=[KBTarget(
         kb_id=original["kb_id"], version_id=original_version["version_id"]
@@ -1255,7 +1262,13 @@ def test_resolution_cannot_rewrite_the_recorded_retest(api: TestClient) -> None:
 
     resolved = api.patch(
         f"/v1/issues/{issue_id}",
-        json={"status": "resolved", "expected_revision": 1},
+        json={
+            "status": "resolved",
+            "expected_revision": 1,
+            # A recorded-but-missing retest is audit, not proof; the operator
+            # must state why the issue is considered resolved.
+            "note": "复测记录保留；人工复核补库文本",
+        },
     )
     assert resolved.status_code == 200, resolved.text
     assert resolved.json()["retest_answer_id"] == "answer_recorded_retest"

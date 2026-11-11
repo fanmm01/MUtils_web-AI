@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from qa_contracts.answers import Hit
-from qa_contracts.errors import PermissionDenied, ValidationFailed
-from qa_contracts.models import InferenceBinding
+from qa_contracts.errors import ModelCapabilityMissing, PermissionDenied, ValidationFailed
+from qa_contracts.models import InferenceBinding, ModelRole
 from qa_contracts.operations import AccessScope
 from qa_contracts.selection import (
     AutoSelection,
@@ -130,13 +130,27 @@ class KnowledgeRouter:
             if any(item.kb_id not in access.kb_ids or not item.version_id for item in descriptors):
                 raise PermissionDenied("retrieve knowledge base")
             ranked = await self.rank_candidates(query, descriptors, context)
+            if not ranked and descriptors:
+                # Metadata can be empty even when the authorized immutable
+                # snapshot has relevant body evidence. Probe a deterministic,
+                # bounded subset; never expand beyond the authorized catalog.
+                if len(descriptors) > 50:
+                    raise ValueError(
+                        "too many authorized fallback candidates; narrow the selection"
+                    )
+                ranked = [
+                    RankedKB(
+                        kb_id=item.kb_id, score=0.0, reason="bounded catalog fallback"
+                    )
+                    for item in sorted(descriptors, key=lambda row: row.kb_id)
+                ]
             if len(ranked) > 50:
                 # ProbeBudget caps candidate reads; never silently omit likely KBs.
                 raise ValueError("too many matching knowledge bases; narrow the candidates")
+            ranked_ids = {item.kb_id for item in ranked}
             requested = [
                 KBTarget(kb_id=item.kb_id, version_id=item.version_id)
-                for item in descriptors
-                if any(rank.kb_id == item.kb_id for rank in ranked)
+                for item in descriptors if item.kb_id in ranked_ids
             ]
             pinned = (
                 (await self._snapshots.resolve_many(requested, access)).targets if requested else []
@@ -198,17 +212,27 @@ class KnowledgeRouter:
         binding: InferenceBinding,
         *,
         full_retrieval_top_k: int | None = None,
+        retrieval_query: str | None = None,
     ) -> tuple[SelectionResult, dict[str, list[Hit]] | None]:
+        """Consume a prepared selection; optionally retrieve with another query.
+
+        ``query`` still identifies the prepared capture (authorization and
+        candidate pinning), while ``retrieval_query`` may be a rewritten search
+        string. The selected KBs and versions never depend on that string.
+        """
         capture = self._prepared.pop(prepared.prepared_id, None)
         if capture is None or capture[0] != prepared:
             raise PermissionDenied("use prepared knowledge selection")
         if capture[2] != context or capture[3] != query:
             raise PermissionDenied("use prepared knowledge selection")
         access = capture[1]
+        search_query = query if retrieval_query is None else retrieval_query
+        if not search_query.strip():
+            raise ValidationFailed()
         if isinstance(prepared.requested, ExplicitSelection):
             explicit_hits = (
                 await self._retrieve_candidates(
-                    query, prepared, binding, access, top_k=full_retrieval_top_k
+                    search_query, prepared, binding, access, top_k=full_retrieval_top_k
                 )
                 if full_retrieval_top_k is not None
                 else None
@@ -239,28 +263,31 @@ class KnowledgeRouter:
         candidate_hits: dict[str, list[Hit]] | None = None
         if full_retrieval_top_k is not None:
             candidate_hits = await self._retrieve_candidates(
-                query, prepared, binding, access, top_k=full_retrieval_top_k
+                search_query, prepared, binding, access, top_k=full_retrieval_top_k
             )
-            terms = _terms(query)
-            probes = [
-                ProbeResult(
-                    kb_id=target.kb_id,
-                    version_id=target.version_id,
-                    has_evidence=bool(candidate_hits[target.kb_id]),
-                    score=max(
-                        (
-                            len(terms & _terms(hit.text)) / len(terms)
-                            for hit in candidate_hits[target.kb_id]
-                        ),
-                        default=0,
-                    ),
+            probes = []
+            for target in prepared.pinned_targets:
+                hits = candidate_hits[target.kb_id]
+                # A semantically relevant hit can share no query words, so the
+                # probe score is the binding's public reranker relevance, never
+                # per-KB lexical coverage or per-KB cosine.
+                search_scope = await self._snapshots.search_scope(target, access)
+                score = await self._relevance(
+                    search_query, hits, binding,
+                    vector_backed=search_scope.vector_index_ref is not None,
                 )
-                for target in prepared.pinned_targets
-            ]
+                probes.append(
+                    ProbeResult(
+                        kb_id=target.kb_id,
+                        version_id=target.version_id,
+                        has_evidence=bool(hits) and score > 0,
+                        score=score,
+                    )
+                )
         else:
             budget = ProbeBudget(max_kbs=len(prepared.pinned_targets), max_chunks_per_kb=5)
             probes = await self.probe(
-                query,
+                search_query,
                 ResolvedScope(scope_id=prepared.prepared_id, targets=prepared.pinned_targets),
                 budget,
                 binding,
@@ -296,6 +323,7 @@ class KnowledgeRouter:
                 search_scope,
                 binding,
                 top_k,
+                rerank=False,
                 access=access,
                 resolved_scope=pinned_scope,
                 evidence_reader=_PinnedChunkReader(self._snapshots, pinned_scope),
@@ -365,8 +393,6 @@ class KnowledgeRouter:
             raise ValueError("probe budget is smaller than the pinned targets")
         if any(target.kb_id not in access.kb_ids for target in scope.targets):
             raise PermissionDenied("probe knowledge base")
-        terms = _terms(query)
-
         async def _one(target: PinnedKBTarget) -> ProbeResult:
             search_scope = await self._snapshots.search_scope(target, access)
             if (search_scope.kb_id, search_scope.version_id) != (target.kb_id, target.version_id):
@@ -393,12 +419,15 @@ class KnowledgeRouter:
                 (hit.kb_id, hit.version_id) != (target.kb_id, target.version_id) for hit in hits
             ):
                 raise ValueError("probe returned hits outside the pinned snapshot")
-            coverage = max((len(terms & _terms(hit.text)) / len(terms) for hit in hits), default=0)
+            score = await self._relevance(
+                query, hits, binding,
+                vector_backed=search_scope.vector_index_ref is not None,
+            )
             return ProbeResult(
                 kb_id=target.kb_id,
                 version_id=target.version_id,
-                has_evidence=coverage > 0,
-                score=coverage,
+                has_evidence=bool(hits) and score > 0,
+                score=score,
             )
 
         # The complete candidate set shares a single deadline and bounded fanout.
@@ -411,6 +440,27 @@ class KnowledgeRouter:
         if failures:
             raise failures[0]
         return outcomes
+
+    async def _relevance(
+        self, query: str, hits: list[Hit], binding: InferenceBinding,
+        *, vector_backed: bool = False,
+    ) -> float:
+        """Keep keyword-only routing model-free; require a bound semantic scorer."""
+        if vector_backed:
+            # The capability gate cannot depend on the query text or hit count:
+            # missing the common scorer is an error, never a business no_match.
+            binding.require_role(ModelRole.RERANKER)
+            method = getattr(self._retriever, "semantic_relevance", None)
+            if method is None:
+                raise ModelCapabilityMissing(ModelRole.RERANKER.value)
+            return float(await method(query, hits, binding))
+        if not hits:
+            return 0.0
+        terms = _terms(query)
+        return (
+            max(len(terms & _terms(hit.text)) / len(terms) for hit in hits)
+            if terms else 0.0
+        )
 
     def decide(
         self,

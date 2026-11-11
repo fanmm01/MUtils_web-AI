@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -191,9 +192,17 @@ class BM25Index:
 class DenseIndex:
     """Content-addressed exact cosine index over one immutable snapshot."""
 
+    #: Parsed payloads keyed by content-addressed ref. An entry is immutable by
+    #: construction (the ref *is* the SHA-256 of the bytes), so reuse cannot leak
+    #: across versions; authorization and provenance are still re-checked per call.
+    _MAX_CACHED = 4
+
     def __init__(self, root: Path | None = None) -> None:
         self._root = root
         self._memory: dict[str, bytes] = {}
+        self._cache: dict[str, dict[str, object]] = {}
+        self.cache_hits = 0
+        self.cache_misses = 0
 
     async def build(self, batch: VectorIndexBatch) -> str:
         if not isinstance(batch, VectorIndexBatch):
@@ -268,7 +277,9 @@ class DenseIndex:
         if not hasattr(evidence_reader, "load_chunks"):
             raise FeatureNotImplemented("authorized revision evidence reader")
 
-        ranked = self._ranked_rows(vector, scope, k)
+        # Scoring scans every row of the pinned index; run it off the event loop
+        # so concurrent HTTP requests and SSE polling stay responsive.
+        ranked = await asyncio.to_thread(self._ranked_rows, vector, scope, k)
         chunk_ids = [row[2] for row in ranked]
         chunks = await evidence_reader.load_chunks(chunk_ids, resolved_scope, access)
         by_id = {chunk.chunk_id: chunk for chunk in chunks}
@@ -380,20 +391,34 @@ class DenseIndex:
     def _load_payload(self, ref: str) -> dict[str, object]:
         if not _REF.fullmatch(ref):
             raise ValueError("invalid dense index reference")
-        if self._root is None:
-            try:
-                encoded = self._memory[ref]
-            except KeyError as exc:
-                raise NotFound("dense index") from exc
-        else:
-            try:
-                encoded = (self._root / f"{ref}.json").read_bytes()
-            except FileNotFoundError as exc:
-                raise NotFound("dense index") from exc
+        cached = self._cache.get(ref)
+        if cached is not None:
+            self.cache_hits += 1
+            return cached
+        encoded = self._read_encoded(ref)
+        # The first read of a ref verifies its content hash; the cache key is
+        # that verified hash, so later hits need not re-hash the whole payload.
         if hashlib.sha256(encoded).hexdigest() != ref:
             raise ValueError("dense index content hash mismatch")
         payload = json.loads(encoded)
+        if not isinstance(payload, dict):
+            raise ValueError("dense index payload is not an object")
+        self.cache_misses += 1
+        if len(self._cache) >= self._MAX_CACHED:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[ref] = payload
         return payload
+
+    def _read_encoded(self, ref: str) -> bytes:
+        if self._root is None:
+            try:
+                return self._memory[ref]
+            except KeyError as exc:
+                raise NotFound("dense index") from exc
+        try:
+            return (self._root / f"{ref}.json").read_bytes()
+        except FileNotFoundError as exc:
+            raise NotFound("dense index") from exc
 
 
 class EmbeddingCache:

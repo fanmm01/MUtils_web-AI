@@ -143,6 +143,16 @@
               }
             ]
           },
+          "retrieval_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetrievalReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "selection_result": {
             "anyOf": [
               {
@@ -1618,6 +1628,11 @@
             "minLength": 1,
             "title": "Source Id",
             "type": "string"
+          },
+          "stage": {
+            "default": false,
+            "title": "Stage",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3167,6 +3182,13 @@
             "$ref": "#/components/schemas/Presence",
             "default": "unknown"
           },
+          "locally_adapted_roles": {
+            "items": {
+              "$ref": "#/components/schemas/ModelRole"
+            },
+            "title": "Locally Adapted Roles",
+            "type": "array"
+          },
           "model_id": {
             "maxLength": 256,
             "minLength": 1,
@@ -3512,6 +3534,11 @@
             ],
             "title": "Relative Path"
           },
+          "stage": {
+            "default": false,
+            "title": "Stage",
+            "type": "boolean"
+          },
           "text": {
             "default": "",
             "title": "Text",
@@ -3614,6 +3641,11 @@
             "minLength": 1,
             "title": "Question",
             "type": "string"
+          },
+          "stage": {
+            "default": false,
+            "title": "Stage",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3897,6 +3929,101 @@
           }
         },
         "title": "RetestRequest",
+        "type": "object"
+      },
+      "RetrievalConfig": {
+        "additionalProperties": false,
+        "description": "The retrieval configuration a receipt claims actually ran.\n\nDeliberately explicit rather than a free-form dict: an evaluator can\nrecompute :meth:`fingerprint` and a caller cannot smuggle a path, endpoint or\ncredential into the hashed payload.",
+        "properties": {
+          "embedding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Embedding Fingerprints",
+            "type": "array"
+          },
+          "keyword_profile": {
+            "minLength": 1,
+            "title": "Keyword Profile",
+            "type": "string"
+          },
+          "probe_budget": {
+            "minimum": 0.0,
+            "title": "Probe Budget",
+            "type": "integer"
+          },
+          "rerank_enabled": {
+            "default": false,
+            "title": "Rerank Enabled",
+            "type": "boolean"
+          },
+          "rerank_model_digest": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Model Digest"
+          },
+          "top_k": {
+            "minimum": 1.0,
+            "title": "Top K",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "keyword_profile",
+          "top_k",
+          "probe_budget"
+        ],
+        "title": "RetrievalConfig",
+        "type": "object"
+      },
+      "RetrievalReceipt": {
+        "additionalProperties": false,
+        "description": "Server-computed record of the retrieval arm that ran for one call.\n\nThis is *declarative evidence*, not proof of execution: a report may use it\nonly together with observable facts (scope vector refs, binding roles). The\nDTO validates that the claim is self-consistent; it cannot validate the core.",
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/RetrievalConfig"
+          },
+          "config_hash": {
+            "minLength": 1,
+            "title": "Config Hash",
+            "type": "string"
+          },
+          "effective_mode": {
+            "enum": [
+              "keyword",
+              "vector",
+              "fusion",
+              "fusion_rerank"
+            ],
+            "title": "Effective Mode",
+            "type": "string"
+          },
+          "issued_at": {
+            "format": "date-time",
+            "title": "Issued At",
+            "type": "string"
+          },
+          "receipt_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Receipt Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "effective_mode",
+          "config",
+          "config_hash"
+        ],
+        "title": "RetrievalReceipt",
         "type": "object"
       },
       "Revision": {
@@ -4299,6 +4426,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ResolvedScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retrieval_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetrievalReceipt"
               },
               {
                 "type": "null"
@@ -8067,6 +8204,22 @@
             "schema": {
               "title": "Issue Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
             }
           }
         ],
@@ -14970,6 +15123,16 @@
               ],
               "title": "Mode",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stage",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Stage",
+              "type": "boolean"
             }
           }
         ],

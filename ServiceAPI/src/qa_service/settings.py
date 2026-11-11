@@ -82,12 +82,23 @@ class Settings(ContractModel):
     runtime_targets: list[RuntimeTarget] = Field(default_factory=list)
     #: Private server configuration, keyed by an allow-listed target ID. Never returned by API.
     runtime_endpoints: dict[str, str] = Field(default_factory=dict)
+    #: Server-only external (OpenAI-compatible) endpoint for ``configured_remote``
+    #: bindings. Never accepted from a request; the credential is read from the
+    #: environment named by ``QA_EXTERNAL_MODEL_API_KEY`` at call time.
+    external_model_endpoint: str | None = None
     #: Server-side authorized local roots (``root_id`` → absolute path).
     source_roots: dict[str, Path] = Field(default_factory=dict)
     selection: SelectionLimits = Field(default_factory=SelectionLimits)
     chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)
     vector: VectorSettings = Field(default_factory=VectorSettings)
     upload: UploadSettings = Field(default_factory=UploadSettings)
+    #: Server-level retrieval arm selection, for controlled ablations.
+    #: ``auto`` keeps the existing behaviour byte-for-byte; an explicit mode
+    #: forces exactly one arm and fails loudly when the snapshot cannot serve it.
+    #: This is a deployment setting, never a request field.
+    retrieval_mode: Literal[
+        "auto", "keyword", "vector", "fusion", "fusion_rerank"
+    ] = "auto"
     default_history_policy: Literal["reset_on_scope_change", "carry_user_questions"] = (
         "reset_on_scope_change"
     )
@@ -136,6 +147,9 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         allowed_origins=origins,
         runtime_targets=targets,
         runtime_endpoints=endpoints,
+        external_model_endpoint=(
+            env.get("QA_EXTERNAL_MODEL_ENDPOINT", "").strip() or None
+        ),
         source_roots={key: Path(value) for key, value in roots.items()},
         selection=SelectionLimits(
             max_candidate_kbs=int(env.get("QA_MAX_CANDIDATE_KBS", "20")),
@@ -166,4 +180,18 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         upload=UploadSettings(
             max_bytes=int(env.get("QA_UPLOAD_MAX_BYTES", str(200 * 1024 * 1024)))
         ),
+        retrieval_mode=_retrieval_mode(env.get("QA_RETRIEVAL_MODE")),
     )
+
+
+RETRIEVAL_MODES = ("auto", "keyword", "vector", "fusion", "fusion_rerank")
+
+
+def _retrieval_mode(raw: str | None) -> str:
+    """Validate the deployment's retrieval arm selection at startup."""
+    value = (raw or "auto").strip().lower()
+    if value not in RETRIEVAL_MODES:
+        raise ValueError(
+            "QA_RETRIEVAL_MODE must be one of " + ", ".join(RETRIEVAL_MODES)
+        )
+    return value

@@ -34,6 +34,7 @@ from Evaluation.dataset import (
     load_qrels,
     validate_labels,
 )
+from Evaluation.provenance import RunProvenance, build_provenance, new_run_id
 from Evaluation.report import (
     Observation,
     _answer_digest,
@@ -53,7 +54,6 @@ from qa_contracts.answers import (
 from qa_contracts.evaluation import (
     EvaluationDataset,
     EvaluationEnvironment,
-    EvaluationReport,
     EvaluationScope,
     FailureCategory,
     RetrievedEvidence,
@@ -82,6 +82,10 @@ class Config(BaseModel):
     max_cases: int = Field(default=0, ge=0)
     corpus_root: Path | None = None
     support_review: Path | None = None
+    #: Free-text operator note kept in the fixture (e.g. re-run prerequisites).
+    #: Declared here so the documented fixtures validate instead of failing on
+    #: ``extra="forbid"`` (review N9).
+    note: str = ""
 
     @model_validator(mode="after")
     def exclusive_source(self) -> Config:
@@ -104,6 +108,7 @@ class Adapter(Protocol):
     def citation(self, answer_id: str, citation_id: str) -> CitationDetail: ...
     def snapshot(self, version_id: str) -> Snapshot: ...
     def profile_revision(self, profile_id: str) -> str | None: ...
+    def service_identity(self) -> dict[str, Any]: ...
 
 
 def _selection(case: Case, config: Config) -> dict[str, Any]:
@@ -188,6 +193,30 @@ class HTTPAdapter:
         revision = body.get("revision") if isinstance(body, dict) else None
         return str(revision) if revision else None
 
+    def service_identity(self) -> dict[str, Any]:
+        """What the server reports about itself, for run provenance.
+
+        Only facts the server publishes are used. ``retrieval_config`` is absent
+        from every public response today, so it stays ``None`` and the run is
+        recorded as ``unverified`` rather than labelled from the local config.
+        """
+        identity: dict[str, Any] = {}
+        try:
+            identity["health"] = self._request("GET", "/healthz")
+        except (httpx.HTTPError, ValueError):
+            identity["health"] = None
+        try:
+            capabilities = self._request("GET", "/v1/capabilities")
+            identity["capabilities"] = capabilities
+        except (httpx.HTTPError, ValueError):
+            identity["capabilities"] = None
+        retrieval_config = None
+        if isinstance(identity.get("capabilities"), dict):
+            candidate = identity["capabilities"].get("retrieval")
+            if isinstance(candidate, dict):
+                retrieval_config = candidate
+        return {"identity": identity, "retrieval_config": retrieval_config}
+
     def close(self) -> None:
         self.client.close()
 
@@ -223,6 +252,10 @@ class RecordedAdapter:
 
     def profile_revision(self, profile_id: str) -> str | None:
         return None
+
+    def service_identity(self) -> dict[str, Any]:
+        """A recording cannot report a live service; provenance stays synthetic."""
+        return {"identity": {}, "retrieval_config": None}
 
 
 def _recall_failure(mode: str) -> FailureCategory:
@@ -572,6 +605,7 @@ def _observe(
         model_digests=model_digests,
         profile_revision=answer.binding.profile_revision,
         cited_evidence=tuple(cited_evidence),
+        retrieval_receipt=answer.retrieval_receipt or search.retrieval_receipt,
     )
     return result
 
@@ -626,13 +660,17 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
             snap = adapter.snapshot(version_id)
             if snap.kb_id != kb_id or snap.state != SnapshotState.PUBLISHED:
                 raise ValueError("evaluation needs actual published snapshots")
-            if config.mode == "keyword" and snap.vector_index != "absent":
-                raise ValueError(
-                    "live keyword mode needs a keyword-only snapshot; this server"
-                    " fuses dense retrieval, so label it fusion instead"
-                )
+            # A vector-backed snapshot does not decide which retriever the server
+            # actually ran: the corpus and snapshot are one variable, the serving
+            # configuration is another. Requiring a keyword-only snapshot here
+            # made a single-variable ablation on one pinned version impossible
+            # (review E1), so both modes accept either snapshot shape. What the
+            # run may *claim* is decided by provenance below, not by this gate.
             if config.mode == "fusion" and snap.vector_index != "present":
-                raise ValueError("live fusion mode needs vector-backed published snapshots")
+                raise ValueError(
+                    "fusion mode needs a vector-backed snapshot; a keyword-only"
+                    " snapshot cannot serve dense retrieval"
+                )
             pinned_snapshots[kb_id] = snap
             if snap.embedding_fingerprint is not None:
                 fingerprints.append(snap.embedding_fingerprint.fingerprint())
@@ -654,6 +692,7 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
     observed = []
     skipped = []
     started = datetime.now(UTC)
+    run_id = new_run_id()
     for index, case in enumerate(selected):
         if config.max_cases and index >= config.max_cases:
             skipped.append(
@@ -716,7 +755,13 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
         live=live,
     )
     if config.support_review is not None:
-        observed = apply_support_review(observed, load_support_review(config.support_review))
+        observed = apply_support_review(
+            observed,
+            load_support_review(config.support_review),
+            dataset_manifest_hash=dataset.manifest_hash,
+            dataset_cases_hash=dataset.cases_hash,
+            dataset_qrels_hash=dataset.qrels_hash,
+        )
     report, extras = build_report(
         config.report_id,
         dataset,
@@ -727,6 +772,23 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
         [r for r in qrels if r.case_id in {c.case_id for c in selected}],
     )
     extras["evaluation_source"] = "live_http" if live else "recorded_fixture_not_quality_evidence"
+    probe = getattr(adapter, "service_identity", None)
+    service = probe() if callable(probe) else {}
+    if not isinstance(service, dict):
+        service = {}
+    extras["run_provenance"] = build_provenance(
+        run_id=run_id,
+        source="live_http" if live else "recorded_fixture",
+        service_build=service.get("identity") or {},
+        retrieval_config=service.get("retrieval_config"),
+        pinned_versions=dict(config.published_versions),
+        manifest_hash=dataset.manifest_hash,
+        cases_hash=dataset.cases_hash,
+        qrels_hash=dataset.qrels_hash,
+        started_at=started.isoformat(),
+        finished_at=environment.finished_at.isoformat() if environment.finished_at else None,
+        receipts=[row.retrieval_receipt for row in observed if row.retrieval_receipt],
+    ).model_dump(mode="json")
     if live:
         # A refusal decided before any model call has no binding by design; it
         # must not make the whole run look like an unverified model identity.
@@ -758,11 +820,29 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.compare:
+        from qa_contracts.evaluation import read_report_payload
+
         reports = [
-            EvaluationReport.model_validate_json(path.read_text(encoding="utf-8"))
+            read_report_payload(json.loads(path.read_text(encoding="utf-8")))
             for path in args.compare
         ]
-        print(json.dumps(compare_ablations(reports), ensure_ascii=False, indent=2))
+        sidecars = [path.with_name("provenance.json") for path in args.compare]
+        missing = [str(path) for path in sidecars if not path.is_file()]
+        if missing:
+            parser.error(
+                "ablation requires a provenance.json sidecar for every report: "
+                + ", ".join(missing)
+            )
+        provenances = [
+            RunProvenance.model_validate_json(path.read_text(encoding="utf-8")) for path in sidecars
+        ]
+        print(
+            json.dumps(
+                compare_ablations(reports, provenances=provenances),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return
     if args.config is None:
         parser.error("--config is required unless --compare is used")

@@ -13,8 +13,9 @@ import signal
 import threading
 import uuid
 
-from qa_contracts.errors import APIError, Conflict
-from qa_contracts.operations import JobKind, JobState
+from qa_contracts.base import utc_now
+from qa_contracts.errors import APIError, Conflict, ProviderUnavailable
+from qa_contracts.operations import JobFileDiagnostic, JobKind, JobState
 
 from .container import Container, build_container, close_container
 from .settings import load_settings
@@ -117,11 +118,38 @@ async def _reconcile_unknown_installs(bundle, jobs) -> None:
             continue
         if state.phase != "completed" or state.outcome_unknown:
             continue
-        # Presence in the catalog is the proof; persist the model so the model
-        # page and /readyz can see what reconciliation just concluded.
+        # Presence in the catalog is not enough: the recovered bytes must still
+        # match the identity the operator confirmed. A restored job that finds a
+        # same-named tag with another digest must not become ``succeeded``.
         try:
-            await models.inspect_model(handle.model_ref, handle.target_id)
+            observed = await models.inspect_model(handle.model_ref, handle.target_id)
         except Exception:
+            continue
+        drift = await _install_identity_drift(models, payload, observed)
+        if drift is not None:
+            try:
+                await jobs.update_with_event(
+                    job.model_copy(
+                        update={
+                            "state": JobState.FAILED,
+                            "progress": 1.0,
+                            "error_code": "MODEL_CHANGED",
+                            "worker_id": None,
+                            "lease_until": None,
+                        }
+                    ),
+                    job.revision,
+                    JobEventV2(
+                        job_id=job.job_id,
+                        seq=1,
+                        event="job.failed",
+                        progress=1.0,
+                        diagnostic=drift,
+                    ),
+                    worker_id=job.worker_id,
+                )
+            except Conflict:
+                continue
             continue
         try:
             await jobs.update_with_event(
@@ -190,8 +218,72 @@ async def _execute_claimed_job(bundle, jobs, job, cancelled) -> str:
         )
     snapshot = outcome.snapshot
     assert snapshot is not None
-    # The snapshot is READY but not active: publishing is an explicit action, so
-    # a cancel that raced this build still leaves the active version untouched.
+    # Plan §3.2.1: a confirmed import is expected to become searchable, so the
+    # worker publishes its READY snapshot with compare-and-swap unless the
+    # operator explicitly staged it. The build is not instantaneous, so a
+    # cancel can arrive *after* ``outcome.cancelled`` was checked: re-check the
+    # job state right before the pointer swap, otherwise the operator sees
+    # "cancelled, nothing activated" while the new version is already live
+    # (review N5).
+    if not bool(payload.get("stage", False)):
+        try:
+            # The final ownership check, the pointer swap and the terminal
+            # write share one transaction: a cancel either lands before it (no
+            # publish) or after it (the job reports the version it activated).
+            published = await _publish_and_finish(
+                bundle, jobs, job, snapshot, outcome.diagnostics
+            )
+        except _PublishCancelled as stop:
+            # The cancel was recorded inside the same transaction before the
+            # pointer moved, so "nothing was activated" is true unless the
+            # exception itself carries a version that did get activated.
+            return await _confirm_cancel(
+                jobs, job, published_version_id=getattr(stop, "published", None)
+            )
+        except APIError as error:
+            # A publish CAS conflict (or any domain refusal) means the pointer
+            # did NOT move. Falling through would report `succeeded` with a
+            # version that never became active (review path D).
+            outcome.diagnostics.append(
+                JobFileDiagnostic(
+                    relative_path="snapshot",
+                    status="skipped",
+                    message=f"built but not published: {error.message}",
+                )
+            )
+            if await _job_stopped(jobs, job):
+                return await _confirm_cancel(jobs, job)
+            return await _finish(
+                jobs, job, JobState.FAILED,
+                error_code=error.code.value,
+                diagnostics=outcome.diagnostics,
+                event="job.failed",
+                diagnostic=error.message,
+            )
+        except Exception as error:
+            # The transaction rolled back the publish and the terminal write.
+            # Never fall through to a plain ``succeeded`` path that would
+            # report a version that was not activated.
+            import logging
+
+            logging.getLogger("qa_service.worker").exception(
+                "publish/terminal transaction failed for job %s", job.job_id
+            )
+            return await _finish(
+                jobs, job, JobState.FAILED,
+                error_code="PUBLISH_FAILED",
+                diagnostics=[
+                    JobFileDiagnostic(
+                        relative_path="snapshot",
+                        status="skipped",
+                        message=f"publish transaction failed: {error}",
+                    )
+                ],
+                event="job.failed",
+                diagnostic="the snapshot was not activated",
+            )
+        else:
+            return published.job_id
     return await _finish(
         jobs, job, JobState.SUCCEEDED,
         progress=1.0,
@@ -199,6 +291,112 @@ async def _execute_claimed_job(bundle, jobs, job, cancelled) -> str:
         diagnostics=outcome.diagnostics,
         event="job.completed",
     )
+
+
+async def _publish_and_finish(bundle, jobs, job, snapshot, diagnostics) -> object:
+    """Publish the READY snapshot and finish the job under one store lock.
+
+    The order inside the transaction is what makes the outcome honest:
+    1. re-read the job; a queued/requested cancel aborts *before* the pointer
+       can move, so "cancelled, nothing activated" is then literally true;
+    2. swap the active pointer;
+    3. write the terminal row + event as succeeded with the activated version.
+
+    Any failure after step 2 rolls the whole transaction back (including the
+    pointer), so the job never claims a version it did not activate and the
+    pointer never moves for a job that reports another terminal state.
+    """
+    from qa_contracts.base import utc_now as _now
+    from qa_contracts.errors import Conflict as StateConflict
+    from qa_contracts.operations import JobEvent
+
+    # The job row, the snapshot pointer and the terminal event live in the same
+    # SQLite database; the nested transaction becomes a savepoint.
+    async with _shared_transaction(bundle):
+        current = await jobs.get(job.job_id)
+        if current.state == JobState.CANCEL_REQUESTED:
+            raise _PublishCancelled(job.job_id)
+        if (
+            current.state != JobState.RUNNING
+            or (current.worker_id is not None and current.worker_id != job.worker_id)
+            or (current.lease_until is not None and current.lease_until <= _now())
+        ):
+            raise StateConflict("a running job", f"state {current.state.value}")
+        await _publish_built_snapshot(bundle, snapshot)
+        return await jobs.update_with_event(
+            current.model_copy(
+                update={
+                    "state": JobState.SUCCEEDED,
+                    "progress": 1.0,
+                    "worker_id": None,
+                    "lease_until": None,
+                    "result_version_id": snapshot.version_id,
+                    "diagnostics": [
+                        item.model_dump(mode="json") for item in diagnostics
+                    ],
+                }
+            ),
+            current.revision,
+            JobEvent(
+                job_id=job.job_id,
+                seq=1,
+                event="job.completed",
+                progress=1.0,
+            ),
+            worker_id=job.worker_id,
+        )
+
+
+class _PublishCancelled(Exception):
+    """A cancel was recorded before the pointer swap; nothing was activated.
+
+    ``published`` stays ``None`` on that path. If a caller ever publishes and
+    then detects the cancel, it must pass the version so the terminal state is
+    an honest ``succeeded`` instead of "nothing was activated".
+    """
+
+    def __init__(self, job_id: str, published: str | None = None) -> None:
+        super().__init__(job_id)
+        self.job_id = job_id
+        self.published = published
+
+
+def _shared_transaction(bundle):
+    """The store that owns both the KB pointer and the job rows.
+
+    A worker without that store cannot make publish+terminal atomic, so it must
+    fail loudly instead of silently running the two writes separately.
+    """
+    store = getattr(bundle, "store", None)
+    if store is None:
+        raise ProviderUnavailable(
+            "the worker bundle has no shared store for an atomic publish"
+        )
+    return store.transaction()
+
+
+async def _publish_built_snapshot(bundle, snapshot) -> None:
+    """Activate one verified READY snapshot with the same CAS as the route."""
+    publisher = bundle.publisher
+    kb = await bundle.knowledge.get(snapshot.kb_id)
+    await publisher.publish(snapshot.version_id, getattr(kb, "active_version_id", None))
+
+
+async def _job_stopped(jobs, job) -> bool:
+    """True when this worker no longer owns a running job.
+
+    Used as the last gate before a side effect that must not happen after a
+    cancel: a job in ``cancel_requested``, claimed by another worker or with an
+    expired lease means the operator asked to stop and this worker must not
+    publish.
+    """
+    current = await jobs.get(job.job_id)
+    if current.state != JobState.RUNNING:
+        return True
+    if current.worker_id is not None and current.worker_id != job.worker_id:
+        return True
+    lease = current.lease_until
+    return lease is not None and lease <= utc_now()
 
 
 async def _execute_model_verify(bundle, jobs, job) -> str:
@@ -261,6 +459,7 @@ async def _execute_model_install(bundle, jobs, job, cancelled) -> str:
         model_ref=str(payload.get("model_ref", "")),
     )
     progress = 0.0
+    transfer_completed = False
     try:
         async for state in models.follow(handle):
             if await cancelled():
@@ -279,6 +478,7 @@ async def _execute_model_install(bundle, jobs, job, cancelled) -> str:
                 ),
             )
             if state.phase == "completed":
+                transfer_completed = True
                 break
     except Exception:
         if await cancelled():
@@ -289,18 +489,44 @@ async def _execute_model_install(bundle, jobs, job, cancelled) -> str:
             jobs, job, JobState.FAILED, error_code="PROVIDER_UNAVAILABLE",
             event="job.failed", diagnostic="model transfer failed",
         )
+    if not transfer_completed:
+        # ``follow`` ended without the runtime's success status. A pull that
+        # merely stopped streaming is not proof of a finished transfer, and a
+        # pre-existing same-named tag must not make it look like one.
+        return await _finish(
+            jobs, job, JobState.FAILED, error_code="MODEL_UNAVAILABLE",
+            event="job.failed",
+            diagnostic="the runtime did not report transfer completion",
+        )
     try:
-        await models.inspect_model(handle.model_ref, handle.target_id)
+        observed = await models.inspect_model(handle.model_ref, handle.target_id)
     except Exception:
         return await _finish(
             jobs, job, JobState.FAILED, error_code="MODEL_CHANGED",
             event="job.failed", diagnostic="model identity could not be confirmed after pull",
+        )
+    drift = await _install_identity_drift(models, payload, observed)
+    if drift is not None:
+        return await _finish(
+            jobs, job, JobState.FAILED, error_code="MODEL_CHANGED",
+            event="job.failed", diagnostic=drift,
         )
     return await _finish(
         jobs, job, JobState.SUCCEEDED, progress=1.0,
         diagnostics=[], event="job.completed",
         result_version_id=None,
     )
+
+
+async def _install_identity_drift(models, payload: dict, observed: object) -> str | None:
+    """Compare the post-pull identity with the preview the operator confirmed.
+
+    Same implementation as the resume route: the two recovery entry points must
+    never disagree about whether an identity is acceptable.
+    """
+    from .identity import install_identity_drift
+
+    return await install_identity_drift(models, payload, observed)
 
 
 async def _finish(
@@ -382,12 +608,41 @@ async def _cancel_install(jobs: object, job: object, models: object, handle: obj
     return unknown.job_id
 
 
-async def _confirm_cancel(jobs: object, job: object) -> str:
+async def _confirm_cancel(
+    jobs: object, job: object, *, published_version_id: str | None = None
+) -> str:
     from qa_contracts.operations import JobEvent
 
     current = await jobs.get(job.job_id)
     if current.state != JobState.CANCEL_REQUESTED:
         raise Conflict("cancel requested", f"state {current.state.value}")
+    if published_version_id is not None:
+        # The pointer already moved before the cancel was seen. Reporting
+        # "cancelled, nothing activated" would contradict the active version.
+        succeeded = await jobs.update_with_event(
+            current.model_copy(
+                update={
+                    "state": JobState.SUCCEEDED,
+                    "progress": 1.0,
+                    "worker_id": None,
+                    "lease_until": None,
+                    "result_version_id": published_version_id,
+                }
+            ),
+            current.revision,
+            JobEvent(
+                job_id=job.job_id,
+                seq=1,
+                event="job.completed",
+                progress=1.0,
+                diagnostic=(
+                    "a cancel arrived after the snapshot was activated;"
+                    f" version {published_version_id} is live"
+                ),
+            ),
+            worker_id=job.worker_id,
+        )
+        return succeeded.job_id
     confirmed = await jobs.update_with_event(
         current.model_copy(
             update={"state": JobState.CANCELLED, "worker_id": None, "lease_until": None}

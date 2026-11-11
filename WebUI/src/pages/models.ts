@@ -20,7 +20,7 @@ import {
   type RuntimeCapability,
   type RuntimeStatus,
 } from "@qa/client";
-import { dataTable, facts, formatTime, idText, row } from "../components/data.js";
+import { dataTable, facts, formatBytes, formatTime, idText, newId, row, shortDigest } from "../components/data.js";
 import { watchJob } from "../components/jobs.js";
 import {
   attempt,
@@ -89,6 +89,8 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const runtimeStatus = createStatusArea();
   const modelStatus = createStatusArea();
   const profileStatus = createStatusArea();
+  /** Save/creation confirmations live outside the reload status area. */
+  const profileActionStatus = createStatusArea();
   const jobsSlot = h("div", { class: "model-jobs" });
   const runtimeCapabilities = new Map<string, RuntimeCapability>();
   const runtimeTargets = new Map<string, RuntimeStatus>();
@@ -139,6 +141,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       ),
       "服务端目录中没有模型。先检测运行时。",
     );
+    renderRoleChoices();
     modelSelect.replaceChildren(
       ...(items.length === 0
         ? [h("option", { value: "" }, "（无模型）")]
@@ -166,7 +169,10 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
         ? [h("option", { value: "" }, "（无配置）")]
         : items.map((profile) => h("option", { value: profile.profile_id }, `${profile.profile_id} @ ${profile.revision}`))),
     );
-    profileRevision.value = profiles.has(selected) ? selected : items[0]?.profile_id ?? "";
+    profileRevision.value = profiles.has(selectAfterRefresh ?? selected)
+      ? (selectAfterRefresh ?? selected)
+      : items[0]?.profile_id ?? "";
+    selectAfterRefresh = null;
     void selectProfile();
   };
 
@@ -174,6 +180,8 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   let selectedProfile: InferenceProfile | null = null;
   let profileLoadGeneration = 0;
   let savingProfile = false;
+  /** Profile to select after the next list refresh (e.g. the one just created). */
+  let selectAfterRefresh: string | null = null;
   const profileRevision = h("select", { name: "profile_revision" });
   const profilePolicy = h(
     "select",
@@ -192,7 +200,89 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     h("p", { class: "note" }, "角色绑定按配置修订保持不可变；编辑会生成新的 revision，旧修订仍可查询。"),
     toolbar(button("保存为新修订", () => void saveProfile())),
     profileStatus.element,
+    profileActionStatus.element,
   );
+
+  // Creating the first profile is a real operation the page must offer: an
+  // install without one cannot answer, and editing only works on an existing
+  // revision. Roles come from models whose minimum-call verification passed.
+  const newProfileStatus = createStatusArea();
+  const newProfileId = h("input", { name: "new_profile_id", placeholder: "留空由服务端生成，如 local-default" });
+  const newProfilePolicy = h(
+    "select",
+    { name: "new_policy_default" },
+    h("option", { value: "local_only" }, POLICY_LABEL.local_only),
+    h("option", { value: "configured" }, POLICY_LABEL.configured),
+  );
+  const newProfileRoles = new Map<ModelRole, HTMLSelectElement>();
+  for (const role of Object.keys(ROLE_LABEL) as ModelRole[]) {
+    newProfileRoles.set(role, h("select", { name: `new_role_${role}` }, h("option", { value: "" }, "（不使用）")));
+  }
+  const profileCreator = h(
+    "fieldset",
+    { class: "form", "aria-label": "新建推理配置" },
+    h("legend", {}, "新建推理配置"),
+    field("配置 ID（可选）", newProfileId),
+    field("默认策略", newProfilePolicy),
+    ...[...newProfileRoles].map(([role, select]) => field(ROLE_LABEL[role], select)),
+    h("p", { class: "note" }, "列出已通过运行时验证、或由确定性本地适配器承担的角色对应模型；身份未解析的模型不能写入配置。"),
+    toolbar(button("新建推理配置", () => void createProfile())),
+    newProfileStatus.element,
+  );
+  const renderRoleChoices = (): void => {
+    for (const [role, select] of newProfileRoles) {
+      const current = select.value;
+      // A role is bindable when the server proved it against the model
+      // (verified_roles) or when its adapter is a deterministic local algorithm
+      // (locally_adapted_roles). The QA core requires support_checker and
+      // token_counter; requiring a runtime probe for them made a usable profile
+      // impossible to create here.
+      const choices = [...models.values()].filter((model) => {
+        const adapted = (model.locally_adapted_roles ?? []).includes(role);
+        const proven = (model.verified_roles ?? []).includes(role);
+        return (adapted || proven) && (model.identity_status ?? "unresolved") === "resolved";
+      });
+      select.replaceChildren(
+        h("option", { value: "" }, "（不使用）"),
+        ...choices.map((model) => h("option", { value: model.model_id }, `${model.exact_tag}（${model.model_id}）`)),
+      );
+      select.value = choices.some((model) => model.model_id === current) ? current : "";
+    }
+  };
+  const createProfile = async (): Promise<void> => {
+    const roles: Partial<Record<ModelRole, ModelIdentity>> = {};
+    for (const [role, select] of newProfileRoles) {
+      const model = models.get(select.value);
+      if (!model) continue;
+      if ((model.identity_status ?? "unresolved") !== "resolved" || !model.digest) {
+        newProfileStatus.done(`模型 ${model.exact_tag} 的身份未解析，不能绑定到角色 ${ROLE_LABEL[role]}。`);
+        return;
+      }
+      roles[role] = {
+        model_id: model.model_id,
+        exact_tag: model.exact_tag,
+        digest: model.digest,
+        identity_status: "resolved",
+        runtime_target_id: model.runtime_target_id,
+      };
+    }
+    if (Object.keys(roles).length === 0) {
+      newProfileStatus.done("请至少为一个角色选择一个可用模型（已验证或本地适配）后再新建。");
+      return;
+    }
+    const id = newProfileId.value.trim();
+    const outcome = await attempt(newProfileStatus, "新建推理配置", () =>
+      ctx.client.createProfile({
+        ...(id ? { profile_id: id } : {}),
+        roles,
+        policy_default: newProfilePolicy.value as InferenceSelection["policy"],
+      }, { signal: ctx.signal }),
+    );
+    if (!outcome.ok) return;
+    selectAfterRefresh = outcome.value.profile_id;
+    newProfileStatus.ok(`已新建推理配置 ${outcome.value.profile_id} @ ${outcome.value.revision}。`);
+    await refreshProfiles();
+  };
   const selectProfile = async (): Promise<void> => {
     const id = profileRevision.value;
     const summary = profiles.get(id);
@@ -227,7 +317,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       );
       if (!outcome.ok) return;
       selectedProfile = outcome.value;
-      profileStatus.ok(`已保存新修订 ${outcome.value.revision}。`);
+      profileActionStatus.ok(`已保存新修订 ${outcome.value.revision}。`);
       await refreshProfiles();
     } finally { savingProfile = false; }
   };
@@ -269,6 +359,8 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const targetSelect = h("select", { name: "target_id" });
   const previewSlot = h("div", {});
   let preview: InstallPreview | null = null;
+  /** Preview responses can arrive out of order; only the latest one may render. */
+  let previewGeneration = 0;
   const installForm = h(
     "form",
     { class: "form", "aria-label": "按需安装模型" },
@@ -283,22 +375,23 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     event.preventDefault();
     preview = null;
     previewSlot.replaceChildren();
+    const token = ++previewGeneration;
     void attempt(installStatus, "生成安装预览", () =>
       ctx.client.previewInstall({ target_id: targetSelect.value, model_ref: modelRefInput.value.trim() }, { signal: ctx.signal }),
     ).then((outcome) => {
-      if (!outcome.ok) return;
+      if (!outcome.ok || ctx.signal.aborted || token !== previewGeneration) return;
       preview = outcome.value;
       previewSlot.replaceChildren(installPreviewView(outcome.value, confirmInstall));
     });
   });
-  const confirmInstall = async (installPreview: InstallPreview): Promise<void> => {
+  const confirmInstall = async (installPreview: InstallPreview): Promise<boolean> => {
     const outcome = await attempt(installStatus, "确认安装", () =>
       ctx.client.confirmInstall(
         { preview_id: installPreview.preview_id, preview_hash: installPreview.preview_hash, confirmed: true },
-        { idempotencyKey: newId("install") },
+        { idempotencyKey: newId("install"), signal: ctx.signal },
       ),
     );
-    if (!outcome.ok) return;
+    if (!outcome.ok) return false;
     installStatus.done(`已创建安装任务 ${outcome.value.job_id}。`);
     jobsSlot.append(watchJob(ctx.client, outcome.value.job_id, {
       title: "模型安装",
@@ -306,6 +399,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       pollMs: ctx.jobPollMs,
       onTerminal: () => void refreshModels(),
     }).element);
+    return true;
   };
 
   const discoverStatus = createStatusArea();
@@ -355,32 +449,47 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const refreshRuntimes = async (): Promise<void> => {
     const outcome = await attempt(runtimeStatus, "刷新运行时列表", () => ctx.client.listRuntimes({ signal: ctx.signal }));
     if (outcome.ok) renderRuntimes(outcome.value);
-    else if (!describeError(outcome.error).notImplemented) runtimeTable.setMessage("服务端没有提供运行时列表；这不是本页扫描出的结果。", "error");
+    else if (!describeError(outcome.error).notImplemented) {
+      runtimeTable.setMessage("未能读取运行时列表；这既不是本页扫描出的结果，也不能据此断定服务端没有配置运行时。", "error");
+    }
   };
   const refreshModels = async (): Promise<void> => {
-    const outcome = await attempt(modelStatus, "刷新模型列表", () => ctx.client.listModels(undefined, { signal: ctx.signal }));
-    if (outcome.ok) renderModels(outcome.value.items ?? []);
-    else if (!describeError(outcome.error).notImplemented) modelTable.setMessage("服务端没有提供模型目录；这不是本页推断出的结果。", "error");
+    const items: ModelRef[] = [];
+    let cursor: string | undefined;
+    let outcome = await attempt(modelStatus, "刷新模型列表", () => ctx.client.listModels(cursor ? { cursor } : undefined, { signal: ctx.signal }));
+    while (outcome.ok) {
+      items.push(...(outcome.value.items ?? []));
+      cursor = outcome.value.next_cursor ?? undefined;
+      if (!cursor) break;
+      outcome = await attempt(modelStatus, "刷新模型列表", () => ctx.client.listModels({ cursor }, { signal: ctx.signal }));
+    }
+    if (outcome.ok) renderModels(items);
+    else if (!describeError(outcome.error).notImplemented) {
+      modelTable.setMessage("未能读取模型目录；这既不是本页推断出的结果，也不能据此断定服务端没有模型。", "error");
+    }
   };
   const refreshProfiles = async (): Promise<void> => {
     const outcome = await attempt(profileStatus, "刷新推理配置", () => ctx.client.listProfiles({ signal: ctx.signal }));
     if (outcome.ok) renderProfiles(outcome.value.items ?? []);
     else if (!describeError(outcome.error).notImplemented) {
-      profileTable.setMessage("服务端没有提供推理配置。", "error");
+      profileTable.setMessage("未能读取推理配置；这可能来自运行时未配置、尚未检测或尚未绑定，请按上方提示逐项排查。", "error");
     }
   };
   const discover = async (): Promise<void> => {
-    const targets = [...runtimeCapabilities.keys()];
-    if (targets.length === 0) {
-      discoverStatus.done("服务端没有配置可检测的运行时目标。");
-      return;
-    }
+    // The contract takes allow-listed target IDs, and an empty list means
+    // "every configured target" (model_ports.authorize_discovery). Only send
+    // explicit IDs we actually observed; never conclude from a local empty set
+    // that the server has nothing configured.
+    const targets = [...runtimeTargets.values()]
+      .filter((runtime) => runtimeCapabilities.has(runtime.kind))
+      .map((runtime) => runtime.target_id);
     const outcome = await attempt(discoverStatus, "检测运行时", () =>
       ctx.client.discoverRuntimes(targets, { signal: ctx.signal }),
     );
     if (!outcome.ok) return;
+    const runtimes = outcome.value.runtimes ?? [];
     discoveryTable.setRows(
-      (outcome.value.runtimes ?? []).map((runtime) =>
+      runtimes.map((runtime) =>
         row([
           idText(runtime.target_id),
           PRESENCE_LABEL[runtime.running ?? "unknown"],
@@ -389,7 +498,10 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
           runtime.diagnostic ?? "—",
         ]),
       ),
-      "没有检测到运行时。",
+      // An empty report is a server fact: it reported no target. It does not
+      // tell us whether the allow-list is empty or discovery simply observed
+      // nothing, so the wording must not claim either cause.
+      "服务端本次没有报告任何可检测的运行时目标；请检查服务端 allow-list 配置或运行时是否可达。",
     );
     await refreshRuntimes();
     await refreshModels();
@@ -420,6 +532,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     profileStatus.element,
     profileTable.element,
     profileEditor,
+    profileCreator,
   );
 
   const verificationSection = section(
@@ -458,8 +571,17 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   );
 }
 
-function installPreviewView(preview: InstallPreview, confirm: (preview: InstallPreview) => Promise<void>): HTMLElement {
+function installPreviewView(preview: InstallPreview, confirm: (preview: InstallPreview) => Promise<boolean>): HTMLElement {
   const unknown = preview.unknown_fields ?? [];
+  // One confirmation per preview: the button stays disabled once the server has
+  // accepted it, and only comes back if the attempt failed.
+  const confirmButton = button("确认安装", () => {
+    if (confirmButton.disabled) return;
+    confirmButton.disabled = true;
+    void confirm(preview).then((accepted) => {
+      if (!accepted) confirmButton.disabled = false;
+    });
+  });
   return h(
     "div",
     { class: "install-preview", "aria-label": "安装预览" },
@@ -475,40 +597,8 @@ function installPreviewView(preview: InstallPreview, confirm: (preview: InstallP
       ["未知字段", unknown.length > 0 ? unknown.join("、") : "无"],
     ]),
     note("预览不下载任何数据。确认后才会创建安装任务。"),
-    toolbar(button("确认安装", () => void confirm(preview))),
+    toolbar(confirmButton),
   );
-}
-
-async function loadProfileDetail(
-  client: Client,
-  profileId: string,
-  revision: string,
-  policy: HTMLSelectElement,
-  rewriter: HTMLInputElement,
-  status: StatusArea,
-): Promise<void> {
-  const outcome = await attempt(status, "读取推理配置", () => client.getProfile(profileId, revision || undefined));
-  if (!outcome.ok) return;
-  const profile: InferenceProfile = outcome.value;
-  policy.value = profile.policy_default ?? "local_only";
-  rewriter.checked = profile.rewriter_enabled ?? false;
-  status.done(`已读取 ${profile.profile_id} 修订 ${profile.revision}。`);
-}
-
-function shortDigest(value: string): string {
-  return value.length > 20 ? `${value.slice(0, 14)}…${value.slice(-6)}` : value;
-}
-
-function formatBytes(value: number): string {
-  if (value < 1024) return `${value} 字节`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
-  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
-}
-
-function newId(prefix: string): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(12));
-  return `${prefix}_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
 /** Kept for pages/tests that only need to refresh the capability facts. */

@@ -244,6 +244,14 @@ export interface Client {
 
   submitFeedback(answerId: Id, body: FeedbackInput, options?: RequestOptions): Promise<Feedback>;
   listIssues(query?: OperationQuery<"get", "/v1/issues">, options?: RequestOptions): Promise<Issue[]>;
+  /**
+   * Issues plus the server's `X-Next-Cursor`. The frozen body is a bare list, so
+   * the cursor travels in a header; a full page is not proof of another page.
+   */
+  listIssuesPage(
+    query?: OperationQuery<"get", "/v1/issues">,
+    options?: RequestOptions,
+  ): Promise<{ items: Issue[]; next_cursor: string | null }>;
   getIssue(issueId: Id, options?: RequestOptions): Promise<Issue>;
   resolveIssue(issueId: Id, body: IssueResolution, options?: RequestOptions): Promise<Issue>;
   retestIssue(issueId: Id, body: RetestRequest, options?: RequestOptions): Promise<AskResponse>;
@@ -285,6 +293,8 @@ export interface RawRequestInit {
   headers?: Record<string, string>;
   /** Non-2xx statuses that carry a normal response body for this call. */
   acceptStatus?: number[];
+  /** Observe response headers (e.g. `X-Next-Cursor`) before the body is parsed. */
+  onResponse?: (headers: Headers) => void;
 }
 
 /** Upload PUTs carry whole files; allow far more than the JSON default. */
@@ -345,6 +355,7 @@ export function createClient(options: ClientOptions): Client {
         signal: controller.signal,
       });
       const requestId = response.headers.get("X-Request-ID") ?? undefined;
+      init.onResponse?.(response.headers);
       const text = await response.text();
       const payload: unknown = text ? safeJson(text) : null;
       if (!response.ok && !init.acceptStatus?.includes(response.status)) {
@@ -583,6 +594,19 @@ export function createClient(options: ClientOptions): Client {
         options: o,
       }),
     listIssues: (query, o) => op("get", "/v1/issues", { query, options: o }),
+    listIssuesPage: async (query, o) => {
+      let next: string | null = null;
+      const items = await request<Issue[]>("GET", "/v1/issues", {
+        options: {
+          ...o,
+          query: { ...o?.query, ...(query as Record<string, string | number | boolean | null | undefined>) },
+        },
+        onResponse: (headers) => {
+          next = headers.get("X-Next-Cursor");
+        },
+      });
+      return { items: Array.isArray(items) ? items : [], next_cursor: next };
+    },
     getIssue: (issueId, o) =>
       op("get", "/v1/issues/{issue_id}", { path: { issue_id: issueId }, options: o }),
     resolveIssue: (issueId, body, o) =>

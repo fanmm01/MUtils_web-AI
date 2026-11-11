@@ -101,8 +101,61 @@ class Models:
 
 
 class Bundle:
-    def __init__(self, models: Models | None) -> None:
+    def __init__(self, models: Models | None, *, publisher=None, store=None) -> None:
         self.models = models
+        self.publisher = publisher
+        self.store = store
+
+
+async def test_reconcile_unknown_installs_rejects_a_drifted_digest() -> None:
+    """Catalog presence with the wrong digest is not the confirmed model."""
+    from qa_contracts.models import InstallPreview, ModelIdentity
+
+    class PreviewModels(Models):
+        def __init__(self) -> None:
+            super().__init__()
+            self.preview = InstallPreview(
+                preview_id="p1",
+                target_id="t",
+                target_location="local",
+                model_ref="m",
+                preview_hash="hash",
+                identity_status="resolved",
+                expected_identity=ModelIdentity(
+                    model_id="m",
+                    exact_tag="m",
+                    digest="sha256:" + "a" * 64,
+                    identity_status="resolved",
+                    runtime_target_id="t",
+                ),
+                principal_id="p",
+                expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+
+        async def get_preview(self, preview_id):
+            return self.preview
+
+        async def inspect_model(self, model_ref, target_id=None):
+            return type(
+                "Observed",
+                (),
+                {"digest": "sha256:" + "b" * 64, "exact_tag": model_ref},
+            )()
+
+    models = PreviewModels()
+    jobs = Jobs(
+        _job(JobState.OUTCOME_UNKNOWN),
+        {
+            "handle_id": "h",
+            "target_id": "t",
+            "model_ref": "m",
+            "preview_id": "p1",
+        },
+    )
+    await worker._reconcile_unknown_installs(Bundle(models), jobs)
+    assert jobs.job.state == JobState.FAILED
+    assert jobs.job.error_code == "MODEL_CHANGED"
+    assert "preview" in (jobs.events[-1].diagnostic or "")
 
 
 async def test_reconcile_unknown_installs_marks_only_confirmed_catalog_presence() -> None:
@@ -175,6 +228,8 @@ async def test_install_fails_on_transfer_identity_and_missing_runtime() -> None:
 
     models = Models()
     models.inspect_error = ProviderUnavailable("identity gone")
+    # The identity check only runs after a transfer the runtime confirmed.
+    models.follow_items = [TransferState(handle_id="h", phase="completed")]
     jobs = Jobs(_job(), {"handle_id": "h", "target_id": "t", "model_ref": "m"})
     await worker._execute_claimed_job(Bundle(models), jobs, jobs.job, _not_cancelled)
     assert jobs.job.state == JobState.FAILED
@@ -184,6 +239,80 @@ async def test_install_fails_on_transfer_identity_and_missing_runtime() -> None:
     await worker._execute_claimed_job(Bundle(None), jobs, jobs.job, _not_cancelled)
     assert jobs.job.state == JobState.FAILED
     assert jobs.job.error_code == "PROVIDER_UNAVAILABLE"
+
+
+async def test_install_without_a_confirmed_transfer_is_not_a_success() -> None:
+    """A stream that stops without ``phase=completed`` proves nothing.
+
+    A pre-existing same-named tag used to make this look successful: the worker
+    inspected the catalog and marked the job done even though the pull never
+    reported success.
+    """
+    models = Models()
+    models.follow_items = [
+        TransferState(handle_id="h", phase="pulling", bytes_downloaded=5, total_bytes=10)
+    ]
+    jobs = Jobs(_job(), {"handle_id": "h", "target_id": "t", "model_ref": "m"})
+    await worker._execute_claimed_job(Bundle(models), jobs, jobs.job, _not_cancelled)
+    assert jobs.job.state == JobState.FAILED
+    assert jobs.job.error_code == "MODEL_UNAVAILABLE"
+    assert "completion" in (jobs.events[-1].diagnostic or "")
+
+
+async def test_install_rejects_a_digest_that_drifted_from_the_preview() -> None:
+    """The confirmed preview pins bytes; a different digest is not that model."""
+    from qa_contracts.models import InstallPreview, ModelIdentity
+
+    class PreviewRepository:
+        def __init__(self, preview) -> None:
+            self._preview = preview
+
+        async def get_preview(self, preview_id):
+            return self._preview
+
+    class PreviewModels(Models):
+        def __init__(self, preview) -> None:
+            super().__init__()
+            self._previews = PreviewRepository(preview)
+            self.follow_items = [TransferState(handle_id="h", phase="completed")]
+
+        async def get_preview(self, preview_id):
+            return await self._previews.get_preview(preview_id)
+
+        async def inspect_model(self, model_ref, target_id=None):
+            return type(
+                "Observed", (), {"digest": "sha256:" + "d" * 64, "exact_tag": model_ref}
+            )()
+
+    from datetime import UTC, datetime, timedelta
+
+    preview = InstallPreview(
+        preview_id="p1",
+        target_id="t",
+        target_location="local",
+        model_ref="m",
+        preview_hash="hash",
+        identity_status="resolved",
+        expected_identity=ModelIdentity(
+            model_id="m",
+            exact_tag="m",
+            digest="sha256:" + "a" * 64,
+            identity_status="resolved",
+            runtime_target_id="t",
+        ),
+        principal_id="p",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    jobs = Jobs(
+        _job(),
+        {"handle_id": "h", "target_id": "t", "model_ref": "m", "preview_id": "p1"},
+    )
+    await worker._execute_claimed_job(
+        Bundle(PreviewModels(preview)), jobs, jobs.job, _not_cancelled
+    )
+    assert jobs.job.state == JobState.FAILED
+    assert jobs.job.error_code == "MODEL_CHANGED"
+    assert "preview" in (jobs.events[-1].diagnostic or "")
 
 
 async def test_install_cancellation_is_confirmed_or_honestly_unknown() -> None:

@@ -229,7 +229,7 @@ test("testSelectionAndInferenceControlsRemainScaffold", async () => {
   // and no profile is fabricated.
   const inference = shadow.querySelector<HTMLFieldSetElement>(".qa-inference");
   expect(inference?.disabled).toBe(false);
-  expect(inference?.textContent).toContain("服务端没有提供可用的推理配置");
+  expect(inference?.textContent).toContain("尚未检测到可用的推理配置");
   expect(textOf(shadow, ".qa-status")).toContain("尚未实现");
 
   expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
@@ -238,7 +238,7 @@ test("testSelectionAndInferenceControlsRemainScaffold", async () => {
   ]);
 });
 /** Pages with implemented workflows do not retain the P1 placeholder banner. */
-const IMPLEMENTED_PAGES = new Set(["knowledge", "imports", "content", "versions", "issues", "models"]);
+const IMPLEMENTED_PAGES = new Set(["knowledge", "imports", "content", "versions", "issues", "qa", "models"]);
 
 test("testVisibleNotImplementedState", async () => {
   const { root } = mountAdmin();

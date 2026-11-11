@@ -184,6 +184,81 @@ class SearchResult(ContractModel):
     resolved_scope: ResolvedScope | None = None
     hits: list[Hit] = Field(default_factory=list)
     binding_id: ID | None = None
+    # Additive P4 R4: server-computed evidence of the retrieval configuration
+    # that actually ran. Optional so every pre-R4 consumer/fixture still loads;
+    # a client cannot submit it (request DTOs are separate and extra="forbid").
+    retrieval_receipt: RetrievalReceipt | None = None
+
+
+class RetrievalConfig(ContractModel):
+    """The retrieval configuration a receipt claims actually ran.
+
+    Deliberately explicit rather than a free-form dict: an evaluator can
+    recompute :meth:`fingerprint` and a caller cannot smuggle a path, endpoint or
+    credential into the hashed payload.
+    """
+
+    keyword_profile: str = Field(min_length=1)
+    #: Sorted, unique embedding fingerprints; empty for keyword-only retrieval.
+    embedding_fingerprints: list[str] = Field(default_factory=list)
+    rerank_enabled: bool = False
+    rerank_model_digest: str | None = Field(default=None, min_length=1)
+    top_k: int = Field(ge=1)
+    probe_budget: int = Field(ge=0)
+
+    def fingerprint(self) -> str:
+        """``sha256`` over a canonical JSON of exactly the declared fields."""
+        import hashlib
+        import json
+
+        if len(set(self.embedding_fingerprints)) != len(self.embedding_fingerprints):
+            raise ValueError("embedding fingerprints must be unique")
+        payload = {
+            "keyword_profile": self.keyword_profile,
+            "embedding_fingerprints": sorted(self.embedding_fingerprints),
+            "rerank_enabled": self.rerank_enabled,
+            "rerank_model_digest": self.rerank_model_digest,
+            "top_k": self.top_k,
+            "probe_budget": self.probe_budget,
+        }
+        encoded = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+class RetrievalReceipt(ContractModel):
+    """Server-computed record of the retrieval arm that ran for one call.
+
+    This is *declarative evidence*, not proof of execution: a report may use it
+    only together with observable facts (scope vector refs, binding roles). The
+    DTO validates that the claim is self-consistent; it cannot validate the core.
+    """
+
+    receipt_id: ID
+    effective_mode: Literal["keyword", "vector", "fusion", "fusion_rerank"]
+    config: RetrievalConfig
+    config_hash: str = Field(min_length=1)
+    issued_at: AwareDatetime = Field(default_factory=utc_now)
+
+    @model_validator(mode="after")
+    def _self_consistent(self) -> RetrievalReceipt:
+        if self.config_hash != self.config.fingerprint():
+            raise ValueError("config_hash does not match the declared retrieval config")
+        has_vectors = bool(self.config.embedding_fingerprints)
+        if self.effective_mode == "keyword":
+            if has_vectors or self.config.rerank_enabled:
+                raise ValueError("keyword retrieval cannot declare vectors or reranking")
+        elif not has_vectors:
+            raise ValueError("vector/fusion modes require embedding fingerprints")
+        if self.effective_mode == "fusion_rerank":
+            if not self.config.rerank_enabled:
+                raise ValueError("fusion_rerank must declare reranking")
+        elif self.config.rerank_enabled:
+            raise ValueError("only fusion_rerank may declare reranking")
+        if self.config.rerank_enabled and not self.config.rerank_model_digest:
+            raise ValueError("reranking requires its model digest")
+        return self
 
 
 class CreateSession(ContractModel):
@@ -422,6 +497,8 @@ class Answer(ContractModel):
     citations: list[Citation] = Field(default_factory=list)
     error_code: str | None = None
     refusal_reason: str | None = None
+    # Additive P4 R4: the same server-computed receipt as the search leg.
+    retrieval_receipt: RetrievalReceipt | None = None
     created_at: AwareDatetime = Field(default_factory=utc_now)
     completed_at: AwareDatetime | None = None
 

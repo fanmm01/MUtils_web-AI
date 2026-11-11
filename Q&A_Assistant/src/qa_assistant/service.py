@@ -53,7 +53,17 @@ from qa_contracts.selection import (
 
 from .generation import GroundedGenerator
 from .model_binding import InferenceBindingValidator
+from .prompts import build_rewrite_prompt
 from .selection_retrieval import SelectedRetrieval
+
+
+def _effective_retrieval_query(question: str, retrieval_query: str | None) -> str:
+    """The text actually searched; a blank rewrite is a validation error."""
+    if retrieval_query is None:
+        return question
+    if not isinstance(retrieval_query, str) or not retrieval_query.strip():
+        raise ValidationFailed()
+    return retrieval_query.strip()
 
 
 class QAService:
@@ -90,6 +100,62 @@ class QAService:
     ) -> PreparedSelection:
         return await self._router.prepare(query, selection, context, access)
 
+    async def rewrite_question(
+        self,
+        question: str,
+        turns: list,
+        binding: InferenceBinding,
+        generation: GenerationRequest,
+    ) -> str:
+        """Turn a follow-up into a standalone query *before* any selection.
+
+        Selection must run on the rewritten question: "它怎么用？" has no catalog
+        overlap, so selecting first would refuse before a rewrite ever happens.
+        This deliberately needs no ``ResolvedScope`` (none exists yet).
+        """
+        if not isinstance(question, str) or not question.strip():
+            raise ValidationFailed()
+        rewriter = getattr(self._context_builder, "rewriter", None)
+        if rewriter is None:
+            rewriter = getattr(self._context_builder, "_rewriter", None)
+        if rewriter is None:
+            return question
+        role_binding = binding.require_role(ModelRole.REWRITER)
+        prompt = build_rewrite_prompt(question, turns)
+        request = generation.model_copy(
+            update={"question": question, "prompt": prompt}
+        )
+        fragments = []
+        async for fragment in rewriter.stream(request, role_binding):
+            fragments.append(fragment.text)
+        rewritten = "".join(fragments).strip()
+        # An empty rewrite falls back to the original question rather than
+        # failing an otherwise answerable turn.
+        return rewritten or question
+
+    async def rewrite_for_retrieval(
+        self,
+        call: PinnedAnswerCall,
+        turns: list,
+    ) -> str:
+        """Rewrite the retrieval query while keeping the pinned user question.
+
+        The rewritten text is only used to search; ``call.generation.question``
+        stays the immutable user question for evidence checks, prompts and the
+        final answer, so a rewriter can never change what was asked.
+        """
+        method = getattr(self._context_builder, "rewrite_pinned", None)
+        if method is None:
+            return call.generation.question
+        rewritten = await method(
+            call.generation.question, turns, call.binding, call
+        )
+        if not isinstance(rewritten, str) or not rewritten.strip():
+            raise ValueError("query rewriter returned an empty query")
+        if rewritten.strip() == call.generation.question.strip():
+            return call.generation.question
+        return rewritten.strip()
+
     async def select(
         self,
         query: str,
@@ -108,11 +174,19 @@ class QAService:
         access,
         *,
         top_k: int | None = None,
+        retrieval_query: str | None = None,
     ) -> tuple[SelectionResult, SelectedRetrieval | None]:
-        """Select once and retrieve the final scope once for later search/answer."""
+        """Select once and retrieve the final scope once for later search/answer.
+
+        ``retrieval_query`` lets a caller search with a rewritten query while
+        ``query`` still identifies the prepared selection and stays the
+        returned ``SelectedRetrieval.question``. Default ``None`` keeps the
+        original behaviour exactly.
+        """
         limit = self._top_k if top_k is None else top_k
         if limit < 1:
             raise ValidationFailed()
+        effective_query = _effective_retrieval_query(query, retrieval_query)
         self._binding_validator.validate(binding)
         result, candidate_hits = await self._router.select_with_candidates(
             query,
@@ -120,6 +194,7 @@ class QAService:
             context,
             binding,
             full_retrieval_top_k=limit,
+            retrieval_query=effective_query,
         )
         if result.status != SelectionStatus.RESOLVED:
             return result, None
@@ -139,7 +214,7 @@ class QAService:
             )
             merge = getattr(self._retriever, "merge", None)
             if merge is not None:
-                hits = await merge(query, per_kb, limit, binding)
+                hits = await merge(effective_query, per_kb, limit, binding)
             else:
                 hits = self._retriever.deduplicate(
                     [hit for hits_for_kb in per_kb.values() for hit in hits_for_kb]
@@ -151,7 +226,7 @@ class QAService:
                 policy_version=result.policy_version,
             )
             hits = await self._retriever.retrieve(
-                query,
+                effective_query,
                 scope,
                 binding,
                 limit,
@@ -159,6 +234,8 @@ class QAService:
                 resolved_scope=scope,
                 evidence_reader=self._evidence_reader,
             )
+        # The returned retrieval is identified by the original question, so a
+        # rewritten search string never changes what the answer is about.
         return result, SelectedRetrieval(
             question=query,
             scope=scope,
@@ -172,9 +249,18 @@ class QAService:
         context: PinnedRequestContext,
         selected: SelectedRetrieval,
         binding: InferenceBinding,
+        *,
+        retrieval_query: str | None = None,
     ) -> SearchResult:
+        """Re-search a pinned scope; ``retrieval_query`` may be a rewrite.
+
+        Only the search text changes: ``request.question`` still identifies the
+        selected retrieval, matches ``SelectedRetrieval.question``, and is what
+        the caller sees as the search identity.
+        """
         if not isinstance(request, SearchRequest) or not isinstance(selected, SelectedRetrieval):
             raise ValidationFailed()
+        effective = _effective_retrieval_query(request.question, retrieval_query)
         PinnedSearchCall(
             request=request,
             context=context,
@@ -195,10 +281,24 @@ class QAService:
             reason="search reused one complete selected retrieval",
             policy_version=selected.scope.policy_version,
         )
+        if effective != request.question:
+            # The caller asked to re-check different text on the same scope, so
+            # the pre-fetched candidate hits cannot be reused for this query.
+            hits = await self._retriever.retrieve(
+                effective,
+                selected.scope,
+                binding,
+                request.top_k,
+                access=context.access,
+                resolved_scope=selected.scope,
+                evidence_reader=self._evidence_reader,
+            )
+        else:
+            hits = list(selected.hits)
         return SearchResult(
             selection_result=result,
             resolved_scope=selected.scope,
-            hits=list(selected.hits),
+            hits=list(hits),
             binding_id=binding.binding_id,
         )
 
@@ -208,9 +308,12 @@ class QAService:
         context: PinnedRequestContext,
         scope: ResolvedScope,
         binding: InferenceBinding,
+        *,
+        retrieval_query: str | None = None,
     ) -> SearchResult:
         if not isinstance(request, SearchRequest) or not isinstance(scope, ResolvedScope):
             raise ValidationFailed()
+        effective = _effective_retrieval_query(request.question, retrieval_query)
         call = PinnedSearchCall(
             request=request, context=context, resolved_scope=scope, binding=binding
         )
@@ -218,7 +321,7 @@ class QAService:
         if call.binding.policy != call.context.effective_inference.selection.policy:
             raise ValidationFailed()
         hits = await self._retriever.retrieve(
-            request.question,
+            effective,
             call.resolved_scope,
             call.binding,
             request.top_k,
@@ -268,6 +371,8 @@ class QAService:
         pinned: PinnedRequestContext,
         binding: InferenceBinding,
         selected: SelectedRetrieval,
+        *,
+        retrieval_question: str | None = None,
     ) -> AsyncIterator[AnswerEvent | AnswerEventV2]:
         if not isinstance(selected, SelectedRetrieval):
             raise ValidationFailed()
@@ -285,14 +390,25 @@ class QAService:
             resolved_scope=selected.scope,
             binding=binding,
         )
-        return self._answer_call(call, selected_hits=selected.hits)
+        return self._answer_call(
+            call, selected_hits=selected.hits, retrieval_question=retrieval_question
+        )
 
     async def _answer_call(
         self,
         call: PinnedAnswerCall,
         *,
         selected_hits: tuple[Hit, ...] | None = None,
+        retrieval_question: str | None = None,
     ) -> AsyncIterator[AnswerEvent | AnswerEventV2]:
+        """One grounded answer. ``retrieval_question`` may be a rewritten query.
+
+        The pinned ``call.generation.question`` remains the record of what was
+        asked (event identity, prompt, final answer); only retrieval and the
+        evidence-sufficiency check may use the rewritten string. Otherwise a
+        pure anaphoric question ("它呢?") could never find its evidence.
+        """
+        evidence_question = retrieval_question or call.generation.question
         seq = 0
         events: list[AnswerEventV2] = []
         retrieved_chunk_ids: set[str] = set()
@@ -351,14 +467,19 @@ class QAService:
             )
 
             if selected_hits is None:
+                # The rewriter may expand the query for retrieval only.
+                retrieval_query = await self.rewrite_for_retrieval(
+                    call, list(call.context.turns)
+                )
                 hits = await self._retriever.retrieve(
-                    call.generation.question,
+                    retrieval_query,
                     call.resolved_scope,
                     call.binding,
                     self._top_k,
                     access=call.request.access,
                     evidence_reader=self._evidence_reader,
                 )
+                evidence_question = retrieval_query
             else:
                 hits = list(selected_hits)
             retrieved_chunk_ids = {hit.chunk_id for hit in hits}
@@ -379,7 +500,9 @@ class QAService:
             )
             decision = await self._evidence_guard.check_retrieval(
                 hits,
-                call.generation.question,
+                # Sufficiency is judged on the effective search query; the
+                # pinned original question still identifies the search call.
+                evidence_question,
                 support_binding,
                 self._evidence_reader,
                 search_call,

@@ -16,7 +16,7 @@ import {
   type Source,
   type SourceManifest,
 } from "@qa/client";
-import { dataTable, facts, idText, listOf, row } from "../components/data.js";
+import { dataTable, facts, formatBytes, idText, listOf, newId, row, shortDigest } from "../components/data.js";
 import { watchJob } from "../components/jobs.js";
 import { kbContext, type KBContext } from "../components/kb-context.js";
 import { publishPanel } from "../components/publish.js";
@@ -168,11 +168,6 @@ async function createSource(
   return outcome.value;
 }
 
-function newId(prefix: string): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(12));
-  return `${prefix}_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-}
-
 function kindLabel(source: Source): string {
   return source.kind === "upload" ? "上传目录" : `服务端目录（${source.root_id ?? "未指定"}）`;
 }
@@ -208,7 +203,7 @@ function uploadPanel(ctx: PageContext, source: Source, onUploaded: (manifest: So
         toggleFile(selection, file.relativePath, box.checked);
         renderSummary();
       });
-      fileList.append(h("li", {}, h("label", {}, box, ` ${file.relativePath}（${formatSize(file.size)}）`)));
+      fileList.append(h("li", {}, h("label", {}, box, ` ${file.relativePath}（${formatBytes(file.size)}）`)));
     }
     renderSummary();
   };
@@ -492,12 +487,15 @@ function previewView(
   const conflictDetails = preview.conflict_details ?? [];
   const status = createStatusArea();
   const confirm = h("button", { type: "button" }, "确认导入");
+  const resolve = button("生成冲突解决记录", () => void runResolve());
   const deletionBox = h("input", { type: "checkbox", name: "confirm_removal" });
   const choices = new Map<string, ConflictStrategy>();
   const choiceSlot = h("div", {});
   const resolveSlot = h("div", {});
   let submitted = false;
   let resolution: ImportResolution | null = null;
+  /** Bumped for every resolve request so a stale response cannot reinstate it. */
+  let resolveGeneration = 0;
   const needsDeletionConsent = mode === "mirror" && removed.length > 0;
   const allChosen = (): boolean =>
     conflictDetails.length > 0 &&
@@ -536,6 +534,7 @@ function previewView(
           if (!radio.checked) return;
           choices.set(conflict.relative_path, strategy);
           resolution = null;
+          resolveGeneration += 1;
           resolveSlot.replaceChildren();
           status.done("冲突策略已更改，请重新生成解决记录。");
           update();
@@ -547,9 +546,12 @@ function previewView(
     choiceSlot.append(list);
   };
 
-  const resolve = button("生成冲突解决记录", () => void runResolve());
   const runResolve = async (): Promise<void> => {
     resolve.disabled = true;
+    const generation = ++resolveGeneration;
+    // Snapshot the strategies this request is built from: a change made while it
+    // is in flight must invalidate the result, not be silently overwritten.
+    const requestedChoices = new Map(choices);
     // Read the active version now: another client may have edited and published
     // since this preview was rendered. The server still verifies the value.
     const current = await attempt(status, "读取当前活动版本", () =>
@@ -566,7 +568,7 @@ function previewView(
       preview_id: preview.preview_id,
       expected_preview_hash: preview.preview_hash,
       expected_active_version_id: current.value.active_version_id ?? null,
-      decisions: conflictDetails.map((conflict) => decisionFor(conflict, choices.get(conflict.relative_path)!)),
+      decisions: conflictDetails.map((conflict) => decisionFor(conflict, requestedChoices.get(conflict.relative_path)!)),
     };
     const outcome = await attempt(status, "生成冲突解决记录", () =>
       ctx.client.resolveImportConflicts(kb.kb_id, preview.preview_id, body, {
@@ -574,6 +576,14 @@ function previewView(
         idempotencyKey: newId("resolution"),
       }),
     );
+    if (ctx.signal.aborted) return;
+    if (generation !== resolveGeneration) {
+      // The operator changed a strategy while this request was in flight; its
+      // decision set no longer matches what the page shows.
+      resolve.disabled = false;
+      update();
+      return;
+    }
     if (!outcome.ok) {
       if (isConflict(outcome.error)) {
         status.element.append(
@@ -658,7 +668,7 @@ function conflictDetailsSection(
         idText(conflict.document_id),
         idText(conflict.manual_revision_id),
         idText(conflict.source_baseline_revision_id),
-        conflict.incoming_source_digest ? h("code", {}, shortDigest(conflict.incoming_source_digest)) : "同来源基线",
+        conflict.incoming_source_digest ? h("code", {}, shortDigest(conflict.incoming_source_digest, 10)) : "同来源基线",
       ]),
     ),
     "没有冲突。",
@@ -674,10 +684,6 @@ function conflictDetailsSection(
     ),
     resolveSlot,
   );
-}
-
-function shortDigest(value: string): string {
-  return value.length > 18 ? `${value.slice(0, 10)}…${value.slice(-6)}` : value;
 }
 
 function formatExpiry(value: string | undefined): string {
@@ -718,12 +724,6 @@ function jobsArea(ctx: PageContext, kbc: KBContext): { element: HTMLElement; add
 /** 422 from preview: the request's selection is not the one the latest batch was uploaded with. */
 function isSelectionMismatch(error: unknown): boolean {
   return error instanceof QAError && error.status === 422 && error.details.some((item) => item.field === "selection");
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} 字节`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function toHex(buffer: ArrayBuffer): string {

@@ -19,6 +19,12 @@ export interface SSECallbacks {
   onError?: (error: Error) => void;
   /** Reconnect with exponential backoff; the caller can disable this. */
   reconnect?: boolean;
+  /**
+   * Give up after this many consecutive failures. A permanent 4xx (other than
+   * 408/429) always stops: retrying cannot fix an unknown answer or a denied
+   * stream.
+   */
+  maxRetries?: number;
 }
 
 const DEFAULT_RETRY_MS = 1_000;
@@ -44,6 +50,7 @@ async function subscribe(client: Client, path: string, callbacks: SSECallbacks):
   let after = callbacks.after;
   let attempt = 0;
   const reconnect = callbacks.reconnect ?? true;
+  const maxRetries = callbacks.maxRetries ?? Number.POSITIVE_INFINITY;
   for (;;) {
     if (callbacks.signal?.aborted) return;
     try {
@@ -62,16 +69,32 @@ async function subscribe(client: Client, path: string, callbacks: SSECallbacks):
         }
       }
       if (terminal) return;
-      attempt = 0;
+      // A clean EOF without a terminal event is a failed stream, not a success:
+      // resetting the counter here made a server that always ends early retry
+      // forever, so the caller could never learn the stream is broken.
+      attempt += 1;
+      if (attempt > maxRetries) return;
     } catch (error) {
       if (callbacks.signal?.aborted) return;
       callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
-      if (!reconnect) return;
+      // 4xx means the request itself is wrong (unknown answer, denied access,
+      // unsupported media type); reconnecting would loop forever.
+      if (isPermanent(error) || !reconnect) return;
     }
     if (!reconnect || callbacks.signal?.aborted) return;
     attempt += 1;
+    if (attempt > maxRetries) return;
     await delay(Math.min(DEFAULT_RETRY_MS * 2 ** attempt, MAX_RETRY_MS), callbacks.signal);
   }
+}
+
+/** Errors a retry cannot fix: a 4xx other than a timeout or a rate limit. */
+function isPermanent(error: unknown): boolean {
+  // Structural check: this module is also loaded by runtimes without the class
+  // identity of a separate SDK instance (tests, multiple bundles).
+  if (typeof error !== "object" || error === null) return false;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
 export async function* parseSSE(
@@ -88,6 +111,10 @@ export async function* parseSSE(
     if (dataLines.length === 0) return undefined;
     const raw = dataLines.join("\n");
     dataLines = [];
+    // The id belongs to one event; a later event without an `id:` line must not
+    // inherit it, or a reconnect could skip a genuinely new event.
+    const id = eventId;
+    eventId = undefined;
     if (raw === "") return undefined;
     let payload: unknown;
     try {
@@ -95,7 +122,7 @@ export async function* parseSSE(
     } catch {
       return undefined;
     }
-    return { ...(payload as SSEEvent), id: eventId } as SSEEvent & { id?: number };
+    return { ...(payload as SSEEvent), id } as SSEEvent & { id?: number };
   };
 
   try {

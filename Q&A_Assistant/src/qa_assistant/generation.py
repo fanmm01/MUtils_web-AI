@@ -53,6 +53,71 @@ class GroundedGenerator:
             yield sentence
 
 
+class GeneratorFormatInvalid(EvidenceInsufficient):
+    """A refused model output, carrying a content-free structural description.
+
+    A grounded model copies corpus text verbatim, so the raw output must not be
+    logged by default: the diagnostic log would become a corpus copy. The
+    structure (length, JSON-ness, key names, fence/prose framing) is enough to
+    identify the practical failure modes, and the raw excerpt stays available on
+    the exception for an operator who explicitly enables excerpt logging.
+    """
+
+    #: Hard cap on the retained excerpt; enough to show JSON shape and key names.
+    MAX_EXCERPT = 600
+
+    def __init__(self, reason: str, excerpt: str) -> None:
+        super().__init__(reason)
+        self.excerpt = _excerpt(excerpt)
+        self.shape = describe_output(excerpt)
+
+
+def _excerpt(text: str) -> str:
+    """One-line, control-free, bounded view of the offending model output."""
+    collapsed = " ".join(str(text).split())
+    if len(collapsed) > GeneratorFormatInvalid.MAX_EXCERPT:
+        collapsed = collapsed[: GeneratorFormatInvalid.MAX_EXCERPT] + "…"
+    return collapsed
+
+
+def describe_output(raw: str) -> str:
+    """Return a content-free description of a rejected model output.
+
+    Deliberately reports only structural facts: length, whether it parses as
+    JSON, the key set, fence/prose framing. Those are exactly the failure modes
+    seen in practice (``citation`` vs ``citation_ids``, markdown fences, prose
+    around the object) and none of them require logging the model's sentences.
+    """
+    collapsed = " ".join(str(raw).split())
+    fenced = collapsed.startswith("```")
+    candidate = collapsed
+    if fenced:
+        # Strip the fence so the *key names* remain diagnosable; the body itself
+        # is still never logged.
+        body = collapsed[3:]
+        if body.lower().startswith("json"):
+            body = body[4:]
+        candidate = body.rsplit("```", 1)[0].strip()
+    keys: list[str] = []
+    try:
+        value = json.loads(candidate)
+    except json.JSONDecodeError:
+        kind = "not_json"
+    else:
+        if isinstance(value, dict):
+            keys = sorted(str(key) for key in value)
+            kind = "object"
+        elif isinstance(value, list):
+            kind = "list"
+        else:
+            kind = type(value).__name__
+    has_prose = bool(collapsed) and not collapsed.startswith(("{", "```"))
+    return (
+        f"len={len(collapsed)} kind={kind} keys={keys} fenced={fenced}"
+        f" prose={has_prose}"
+    )
+
+
 class SentenceBuffer:
     """Decode complete JSONL sentences without inventing citation identities."""
 
@@ -93,14 +158,14 @@ class SentenceBuffer:
         try:
             value = json.loads(line)
         except json.JSONDecodeError as exc:
-            raise EvidenceInsufficient("generator_format_invalid") from exc
+            raise GeneratorFormatInvalid("generator_format_invalid", line) from exc
         if not isinstance(value, dict) or set(value) != {"text", "citation_ids"}:
             # A model that renames or adds keys (qwen3 sometimes emits
             # ``citation``) is not trusted to have cited real evidence; refuse
             # with a category instead of guessing or failing silently.
-            raise EvidenceInsufficient("generator_format_invalid")
+            raise GeneratorFormatInvalid("generator_format_invalid", line)
         if not isinstance(value["text"], str) or not value["text"].strip():
-            raise EvidenceInsufficient("generator_format_invalid")
+            raise GeneratorFormatInvalid("generator_format_invalid", line)
         citation_ids = value["citation_ids"]
         if (
             not isinstance(citation_ids, list)
@@ -108,7 +173,7 @@ class SentenceBuffer:
             or any(not isinstance(item, str) or not item for item in citation_ids)
             or len(citation_ids) != len(set(citation_ids))
         ):
-            raise EvidenceInsufficient("generator_format_invalid")
+            raise GeneratorFormatInvalid("generator_format_invalid", line)
         self._counter += 1
         return DraftSentence(
             sentence_id=f"draft-{self._counter}", text=value["text"], citation_ids=citation_ids

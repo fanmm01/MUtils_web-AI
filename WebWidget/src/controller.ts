@@ -12,6 +12,7 @@ import {
   describeError,
   reduce,
   type CatalogItem,
+  type ErrorView,
   type WidgetEvent,
   type WidgetState,
 } from "./state.js";
@@ -43,7 +44,22 @@ export class WidgetController {
   private readonly lifetime = new AbortController();
   private catalogRequested = false;
   private inferenceLoaded = false;
+  /** idle until the first profile request starts; only "loading" is optimistic. */
+  private profilesState: "idle" | "loading" | "done" = "idle";
+  /** True only when listProfiles succeeded; a failed list proves nothing. */
+  private profileListLoaded = false;
   private answerAbort: AbortController | null = null;
+  /** In-flight profile load; a submit must not race it or the server sees no profile. */
+  private profilesReady: Promise<void> = Promise.resolve();
+  /** In-flight session scope/inference patches; a submit must wait for them. */
+  private pendingChanges: Promise<unknown>[] = [];
+  private failedSelectionChange = false;
+  private failedInferenceChange = false;
+  private lastChangeError: ErrorView | null = null;
+  private selectionGeneration = 0;
+  private inferenceGeneration = 0;
+  /** Reserve a submit before awaiting patches to prevent concurrent Enter presses. */
+  private startingSend = false;
 
   constructor(options: ControllerOptions) {
     this.client = options.client;
@@ -77,7 +93,11 @@ export class WidgetController {
     }
     if (this.inference && !this.inferenceLoaded) {
       this.inferenceLoaded = true;
-      void this.loadInferenceProfiles();
+      this.profilesState = "loading";
+      this.profilesReady = this.loadInferenceProfiles();
+      // A submit may await this promise; without a listener here a rejection
+      // would surface as an unhandled rejection when no send is in flight.
+      void this.profilesReady.catch(() => undefined);
     }
   }
 
@@ -91,11 +111,26 @@ export class WidgetController {
   async loadKnowledgeCatalog(): Promise<void> {
     if (this.state.destroyed) return;
     this.dispatch({ type: "catalog/loading" });
+    const items: CatalogItem[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
     try {
-      const page = await this.client.getKnowledgeCatalog({ signal: this.lifetime.signal });
-      this.dispatch({ type: "catalog/loaded", items: toCatalogItems(page.items) });
+      do {
+        const page = await this.client.getKnowledgeCatalog({
+          signal: this.lifetime.signal,
+          ...(cursor ? { query: { cursor } } : {}),
+        });
+        if (this.state.destroyed || this.lifetime.signal.aborted) return;
+        items.push(...toCatalogItems(page.items));
+        cursor = page.next_cursor ?? null;
+        if (cursor && seen.has(cursor)) throw new Error("知识库目录返回了重复分页游标。");
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+      this.dispatch({ type: "catalog/loaded", items });
     } catch (error) {
-      this.dispatch({ type: "catalog/failed", error: describeError(error) });
+      if (!this.state.destroyed && !this.lifetime.signal.aborted) {
+        this.dispatch({ type: "catalog/failed", error: describeError(error) });
+      }
     }
   }
 
@@ -103,56 +138,113 @@ export class WidgetController {
   async setSelection(selection: RetrievalSelection): Promise<void> {
     await this.applySelection(selection, true);
   }
-
   getSelection(): RetrievalSelection {
     return copySelection(this.state.selection);
   }
 
   async send(text: string): Promise<void> {
     const question = text.trim();
-    if (!canSubmit(this.state, question)) return;
-    const profile = this.state.inference ?? undefined;
-    const requestedSelection = this.state.selection;
-    this.dispatch({ type: "submit/start", question });
+    if (this.startingSend || !canSubmit(this.state, question)) return;
+    this.startingSend = true;
     try {
-      let { sessionId } = this.state;
-      if (!sessionId) {
-      const session = await this.client.createSession(
-        { selection: requestedSelection, ...(profile ? { inference: profile } : {}) },
-          { signal: this.lifetime.signal },
-        );
-        if (this.state.destroyed) return;
-        sessionId = session.session_id;
-        this.dispatch({ type: "session/created", sessionId, scopeRevision: session.scope_revision });
-        if (session.inference_revision !== undefined) {
-          this.dispatch({ type: "inference/set", inference: session.inference, inferenceRevision: session.inference_revision });
+      // Wait until every in-flight profile/scope/model update settles. A failed
+      // update must not silently send using the old server-side binding. A
+      // failed *profile load* is different: it tells us nothing about what the
+      // server will accept, so it is reported and the submit still goes out —
+      // the server's own answer (e.g. 501 in scaffold mode) is authoritative.
+      if (this.inferenceLoaded) {
+        try {
+          await this.profilesReady;
+        } catch (error) {
+          if (this.state.destroyed) return;
+          // Background failure: a later submit must not clear it.
+          this.dispatch({ type: "background/failed", error: describeError(error) });
+        }
+      }
+      while (this.pendingChanges.length > 0) {
+        // allSettled never rejects; a rejected change is surfaced by the
+        // failedSelectionChange/failedInferenceChange guards below.
+        await Promise.allSettled([...this.pendingChanges]);
+      }
+      if (this.state.destroyed) return;
+      if (this.failedSelectionChange || this.failedInferenceChange) {
+        // The status area shows the error, so the guard must replace it with an
+        // error that names the actual consequence: nothing was sent.
+        const cause = this.lastChangeError;
+        this.dispatch({
+          type: "send/blocked",
+          error: {
+            title: "未发送问题",
+            message: "范围或推理配置更新失败，问题未发送；请重新选择并确认更新成功后重试。",
+            ...(cause?.code ? { code: cause.code } : {}),
+            ...(cause?.requestId ? { requestId: cause.requestId } : {}),
+            notImplemented: false,
+          },
+        });
+        return;
+      }
+      if (!canSubmit(this.state, question)) return;
+      // The server needs a profile for any answer. Only refuse when the profile
+      // list actually loaded and was empty: a failed list request tells us
+      // nothing, and the server's own answer (e.g. 501 in scaffold mode) must
+      // reach the user instead of a locally invented reason.
+      if (this.inference && this.profileListLoaded && !this.state.inference?.profile_id) {
+        this.dispatch({
+          type: "send/blocked",
+          error: {
+            title: "未发送问题",
+            message: "服务端没有可用的推理配置；请先在管理端创建配置后再提问。",
+            notImplemented: false,
+          },
+        });
+        return;
+      }
+      const profile = this.state.inference ?? undefined;
+      const requestedSelection = this.state.selection;
+      this.dispatch({ type: "submit/start", question });
+      try {
+        let { sessionId } = this.state;
+        if (!sessionId) {
+          const session = await this.client.createSession(
+            { selection: requestedSelection, ...(profile ? { inference: profile } : {}) },
+            { signal: this.lifetime.signal },
+          );
+          if (this.state.destroyed) return;
+          sessionId = session.session_id;
+          this.dispatch({ type: "session/created", sessionId, scopeRevision: session.scope_revision });
+          if (session.inference_revision !== undefined) {
+            this.dispatch({ type: "inference/set", inference: session.inference, inferenceRevision: session.inference_revision });
+          }
+          this.dispatch({ type: "submit/session", sessionId });
+          void this.client.getHistory(sessionId, { signal: this.lifetime.signal }).then((turns) => {
+            this.dispatch({ type: "history/loaded", turns });
+          }).catch(() => undefined);
         }
         this.dispatch({ type: "submit/session", sessionId });
-        void this.client.getHistory(sessionId, { signal: this.lifetime.signal }).then((turns) => {
-          this.dispatch({ type: "history/loaded", turns });
-        }).catch(() => undefined);
+        const response = await this.client.submitAnswer(
+          sessionId,
+          { question, ...(profile ? { inference: profile } : {}) },
+          { idempotencyKey: newIdempotencyKey(), signal: this.lifetime.signal },
+        );
+        if (this.state.destroyed) return;
+        const answerId = response.handle?.answer_id ?? response.answer?.answer_id;
+        if (!answerId) throw new Error("服务响应缺少 answer_id");
+        this.view.input.value = "";
+        this.dispatch({ type: "submit/accepted", answerId });
+        if (response.answer && response.answer.status !== "pending") {
+          this.dispatch({ type: "answer/received", answer: response.answer });
+        } else {
+          await this.subscribe(answerId);
+        }
+      } catch (error) {
+        // A cancelled request is not a failure the reader can act on: the answer
+        // was either destroyed with the widget or cancelled by the operator.
+        if (!this.state.destroyed && !isAbortError(error)) {
+          this.dispatch({ type: "submit/failed", error: describeError(error) });
+        }
       }
-      this.dispatch({ type: "submit/session", sessionId });
-      const response = await this.client.submitAnswer(
-        sessionId,
-        {
-          question,
-          ...(profile ? { inference: profile } : {}),
-        },
-        { idempotencyKey: newIdempotencyKey(), signal: this.lifetime.signal },
-      );
-      if (this.state.destroyed) return;
-      const answerId = response.handle?.answer_id ?? response.answer?.answer_id;
-      if (!answerId) throw new Error("服务响应缺少 answer_id");
-      this.view.input.value = "";
-      this.dispatch({ type: "submit/accepted", answerId });
-      if (response.answer && response.answer.status !== "pending") {
-        this.dispatch({ type: "answer/received", answer: response.answer });
-      } else {
-        await this.subscribe(answerId);
-      }
-    } catch (error) {
-      this.dispatch({ type: "submit/failed", error: describeError(error) });
+    } finally {
+      this.startingSend = false;
     }
   }
 
@@ -193,8 +285,10 @@ export class WidgetController {
   private async sendFeedback(answerId: string, rating: "like" | "dislike"): Promise<void> {
     const answer = this.findAnswer(answerId);
     if (!answer || answer.feedback || answer.feedbackPending || answer.status === "pending") return;
-    const key = answer.feedbackKey ?? newIdempotencyKey();
-    this.dispatch({ type: "feedback/loading", answerId, key });
+    // Reuse the key only for a retry of the same rating; the server treats the
+    // same key with a different rating as a conflicting request.
+    const key = answer.feedbackKey && answer.feedbackRating === rating ? answer.feedbackKey : newIdempotencyKey();
+    this.dispatch({ type: "feedback/loading", answerId, key, rating });
     try {
       const result = await this.client.submitFeedback(answerId, {
         rating,
@@ -202,7 +296,7 @@ export class WidgetController {
       }, { signal: this.lifetime.signal });
       this.dispatch({ type: "feedback/sent", answerId, rating, feedbackId: result.feedback_id });
     } catch (error) {
-      this.dispatch({ type: "feedback/failed", answerId });
+      this.dispatch({ type: "feedback/failed", answerId, key, rating });
       this.dispatch({ type: "request/failed", error: describeError(error) });
     }
   }
@@ -219,11 +313,16 @@ export class WidgetController {
     const signal = AbortSignal.any
       ? AbortSignal.any([this.lifetime.signal, local.signal])
       : local.signal;
-    await subscribeAnswer(this.client, answerId, {
-      signal,
-      reconnect: true,
+    let sawTerminal = false;
+      await subscribeAnswer(this.client, answerId, {
+        signal,
+        reconnect: true,
+        // A stream that keeps ending early or failing must eventually give up;
+        // otherwise the turn stays "pending" and the composer stays disabled.
+        maxRetries: 5,
       onEvent: (event) => {
         if (!isAnswerEvent(event)) return;
+        if (TERMINAL_EVENTS.has(event.event)) sawTerminal = true;
         this.dispatch({ type: "stream/event", event });
       },
       onError: (error) => {
@@ -235,6 +334,11 @@ export class WidgetController {
       this.dispatch({ type: "request/failed", error: describeError(error) });
     });
     if (this.answerAbort === local) this.answerAbort = null;
+    if (!sawTerminal && !signal.aborted) {
+      // The stream gave up (permanent error or retry budget) without a terminal
+      // event; leaving the turn pending would keep the composer disabled.
+      this.dispatch({ type: "stream/ended", answerId });
+    }
   }
 
   private inferenceProfiles: Array<{ profile_id: string; revision: string; policy_default: string }> = [];
@@ -242,9 +346,11 @@ export class WidgetController {
   private async loadInferenceProfiles(): Promise<void> {
     if (this.state.destroyed || !this.inference) return;
     try {
+      this.render();
       const page = await this.client.listProfiles({ signal: this.lifetime.signal });
       if (this.state.destroyed) return;
       this.inferenceProfiles = Array.isArray(page.items) ? page.items : [];
+      this.profileListLoaded = true;
       // policy_default is the profile's own default policy, not a placement
       // filter. Keep the operator's chosen policy and bind the first profile;
       // the server needs a profile identity even for local_only.
@@ -256,31 +362,60 @@ export class WidgetController {
       this.render();
     } catch (error) {
       if (this.state.destroyed) return;
-      this.dispatch({ type: "request/failed", error: describeError(error) });
+      this.dispatch({ type: "background/failed", error: describeError(error) });
+      // Also propagate so a submit waiting on this load learns nothing usable
+      // arrived; the send path reports it as "nothing was sent" instead of
+      // proceeding with an empty profile list.
+      throw error;
+    } finally {
+      this.profilesState = "done";
+      if (!this.state.destroyed) this.render();
     }
+  }
+
+  private trackChange(promise: Promise<unknown>): Promise<void> {
+    this.pendingChanges.push(promise);
+    const forget = (): void => {
+      const index = this.pendingChanges.indexOf(promise);
+      if (index >= 0) this.pendingChanges.splice(index, 1);
+    };
+    void promise.then(forget, forget);
+    return promise.then(() => undefined);
   }
 
   private async applyInference(): Promise<void> {
     if (!this.inference) return;
     const inference: InferenceSelection | null = this.inference.read();
     if (!inference) {
-      this.dispatch({ type: "selection/incomplete" });
+      this.failedInferenceChange = true;
+      this.dispatch({ type: "selection/incomplete", info: "请先选择可用的推理配置；在选定前不会发送问题。" });
       return;
     }
+    await this.trackChange(this.applyInferenceNow(inference));
+  }
+
+  private async applyInferenceNow(inference: InferenceSelection): Promise<void> {
+    const generation = ++this.inferenceGeneration;
     const { sessionId, inferenceRevision } = this.state;
     if (!sessionId) {
       // Before the first question the selection is used when creating the session.
+      this.failedInferenceChange = false;
+      this.lastChangeError = null;
       this.dispatch({ type: "inference/select", inference });
       return;
     }
+    // The visible choice is pending until a server CAS succeeds. If it fails,
+    // keep a guard in place rather than submitting with the previous binding.
+    this.failedInferenceChange = true;
     if (inferenceRevision === null) {
-      // A session exists but its server revision is not known yet; fetching it
-      // keeps the next change CAS-checked instead of silently local.
       try {
         const current = await this.client.getSessionInference(sessionId, { signal: this.lifetime.signal });
+        if (this.state.destroyed || generation !== this.inferenceGeneration) return;
         this.dispatch({ type: "inference/set", inference: current.inference, inferenceRevision: current.inference_revision });
       } catch (error) {
-        this.dispatch({ type: "request/failed", error: describeError(error) });
+        if (!this.state.destroyed && generation === this.inferenceGeneration) {
+          this.dispatch({ type: "request/failed", error: describeError(error) });
+        }
         return;
       }
     }
@@ -292,13 +427,24 @@ export class WidgetController {
         { inference, expected_inference_revision: revision },
         { signal: this.lifetime.signal },
       );
+      // Same rule as the scope patch: an accepted inference revision is the
+      // server's truth even if a newer request superseded this one. Keep the
+      // displayed revision monotonic instead of dropping a confirmed update.
+      if (this.state.destroyed) return;
+      const revisionNow = this.state.inferenceRevision;
+      if (revisionNow !== null && updated.inference_revision < revisionNow) return;
+      this.failedInferenceChange = false;
+      this.lastChangeError = null;
       this.dispatch({
         type: "inference/set",
         inference: updated.inference,
         inferenceRevision: updated.inference_revision,
       });
     } catch (error) {
-      this.dispatch({ type: "request/failed", error: describeError(error) });
+      if (!this.state.destroyed && generation === this.inferenceGeneration) {
+        this.lastChangeError = describeError(error);
+        this.dispatch({ type: "request/failed", error: this.lastChangeError });
+      }
     }
   }
 
@@ -315,7 +461,15 @@ export class WidgetController {
     selection: RetrievalSelection | null,
     syncSelector: boolean,
   ): Promise<void> {
+    return this.trackChange(this.applySelectionNow(selection, syncSelector));
+  }
+
+  private async applySelectionNow(
+    selection: RetrievalSelection | null,
+    syncSelector: boolean,
+  ): Promise<void> {
     if (this.state.destroyed) return;
+    const generation = ++this.selectionGeneration;
     if (!selection || (selection.mode === "explicit" && selection.targets.length === 0)) {
       this.dispatch({ type: "selection/incomplete" });
       return;
@@ -324,22 +478,41 @@ export class WidgetController {
     const { sessionId, scopeRevision } = this.state;
     if (!sessionId || scopeRevision === null) {
       // No session yet: the selection becomes the new session's default.
+      this.failedSelectionChange = false;
+      this.lastChangeError = null;
       this.dispatch({ type: "selection/set", selection });
       return;
     }
+    // A new requested scope is not effective until the server confirms its CAS.
+    this.failedSelectionChange = true;
     try {
       const session = await this.client.setSessionSelection(
         sessionId,
         { selection, expected_scope_revision: scopeRevision },
         { signal: this.lifetime.signal },
       );
+      // The server is authoritative even when a newer request superseded this
+      // one: two changes issued back to back both carry the old expected
+      // revision, so the first is accepted (revision+1) and the second is a 409.
+      // Dropping the accepted response would leave the widget showing the old
+      // scope while the server already holds the new one, and every later send
+      // would use a stale scope. Adopt it only when it is not older than what we
+      // already display.
+      if (this.state.destroyed) return;
+      const revisionNow = this.state.scopeRevision;
+      if (revisionNow !== null && session.scope_revision < revisionNow) return;
+      this.failedSelectionChange = false;
+      this.lastChangeError = null;
       this.dispatch({
         type: "selection/set",
         selection: session.selection,
         scopeRevision: session.scope_revision,
       });
     } catch (error) {
-      this.dispatch({ type: "request/failed", error: describeError(error) });
+      if (!this.state.destroyed && generation === this.selectionGeneration) {
+        this.lastChangeError = describeError(error);
+        this.dispatch({ type: "request/failed", error: this.lastChangeError });
+      }
     }
   }
 
@@ -396,11 +569,11 @@ export class WidgetController {
   private render(): void {
     const { state, view, selector, inference } = this;
     view.setOpen(state.open);
-    view.renderStatus(state);
+    view.renderStatus({ info: state.info, error: state.error, backgroundError: state.backgroundError, submitting: state.submitting });
     view.renderAnswers(state.history, state.answer);
     selector?.renderCatalog(state.catalog);
     selector?.renderEffective(state.selection);
-    inference?.render(state.inference, this.inferenceProfiles, state.inferenceRevision);
+    inference?.render(state.inference, this.inferenceProfiles, state.inferenceRevision, this.profilesState);
   }
 }
 
@@ -409,6 +582,13 @@ function isAnswerEvent(event: unknown): event is AnswerEventV2 {
   const candidate = event as { answer_id?: unknown; event?: unknown };
   return typeof candidate.answer_id === "string" && typeof candidate.event === "string";
 }
+
+const TERMINAL_EVENTS: ReadonlySet<string> = new Set([
+  "answer.completed",
+  "answer.refused",
+  "answer.failed",
+  "answer.cancelled",
+]);
 
 /** The SDK types the catalog loosely; keep only well-formed entries. */
 function toCatalogItems(items: unknown): CatalogItem[] {
@@ -438,4 +618,16 @@ function newIdempotencyKey(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** A cancelled request surfaces as an AbortError from the SDK or the platform. */
+function isAbortError(error: unknown): boolean {
+  // Reading `.name` runs a getter on an arbitrary thrown value, which may throw;
+  // a failed classification must be "not an abort", never a second crash.
+  try {
+    return typeof error === "object" && error !== null
+      && (error as { name?: unknown }).name === "AbortError";
+  } catch {
+    return false;
+  }
 }

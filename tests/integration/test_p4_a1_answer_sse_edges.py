@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from fastapi.responses import StreamingResponse
 
 from qa_contracts.answers import Answer, AnswerTerminal
+from qa_contracts.models import AccessScope
 from qa_service.routes import answers as answers_module
 
 
@@ -29,11 +30,11 @@ class _Conversations:
         self.batches: list[list] = []
         self.calls = 0
 
-    async def answer_events(self, answer_id, principal, after=0, limit=200):
+    async def answer_events(self, answer_id, principal, after=0, limit=200, access=None):
         self.calls += 1
         return self.batches.pop(0) if self.batches else []
 
-    async def get_answer(self, answer_id, principal):
+    async def get_answer(self, answer_id, principal, access=None):
         return Answer(
             answer_id=answer_id,
             session_id="s",
@@ -59,9 +60,15 @@ def _install(monkeypatch, conversations: _Conversations) -> None:
 
 
 def _call(conversations: _Conversations, request, principal=None):
+    # Every event read now carries the caller's current scope (§3.2.6), so the
+    # fake service is called with the same five arguments the route uses.
     return asyncio.run(
         answers_module.answer_events(
-            "a1", request, SimpleNamespace(), principal or object()
+            "a1",
+            request,
+            SimpleNamespace(),
+            principal or object(),
+            AccessScope(principal_id="owner", kb_ids=["kb1"]),
         )
     )
 
@@ -122,7 +129,7 @@ def test_sse_idle_keep_alive_is_a_comment_not_a_terminal(monkeypatch) -> None:
     conversations = _Conversations()
     calls = {"n": 0}
 
-    async def answer_events(answer_id, principal, after=0, limit=200):
+    async def answer_events(answer_id, principal, after=0, limit=200, access=None):
         calls["n"] += 1
         if calls["n"] >= 3:
             return [_event(9, "answer.completed")]
@@ -143,7 +150,7 @@ def test_sse_cursor_filters_events_and_rejects_a_non_integer(monkeypatch) -> Non
     conversations = _Conversations()
     seen: list[int] = []
 
-    async def answer_events(answer_id, principal, after=0, limit=200):
+    async def answer_events(answer_id, principal, after=0, limit=200, access=None):
         seen.append(after)
         return []
 

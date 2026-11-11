@@ -138,6 +138,11 @@ class ModelRef(ContractModel):
     downloaded: Presence = Presence.UNKNOWN
     loaded: Presence = Presence.UNKNOWN
     verified_roles: list[ModelRole] = Field(default_factory=list)
+    #: Roles served by a deterministic local adapter for this model. They need no
+    #: runtime probe but are still bindable in a profile (the QA core requires
+    #: support_checker and token_counter). Kept distinct from ``verified_roles``
+    #: so "locally adapted" is never advertised as a model-backed verification.
+    locally_adapted_roles: list[ModelRole] = Field(default_factory=list)
     identity_status: Literal["resolved", "unresolved"] = "unresolved"
     digest: str | None = None
 
@@ -521,6 +526,13 @@ class ModelVerification(ContractModel):
     runtime_version: str | None = None
     verified_roles: list[ModelRole] = Field(default_factory=list)
     failed_roles: list[ModelRole] = Field(default_factory=list)
+    #: Roles whose adapter is a deterministic local algorithm (lexical rerank,
+    #: structural support check, character-count estimate). They never call the
+    #: model, so a runtime probe neither proves nor disproves them. Reported
+    #: separately so "not model-backed" is never confused with "failed": the QA
+    #: core requires this role set, and treating it as failure made a usable
+    #: profile impossible to build from the UI.
+    locally_adapted_roles: list[ModelRole] = Field(default_factory=list)
     verified_at: AwareDatetime = Field(default_factory=utc_now)
 
 

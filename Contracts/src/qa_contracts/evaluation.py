@@ -20,7 +20,13 @@ from pydantic import AwareDatetime, Field, model_validator
 from .base import ID, ContractModel, utc_now
 
 #: Bumped only when a field is removed or its meaning changes.
-EVALUATION_REPORT_VERSION = 1
+#: v2 replaced ``EvaluationCaseResult.answer_text`` with ``answer_digest`` +
+#: ``answer_chars`` so a report cannot republish grounded corpus prose. A v1
+#: report is still readable through :func:`read_report_payload`, which drops the
+#: retired field instead of failing ``extra="forbid"``.
+EVALUATION_REPORT_VERSION = 2
+#: The oldest report version this build can still read.
+EVALUATION_MIN_READABLE_VERSION = 1
 
 
 class FailureCategory(StrEnum):
@@ -143,7 +149,7 @@ class EvaluationDataset(ContractModel):
 
 
 class EvaluationReport(ContractModel):
-    report_version: Literal[1] = EVALUATION_REPORT_VERSION
+    report_version: Literal[2] = EVALUATION_REPORT_VERSION
     report_id: ID
     dataset: EvaluationDataset
     scope: EvaluationScope
@@ -178,3 +184,33 @@ REQUIRED_REPORT_METRICS = (
 FORBIDDEN_REPORT_KEYS = ("api_key", "token", "password", "authorization", "credential")
 
 ReportId = Annotated[str, Field(min_length=1)]
+
+
+def read_report_payload(value: object) -> EvaluationReport:
+    """Load a report file, accepting an older on-disk version.
+
+    ``extra="forbid"`` means a v1 report (which still carries the retired
+    ``answer_text``) cannot validate as-is. Reading one is a legitimate audit
+    action: it must report the old version, not crash, so the retired field is
+    dropped and a v1 header is upgraded to the current shape. This is a read
+    path only; nothing written back reintroduces answer text.
+    """
+    from pydantic import ValidationError
+
+    if not isinstance(value, dict):
+        raise ValidationError.from_exception_data(
+            "EvaluationReport", [{"type": "dict_type", "loc": (), "input": value}]
+        )
+    payload = dict(value)
+    version = payload.get("report_version", EVALUATION_MIN_READABLE_VERSION)
+    cases = payload.get("cases")
+    if isinstance(cases, list):
+        payload["cases"] = [
+            {key: item for key, item in case.items() if key != "answer_text"}
+            if isinstance(case, dict)
+            else case
+            for case in cases
+        ]
+    if version == EVALUATION_MIN_READABLE_VERSION:
+        payload["report_version"] = EVALUATION_REPORT_VERSION
+    return EvaluationReport.model_validate(payload)

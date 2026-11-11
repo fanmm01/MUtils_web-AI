@@ -1,5 +1,5 @@
 import { mount, type WidgetHandle, type WidgetOptions } from "@qa/widget";
-import { h, note, pageHeader, section } from "../components/ui.js";
+import { h, note, pageIntro, section } from "../components/ui.js";
 import type { PageContext } from "../state.js";
 
 export function renderQAPage(ctx: PageContext): HTMLElement {
@@ -9,7 +9,7 @@ export function renderQAPage(ctx: PageContext): HTMLElement {
   return h(
     "div",
     { class: "page" },
-    pageHeader("试问", "试问页直接复用网页插件；问答、引用和每轮实际范围展示将在 P3 实现。"),
+    pageIntro("试问", "试问页直接复用网页插件；问答、引用与每轮实际范围都由同一个插件呈现。"),
     section(
       "说明",
       note("右下角的弹窗就是嵌入网站时的同一个插件，管理端不另写问答逻辑。"),

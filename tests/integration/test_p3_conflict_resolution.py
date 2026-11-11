@@ -87,7 +87,10 @@ class SourceEnv:
         job = self.client.get(f"/v1/jobs/{receipt['job_id']}").json()
         assert job["state"] == "succeeded", job
         version_id = job["result_version_id"]
+        # §3.2.1: the worker publishes a completed import itself; the CAS replay
+        # below is an idempotent no-op that still returns the snapshot.
         active = self.client.get(f"/v1/kbs/{kb_id}").json()["active_version_id"]
+        assert active == version_id
         published = self.client.post(
             f"/v1/versions/{version_id}/publish",
             json={"expected_active_version_id": active},
@@ -160,6 +163,9 @@ def _edited_document(env: SourceEnv, kb_id: str, text: str) -> tuple[str, dict]:
         f"/v1/documents/{document_id}",
         json={
             "kb_id": kb_id, "title": "manual", "text": text,
+            # A draft: the manual bytes must not move the active pointer before
+            # the conflicting import is resolved and applied (§3.2.1 staging).
+            "stage": True,
             "expected_revision_id": detail["document"]["latest_revision_id"],
         },
     )
@@ -197,7 +203,8 @@ def test_preview_reports_server_derived_conflict_details(env: SourceEnv) -> None
         f"/v1/documents/{document_id}",
         json={
             "kb_id": kb_id, "title": "manual", "text": "manual version\n",
-            "expected_revision_id": detail["document"]["latest_revision_id"],
+            "stage": True,
+"expected_revision_id": detail["document"]["latest_revision_id"],
         },
     )
     _write(env.root, "a.md", "source version two\n")
@@ -236,7 +243,8 @@ def test_keep_manual_preserves_the_manual_revision_and_records_divergence(
         f"/v1/documents/{document_id}",
         json={
             "kb_id": kb_id, "title": "manual", "text": "kept manual text\n",
-            "expected_revision_id": detail["document"]["latest_revision_id"],
+            "stage": True,
+"expected_revision_id": detail["document"]["latest_revision_id"],
         },
     )
     manual = env.document(document_id)
@@ -305,7 +313,8 @@ def test_keep_manual_divergence_does_not_let_a_later_import_overwrite_manual(
         f"/v1/documents/{document_id}",
         json={
             "kb_id": kb_id, "title": "manual", "text": "kept manual text\n",
-            "expected_revision_id": detail["document"]["latest_revision_id"],
+            "stage": True,
+"expected_revision_id": detail["document"]["latest_revision_id"],
         },
     )
     manual = env.document(document_id)
@@ -363,7 +372,8 @@ def test_keep_manual_then_new_source_bytes_requires_a_new_decision(
         f"/v1/documents/{document_id}",
         json={
             "kb_id": kb_id, "title": "manual", "text": "kept manual text\n",
-            "expected_revision_id": detail["document"]["latest_revision_id"],
+            "stage": True,
+"expected_revision_id": detail["document"]["latest_revision_id"],
         },
     )
     manual = env.document(document_id)
@@ -511,7 +521,8 @@ def test_resolve_is_idempotent_and_rejects_a_changed_body(env: SourceEnv) -> Non
         f"/v1/documents/{_document_id}",
         json={
             "kb_id": kb_id, "title": "again", "text": "later manual edit\n",
-            "expected_revision_id": manual["document"]["latest_revision_id"],
+            "stage": True,
+"expected_revision_id": manual["document"]["latest_revision_id"],
         },
     )
     drift = env.client.post(
@@ -614,7 +625,8 @@ def test_worker_rejects_a_manual_edit_after_resolution(env: SourceEnv) -> None:
         f"/v1/documents/{document_id}",
         json={
             "kb_id": kb_id, "title": "raced", "text": "raced manual text\n",
-            "expected_revision_id": manual["document"]["latest_revision_id"],
+            "stage": True,
+"expected_revision_id": manual["document"]["latest_revision_id"],
         },
     )
     assert raced.status_code == 200, raced.text
@@ -836,7 +848,8 @@ def test_resolution_after_rollback_uses_the_restored_baseline(env: SourceEnv) ->
         f"/v1/documents/{document_id}",
         json={
             "kb_id": kb_id, "title": "manual", "text": "manual after rollback\n",
-            "expected_revision_id": detail["document"]["latest_revision_id"],
+            "stage": True,
+"expected_revision_id": detail["document"]["latest_revision_id"],
         },
     )
     assert edited.status_code == 200, edited.text

@@ -689,7 +689,7 @@ def test_evaluate_live_requires_the_snapshot_to_be_published(tmp_path: Path) -> 
         evaluate(config, _LiveHTTPStub(snapshot=draft, revision="rev1"), live=True)
 
 
-def test_evaluate_live_keyword_requires_a_keyword_only_snapshot(tmp_path: Path) -> None:
+def test_evaluate_live_keyword_accepts_a_vector_backed_snapshot(tmp_path: Path) -> None:
     _dataset_files(tmp_path)
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "manual.md").write_text("hello", encoding="utf-8")
@@ -705,9 +705,13 @@ def test_evaluate_live_keyword_requires_a_keyword_only_snapshot(tmp_path: Path) 
         corpus_root=tmp_path,
         profile_id="p",
     )
+    # Review E1: the snapshot shape is one variable, the serving mode another.
+    # A keyword-labelled arm may run on a vector-backed snapshot; the run stays
+    # ``unverified`` in provenance because the server exposes no mode.
     vector = _snapshot().model_copy(update={"vector_index": "present", "vector_index_ref": "vref"})
-    with pytest.raises(ValueError, match="keyword-only snapshot"):
-        evaluate(config, _LiveHTTPStub(snapshot=vector, revision="rev1"), live=True)
+    report, extras = evaluate(config, _LiveHTTPStub(snapshot=vector, revision="rev1"), live=True)
+    assert extras["run_provenance"]["mode_verification"] == "unverified"
+    assert report.scope.mode == "keyword"
 
 
 def test_evaluate_live_fusion_requires_vector_backing(tmp_path: Path) -> None:
@@ -727,7 +731,7 @@ def test_evaluate_live_fusion_requires_vector_backing(tmp_path: Path) -> None:
         profile_id="p",
         mode="fusion",
     )
-    with pytest.raises(ValueError, match="vector-backed published snapshots"):
+    with pytest.raises(ValueError, match="fusion mode needs a vector-backed snapshot"):
         evaluate(config, _LiveHTTPStub(revision="rev1"), live=True)
 
 

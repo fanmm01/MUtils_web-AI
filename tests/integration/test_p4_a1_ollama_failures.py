@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from qa_contracts.errors import ModelChanged, ProviderUnavailable
+from qa_contracts.errors import ModelChanged, ModelUnavailable, ProviderUnavailable
 from qa_contracts.models import (
     AccessScope,
     EmbeddingProfile,
@@ -205,6 +205,78 @@ async def test_nan_http_error_is_isolatable_but_generic_500_is_not() -> None:
         )
         with pytest.raises(ProviderUnavailable):
             await runtime.embed_isolating("embed:1", ["good", "bad"], _binding())
+    finally:
+        await transport.close()
+
+
+@pytest.mark.parametrize("prefix", ["", "/ollama", "/gateway/ollama/"])
+async def test_error_classification_works_behind_an_endpoint_path_prefix(prefix: str) -> None:
+    """A prefixed endpoint must still classify "model not found" and NaN.
+
+    Comparing the whole URL path to ``/api/show`` disabled both classifications,
+    turning a missing model into a generic 404 and a NaN embedding into a
+    generic provider failure.
+    """
+    import json
+
+    endpoint = f"http://127.0.0.1:11436{prefix.rstrip('/')}"
+    calls: list[tuple[str, str]] = []
+
+    def respond(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/api/show"):
+            return httpx.Response(
+                404, json={"error": "model 'embed:1' not found"}
+            )
+        body = json.loads(request.content)
+        if "bad" in body["input"]:
+            return httpx.Response(500, json={"error": "json: unsupported value: NaN"})
+        return httpx.Response(200, json={"embeddings": [[0.5, 0.5] for _ in body["input"]]})
+
+    transport = await _http_transport(respond)
+    try:
+        installer = OllamaInstaller(
+            targets=[_target()],
+            endpoints={"isolated": endpoint},
+            transport=transport,
+        )
+        preview = await installer.preview(
+            InstallRequest(target_id="isolated", model_ref="embed:1"),
+            [_target()],
+            AccessScope(principal_id="operator", can_manage_models=True),
+        )
+        assert preview.identity_status == "unresolved"
+
+        runtime = OllamaRuntime(
+            targets=[_target()],
+            endpoints={"isolated": endpoint},
+            transport=transport,
+            guard=Guard(),
+        )
+        assert await runtime.embed_isolating("embed:1", ["good", "bad"], _binding()) == [
+            [0.5, 0.5],
+            None,
+        ]
+    finally:
+        await transport.close()
+
+
+async def test_a_non_show_404_is_not_reported_as_a_missing_local_model() -> None:
+    """Suffix matching must not classify an unrelated operation's 404."""
+
+    def respond(request):
+        return httpx.Response(404, json={"error": "model 'embed:1' not found"})
+
+    transport = await _http_transport(respond)
+    try:
+        runtime = OllamaRuntime(
+            targets=[_target()],
+            endpoints={"isolated": _ENDPOINT},
+            transport=transport,
+            guard=Guard(),
+        )
+        with pytest.raises(ModelUnavailable):
+            await runtime.embed("embed:1", ["good"], _binding())
     finally:
         await transport.close()
 

@@ -64,8 +64,12 @@ async def get_source(source_id: str, container: ContainerDep, scope: ScopeDep) -
 async def update_source(
     source_id: str, body: Source, container: ContainerDep, scope: ScopeDep
 ) -> Source:
-    require_kb_access(scope, body.kb_id)
+    # Resolve the services first: in scaffold mode the feature gate must answer
+    # 501 before any authorization decision, exactly like the other management
+    # routes. Checking access first turned scaffold into a misleading 403.
     services = await services_for(container)
+    await ensure_kb(container, body.kb_id)
+    require_kb_access(scope, body.kb_id)
     return await services.sources.update(source_id, body)
 
 

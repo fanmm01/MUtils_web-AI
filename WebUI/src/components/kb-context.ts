@@ -65,6 +65,14 @@ export function kbContext(ctx: PageContext): KBContext {
       renderSummary();
       return null;
     }
+    if (!outcome.value) {
+      // A 2xx without a body leaves nothing to select; say so instead of
+      // reading fields off null.
+      selected = null;
+      target.done("服务端返回了成功状态，但没有返回知识库内容；请刷新后重试。");
+      renderSummary();
+      return null;
+    }
     selected = outcome.value;
     ensureOption(select, selected.kb_id, selected.name);
     select.value = selected.kb_id;

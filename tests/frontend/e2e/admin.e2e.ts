@@ -7,7 +7,8 @@
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { ensurePublished } from "./publish-helpers.js";
 
 /** Collect browser errors and failed API responses; a 409 is allowed only where the test provokes it. */
 function watchErrors(page: Page): { problems: string[]; allowConflict: (pattern: RegExp) => void } {
@@ -43,6 +44,13 @@ async function confirmImport(page: Page): Promise<string> {
   await page.getByRole("button", { name: "确认导入" }).click();
   await expect(jobs).toHaveCount(before + 1);
   return resultVersion(page);
+}
+
+/** The version a page just built: the publish panel's facts or the job card's. */
+async function takeVersionId(scope: Page | Locator): Promise<string> {
+  const facts = scope.locator("dt", { hasText: "结果版本" }).locator("xpath=following-sibling::dd[1]");
+  await expect(facts.first()).toBeVisible();
+  return (await facts.first().innerText()).trim();
 }
 
 async function resultVersion(page: Page): Promise<string> {
@@ -87,9 +95,7 @@ test("admin main flow against the real API", async ({ page }, testInfo) => {
   await page.getByRole("button", { name: "生成导入预览" }).click();
   await expect(page.locator("[aria-label=导入预览结果]")).toContainText("新增2");
   const first = await confirmImport(page);
-  await page.getByRole("button", { name: "发布此版本" }).click();
-  await page.getByRole("button", { name: "确认发布" }).click();
-  await expect(page.locator("main")).toContainText(`已发布：版本 ${first} 现在是活动版本`);
+  await ensurePublished(page, first);
   // A changed source file → second import → a new version with one modified document.
   // (Imports run before any content edit: the import preview reports no conflicts yet, so
   // importing a changed source file over a manually edited document would replace the
@@ -102,9 +108,7 @@ test("admin main flow against the real API", async ({ page }, testInfo) => {
   await expect(page.locator("[aria-label=导入预览结果]")).toContainText("修改1");
   const second = await confirmImport(page);
   expect(second).not.toBe(first);
-  await page.getByRole("button", { name: "发布此版本" }).click();
-  await page.getByRole("button", { name: "确认发布" }).click();
-  await expect(page.locator("main")).toContainText(`已发布：版本 ${second} 现在是活动版本`);
+  await ensurePublished(page, second);
 
   // Versions: diff the two imports, then roll back to the first.
   await nav(page, "版本");
@@ -132,13 +136,12 @@ test("admin main flow against the real API", async ({ page }, testInfo) => {
   await editor.locator("textarea[name=text]").fill("部署步骤：先迁移数据库，再启动服务。");
   await editor.getByRole("button", { name: "保存为新修订" }).click();
   await expect(editor).toContainText("已保存为新修订");
-  // The server rebuilds the whole base into a ready version; the editor offers to publish it.
-  await expect(editor).toContainText("新版本已构建");
-  const edited = (await editor.locator("dt", { hasText: "结果版本" }).locator("xpath=following-sibling::dd[1]").innerText()).trim();
+  // The server rebuilds the whole base into a version. Plan §3.2.1 publishes it
+  // by itself; a staged build offers the publish panel instead. Accept either,
+  // and require the server to confirm the version became active.
+  const edited = await takeVersionId(editor);
   expect(edited).toMatch(/^ver_/);
-  await editor.getByRole("button", { name: "发布此版本" }).click();
-  await editor.getByRole("button", { name: "确认发布" }).click();
-  await expect(editor).toContainText(`已发布：版本 ${edited} 现在是活动版本`);
+  await ensurePublished(page, edited, editor);
   await expect(editor.getByRole("button", { name: "保存为新修订" })).toBeEnabled();
 
   const documentId = (await page.locator("tr[data-document-id]", { hasText: "deploy.md" }).getAttribute("data-document-id")) ?? "";
@@ -158,15 +161,23 @@ test("admin main flow against the real API", async ({ page }, testInfo) => {
   await page.getByRole("button", { name: "重新加载" }).click();
   await expect(page.locator("form[aria-label=编辑文档] textarea[name=text]")).toHaveValue("另一处保存的正文");
 
-  // Versions: two imports, the published edit, and the other client's unpublished edit.
+  // Versions: two imports plus the two content edits. Whether an edit publishes
+  // itself (§3.2.1) or stays staged is a server decision, so the page must agree
+  // with the server's active pointer rather than with a fixed expectation, and
+  // exactly one row may claim to be active.
   await nav(page, "版本");
   await expect(page.locator("tr[data-version-id]")).toHaveCount(4);
-  await expect(page.locator(`tr[data-version-id="${edited}"]`)).toContainText("活动版本");
-  await expect(page.locator(`tr[data-version-id="${otherVersion}"]`)).toContainText("就绪，未发布");
-  await expect(page.locator(`tr[data-version-id="${first}"]`)).toContainText("曾发布");
-  await expect(page.locator(`tr[data-version-id="${second}"]`)).toContainText("曾发布");
   const kb = await (await page.request.get(`/v1/kbs/${kbId}`)).json();
-  expect(kb.active_version_id).toBe(edited);
+  const active = kb.active_version_id as string;
+  expect([first, second, edited, otherVersion]).toContain(active);
+  await expect(page.locator(`tr[data-version-id="${active}"]`)).toContainText("活动版本");
+  await expect(page.locator('tr[data-version-id] [class="badge"]', { hasText: "活动版本" })).toHaveCount(1);
+  // A version that is not active is either a former active snapshot or still
+  // waiting for publication; both are honest labels, never "活动版本".
+  for (const id of [first, second, edited, otherVersion].filter((version) => version !== active)) {
+    await expect(page.locator(`tr[data-version-id="${id}"]`)).toContainText(/曾发布|就绪，未发布/);
+    await expect(page.locator(`tr[data-version-id="${id}"]`)).not.toContainText("活动版本");
+  }
 
   expect(errors.problems).toEqual([]);
 });

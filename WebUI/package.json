@@ -10,7 +10,9 @@
     "preview": "node scripts/run-bin.mjs vite vite preview",
     "typecheck": "node scripts/run-bin.mjs typescript tsc -p tsconfig.json --noEmit && node scripts/run-bin.mjs typescript tsc -p ../tests/frontend/tsconfig.json --noEmit && node scripts/run-bin.mjs typescript tsc -p ../tests/frontend/e2e/tsconfig.json --noEmit",
     "test:scaffold": "node scripts/run-bin.mjs vitest vitest run --config ../tests/frontend/vitest.config.ts",
-    "test:e2e": "node scripts/run-bin.mjs @playwright/test playwright test --config ../tests/frontend/e2e/playwright.config.ts"
+    "test:coverage": "node scripts/run-bin.mjs vitest vitest run --config ../tests/frontend/vitest.config.ts --coverage --coverage.provider=v8 --coverage.reporter=json --coverage.reportsDirectory=artifacts/coverage/ts --coverage.include=WebUI/src/** --coverage.include=WebWidget/src/** --coverage.include=Clients/typescript/src/**",
+    "test:e2e": "node scripts/run-bin.mjs @playwright/test playwright test --config ../tests/frontend/e2e/playwright.config.ts",
+    "test:e2e:p4": "node scripts/run-bin.mjs @playwright/test playwright test --config ../tests/frontend/e2e/playwright.p4.config.ts"
   },
   "dependencies": {
     "@qa/client": "*",

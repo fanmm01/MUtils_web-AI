@@ -42,8 +42,24 @@ def _require_kb(kb_id: str, body_kb_id: str) -> None:
         raise ValidationFailed([ErrorDetail(field="kb_id", reason="must match the URL")])
 
 
+async def _require_upload_source(
+    container: ContainerDep, scope, source_id: str
+) -> None:
+    """A batch may only be touched by a caller granted its knowledge base.
+
+    Knowing a ``source_id``/``batch_id`` is not authorization: without this a
+    caller could push bytes into a restricted base's upload root.
+    """
+    services = await services_for(container)
+    source = await services.sources.get(source_id)
+    require_kb_access(scope, source.kb_id)
+
+
 @router.post("/v1/uploads", response_model=UploadBatch, status_code=202)
-async def begin_upload(manifest: UploadManifest, container: ContainerDep) -> UploadBatch:
+async def begin_upload(
+    manifest: UploadManifest, container: ContainerDep, scope: ScopeDep
+) -> UploadBatch:
+    await _require_upload_source(container, scope, manifest.source_id)
     services = await services_for(container)
     return await services.uploads.begin(manifest)
 
@@ -67,8 +83,12 @@ async def upload_file(
     relative_path: str,
     request: Request,
     container: ContainerDep,
+    scope: ScopeDep,
 ) -> None:
     services = await services_for(container)
+    await _require_upload_source(
+        container, scope, await services.uploads.batch_source(batch_id)
+    )
     max_bytes = services.uploads.max_bytes
     with tempfile.SpooledTemporaryFile(max_size=min(max_bytes, 1024 * 1024), mode="w+b") as payload:
         total = 0
@@ -84,8 +104,13 @@ async def upload_file(
 
 
 @router.post("/v1/uploads/{batch_id}/complete", response_model=SourceManifest, status_code=202)
-async def complete_upload(batch_id: str, container: ContainerDep) -> SourceManifest:
+async def complete_upload(
+    batch_id: str, container: ContainerDep, scope: ScopeDep
+) -> SourceManifest:
     services = await services_for(container)
+    await _require_upload_source(
+        container, scope, await services.uploads.batch_source(batch_id)
+    )
     return await services.uploads.finish(batch_id)
 
 
@@ -143,7 +168,11 @@ async def import_documents(
     services = await services_for(container)
     manifest = await _manifest_for(services, body)
     job = await services.imports.apply(body, manifest, scope)
-    return ChangeReceipt(kb_id=kb_id, job_id=job.job_id, requires_publish=True)
+    # The confirmed import publishes its built snapshot on completion unless
+    # the caller staged it, so ``requires_publish`` only mirrors that choice.
+    return ChangeReceipt(
+        kb_id=kb_id, job_id=job.job_id, requires_publish=body.stage
+    )
 
 
 @router.post("/v1/sources/{source_id}/sync", response_model=ChangeReceipt, status_code=202)
@@ -153,13 +182,14 @@ async def sync_source(
     container: ContainerDep,
     scope: ScopeDep,
     mode: Literal["merge", "mirror"] = "merge",
+    stage: bool = False,
 ) -> ChangeReceipt:
     services = await services_for(container)
     source = await services.sources.get(source_id)
     require_kb_access(scope, source.kb_id)
-    job = await services.imports.sync(source, body, scope, mode=mode)
+    job = await services.imports.sync(source, body, scope, mode=mode, stage=stage)
     return ChangeReceipt(
-        kb_id=source.kb_id, job_id=job.job_id, requires_publish=True
+        kb_id=source.kb_id, job_id=job.job_id, requires_publish=stage
     )
 
 

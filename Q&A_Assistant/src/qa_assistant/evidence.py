@@ -46,6 +46,45 @@ _NUMERIC_VALUE = re.compile(
     r"[零〇一二两三四五六七八九十百千万亿]+)(?![\w])",
     re.IGNORECASE,
 )
+#: Words that carry no topic. Overlapping on them says nothing about whether the
+#: evidence answers the question ("如何申请…" vs "若需正式申请…").
+_FUNCTION_WORDS = frozenset(
+    {
+        "如何", "怎么", "怎样", "什么", "哪些", "哪个", "为何", "是否", "可以", "能否",
+        "需要", "应该", "请问", "一下", "我们", "你们", "他们", "这个", "那个", "以及",
+        "或者", "但是", "因为", "所以", "如果", "若需", "正式", "进行", "使用", "通过",
+        "关于", "对于", "并且", "而且", "还是", "就是", "不要", "不能", "没有", "方面",
+        "相关", "具体", "一般", "通常", "注意", "事项",
+
+        # English question/function words: they carry no topic either.
+        "how", "many", "much", "what", "which", "who", "whom", "whose", "when",
+        "where", "why", "whether", "is", "are", "was", "were", "be", "been",
+        "do", "does", "did", "can", "could", "should", "would", "will", "shall",
+        "may", "might", "must", "the", "a", "an", "of", "to", "in", "on", "for",
+        "with", "and", "or", "but", "if", "then", "than", "that", "this",
+        "these", "those", "it", "its", "i", "you", "we", "they", "please",
+    }
+)
+#: Quantifiers and bare measure words: "一本" wedges a 4-gram apart without
+#: carrying meaning, so they must be stripped before n-grams are built.
+_QUANTIFIERS = frozenset(
+    {
+        "一本", "一个", "一些", "一种", "一份", "一次", "一位", "一台", "一条", "一张",
+        "一本本", "几个", "哪些个", "多少", "若干", "每个", "各个", "整个", "某",
+    }
+)
+
+
+def _han_runs(text: str) -> list[str]:
+    return [match.group() for match in re.finditer(r"[㐀-鿿]+", text.casefold())]
+
+
+def _strip_noise(text: str) -> str:
+    """Remove function words and quantifiers, leaving topical Han runs."""
+    cleaned = text.casefold()
+    for word in sorted(_QUANTIFIERS | _FUNCTION_WORDS, key=len, reverse=True):
+        cleaned = cleaned.replace(word, " ")
+    return cleaned
 
 
 class EvidenceGuard:
@@ -60,14 +99,119 @@ class EvidenceGuard:
 
     @staticmethod
     def _terms(text: str) -> set[str]:
-        tokens = re.findall(r"[㐀-鿿]|[a-zA-Z0-9_]+(?:[-./][a-zA-Z0-9_]+)*", text.casefold())
+        """Han bigrams (single characters for one-character runs) plus words.
+
+        Bigrams are tolerant of rewording and omission; they are only used for
+        *lexical* recall. Sufficiency is decided by :meth:`_topical_coverage`.
+        """
         terms: set[str] = set()
-        for token in tokens:
+        for match in re.finditer(
+            r"[㐀-鿿]+|[a-zA-Z0-9_]+(?:[-./][a-zA-Z0-9_]+)*", text.casefold()
+        ):
+            token = match.group()
             if "㐀" <= token[0] <= "鿿":
-                terms.add(token)
+                if len(token) == 1:
+                    terms.add(token)
+                else:
+                    terms.update(
+                        token[index : index + 2] for index in range(len(token) - 1)
+                    )
             else:
-                terms.add(token.casefold())
+                terms.add(token)
         return terms
+
+    @staticmethod
+    def _topical_terms(text: str) -> set[str]:
+        """Bigrams of Han runs plus whole Latin/number words, noise stripped.
+
+        A single shared verb such as 申请 must not count, so function words are
+        removed before the bigrams are built rather than filtered afterwards.
+        Non-Han words are topical whole tokens (``database``), never bigrams.
+        """
+        terms: set[str] = set()
+        cleaned = _strip_noise(text)
+        # Han runs are split into bigrams; Latin words stay whole words. Mixing
+        # the two (bigramming "connections" into "c/nect/s") destroys the term.
+        for run in _han_runs(cleaned):
+            if len(run) == 1:
+                terms.add(run)
+            else:
+                terms.update(run[index : index + 2] for index in range(len(run) - 1))
+        for match in re.finditer(r"[a-z0-9_]+(?:[-./][a-z0-9_]+)*", cleaned):
+            token = match.group()
+            if token not in _FUNCTION_WORDS and len(token) > 1:
+                terms.add(token)
+        return terms
+
+    @staticmethod
+    def _focus_terms(question: str) -> set[str]:
+        """The thing a trailing question word asks *about*; it must be covered.
+
+        "重启服务前需要注意什么" asks for cautions, so 注意 is mandatory: sharing
+        only 重启服务 does not answer it. Only the head immediately before the
+        question word is required; earlier context is covered by the ratio rule.
+        """
+        match = re.search(r"(?:什么|哪些|多少|吗|呢)\s*[？?]?\s*$", question)
+        if match is None:
+            return set()
+        # Use the raw text: function words such as 注意 are exactly the focus and
+        # are removed from topical terms, so stripping first would lose them.
+        head = re.sub(r"[是的了有]\s*$", "", question[: match.start()].strip())
+        runs = _han_runs(head.casefold())
+        if not runs:
+            return set()
+        last = runs[-1]
+        if len(last) < 2:
+            return set()
+        return {last[-2:]}
+
+    async def _sufficiency(
+        self, hits: list[Hit], question: str
+    ) -> tuple[bool, str]:
+        """Decide whether the evidence covers the question's topic.
+
+        Two signals on *topic* terms (question/quantifier noise removed):
+
+        * a phrase-level match (shared 3-gram) proves the same subject;
+        * otherwise a large share of the topic bigrams must appear, so one
+          incidental shared word in a long question is not enough.
+
+        Rewording and omission are fine: 护照申请 and 一本中国护照 share 护照 and
+        the higher bigram share, but 若需正式申请… shares only 申请.
+        """
+        question_terms = self._topical_terms(question)
+        if not question_terms:
+            return False, "empty_question"
+        evidence_terms: set[str] = set()
+        phrase_terms: set[str] = set()
+        for hit in hits:
+            evidence_terms |= self._topical_terms(hit.text)
+            phrase_terms |= self._phrases(hit.text)
+        covered = question_terms & evidence_terms
+        if not covered:
+            return False, "insufficient_keyword_overlap"
+        focus = self._focus_terms(question)
+        if focus and not any(
+            term in hit.text for term in focus for hit in hits
+        ):
+            return False, "question_focus_not_covered"
+        # A shared long phrase is decisive even for a short question.
+        share = len(covered) / len(question_terms)
+        required = max(0.5, self._minimum_overlap)
+        if share < required:
+            return False, "insufficient_keyword_overlap"
+        return True, "retrieved_evidence"
+
+    @staticmethod
+    def _phrases(text: str) -> set[str]:
+        """Trigrams of the noise-stripped Han runs: a real shared subject phrase."""
+        phrases: set[str] = set()
+        for run in _han_runs(_strip_noise(text)):
+            if len(run) >= 3:
+                phrases.update(
+                    run[index : index + 3] for index in range(len(run) - 2)
+                )
+        return phrases
 
     async def check_retrieval(
         self,
@@ -104,9 +248,9 @@ class EvidenceGuard:
             self._match_hit_to_chunk(hit, actual[hit.chunk_id], call.resolved_scope)
         if any(self._contains_prompt_injection(hit.text) for hit in hits):
             return EvidenceDecision(sufficient=False, reason="prompt_injection_detected")
-        covered = set().union(*(terms & self._terms(hit.text) for hit in hits))
-        if len(covered) / len(terms) < self._minimum_overlap:
-            return EvidenceDecision(sufficient=False, reason="insufficient_keyword_overlap")
+        sufficient, reason = await self._sufficiency(hits, question)
+        if not sufficient:
+            return EvidenceDecision(sufficient=False, reason=reason)
         if self._has_conflicts(hits):
             return EvidenceDecision(
                 sufficient=False, reason="conflicting_evidence", conflicting=True

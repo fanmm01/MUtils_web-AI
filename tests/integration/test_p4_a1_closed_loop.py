@@ -131,8 +131,10 @@ def _publish(client: TestClient, title: str, text: str) -> dict:
         json={"kb_id": kb["kb_id"], "title": title, "text": text},
     )
     version = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()[-1]["version_id"]
+    # The edit published this version itself; replay the CAS as a no-op so the
+    # helper still returns the published snapshot the callers inspect.
     published = client.post(
-        f"/v1/versions/{version}/publish", json={"expected_active_version_id": None}
+        f"/v1/versions/{version}/publish", json={"expected_active_version_id": version}
     )
     assert published.status_code == 200, published.text
     return published.json()
@@ -169,7 +171,7 @@ def test_python_sdk_closes_the_feedback_loop_without_a_browser(loop_api) -> None
     first_version = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()[-1]
     client.post(
         f"/v1/versions/{first_version['version_id']}/publish",
-        json={"expected_active_version_id": None},
+        json={"expected_active_version_id": first_version["version_id"]},
     )
     profile = _profile(client)
 
@@ -217,9 +219,10 @@ def test_python_sdk_closes_the_feedback_loop_without_a_browser(loop_api) -> None
             json={"kb_id": kb["kb_id"], "title": "回滚", "text": "回滚步骤：先停止服务。"},
         )
         second_version = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()[-1]
+        # The supplement published automatically; the CAS replay is a no-op.
         published = client.post(
             f"/v1/versions/{second_version['version_id']}/publish",
-            json={"expected_active_version_id": first_version["version_id"]},
+            json={"expected_active_version_id": second_version["version_id"]},
         )
         assert published.status_code == 200, published.text
         linked_revision = next(

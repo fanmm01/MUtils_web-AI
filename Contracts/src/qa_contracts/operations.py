@@ -58,6 +58,10 @@ class JobCommand(ContractModel):
     kind: JobKind
     payload: dict[str, object] = Field(default_factory=dict)
     idempotency_key: str | None = None
+    # Server-computed identity of the work (e.g. target + model for an install).
+    # While a job with the same key is active, enqueue returns that job instead
+    # of starting a duplicate; a database index enforces it under concurrency.
+    dedupe_key: str | None = None
 
 
 class FeedbackInput(ContractModel):

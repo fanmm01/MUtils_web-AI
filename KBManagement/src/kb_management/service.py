@@ -61,6 +61,11 @@ class KBService:
     async def list(self, limit: int = 50, cursor: str | None = None) -> Page[KnowledgeBase]:
         return await self._knowledge.list(limit, cursor)
 
+    async def list_authorized(
+        self, kb_ids: list[str], limit: int = 50, cursor: str | None = None
+    ) -> Page[KnowledgeBase]:
+        return await self._knowledge.list_authorized(kb_ids, limit, cursor)
+
     async def update(
         self, kb_id: str, req: UpdateKB, expected_etag: str | None
     ) -> KnowledgeBase:

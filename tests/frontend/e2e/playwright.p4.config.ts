@@ -11,10 +11,28 @@
  */
 
 import { defineConfig } from "@playwright/test";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const channel = process.env.QA_P4_BROWSER_CHANNEL ?? "msedge";
+
+/**
+ * OpenSSL is not on the Windows system PATH by default (Git for Windows ships it
+ * under mingw64\bin), so hand the harness an absolute path when one is found.
+ */
+function findOpenssl(): string | undefined {
+  const candidates = [
+    process.env.QA_OPENSSL,
+    "D:\\Program Files\\Git\\mingw64\\bin\\openssl.exe",
+    "D:\\Program Files\\Git\\usr\\bin\\openssl.exe",
+    "C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe",
+    "C:\\Program Files\\Git\\usr\\bin\\openssl.exe",
+  ].filter((item): item is string => Boolean(item));
+  return candidates.find((candidate) => existsSync(candidate));
+}
+
+const openssl = findOpenssl();
 
 export default defineConfig({
   testDir: ".",
@@ -37,7 +55,7 @@ export default defineConfig({
       command: "node tests/frontend/e2e/p4-widget-serve.mjs",
       cwd: repo,
       url: "http://127.0.0.1:28770/",
-      env: {},
+      env: openssl ? { QA_OPENSSL: openssl } : {},
       reuseExistingServer: false,
       timeout: 180_000,
       stdout: "pipe",

@@ -7,7 +7,6 @@ defect was found over the real app, so the route wiring itself is covered.
 from __future__ import annotations
 
 import asyncio
-import threading
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -101,9 +100,11 @@ def _kb_with_document(client: TestClient, name: str, text: str) -> dict:
 
 def _published(client: TestClient, kb: dict) -> dict:
     version = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()[-1]
+    # Content edits publish automatically (§3.2.1); this asserts the version is
+    # really active by replaying the same CAS as an idempotent no-op.
     published = client.post(
         f"/v1/versions/{version['version_id']}/publish",
-        json={"expected_active_version_id": None},
+        json={"expected_active_version_id": version["version_id"]},
     )
     assert published.status_code == 200, published.text
     return version
@@ -123,16 +124,15 @@ def test_f1_unusable_policy_reaches_a_terminal_state_instead_of_pending(api) -> 
             "inference": {"profile_id": profile["profile_id"], "policy": "configured"},
         },
     )
-    assert response.status_code == 202, response.text
-    answer_id = response.json()["answer"]["answer_id"]
-    for _ in range(300):
-        current = client.get(f"/v1/answers/{answer_id}").json()
-        if current["status"] != "pending":
-            break
-        threading.Event().wait(0.02)
-    assert current["status"] != "pending", current
-    events = client.get(f"/v1/answers/{answer_id}/events").json()
-    assert events and events[-1]["event"].startswith("answer.")
+    # F1's substance is "never a permanently pending answer". The policy is
+    # now rejected at acceptance with a stable code instead of being accepted
+    # and genericized in the background (the operator-visible defect).
+    assert response.status_code in {403, 422}, response.text
+    assert response.json()["error"]["code"] in {
+        "PERMISSION_DENIED",
+        "VALIDATION_FAILED",
+        "INFERENCE_POLICY_VIOLATION",
+    }, response.text
 
 
 def test_f3_readyz_status_matches_its_body(api) -> None:

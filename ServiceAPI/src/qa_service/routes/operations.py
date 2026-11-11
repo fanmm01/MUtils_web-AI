@@ -6,6 +6,7 @@ a reconnect with ``Last-Event-ID`` replays without re-running the job.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import timedelta
@@ -27,6 +28,7 @@ from qa_contracts.operations import (
 )
 
 from ..deps import ContainerDep, PrincipalDep, ScopeDep, services_for
+from ..identity import install_identity_drift as _install_identity_drift
 
 router = APIRouter(tags=["operations"])
 
@@ -78,11 +80,18 @@ async def job_events(
     after = _cursor(last_event_id)
     if accept and "text/event-stream" in accept.lower():
         async def stream():
-            async for event in _all_events(jobs, job_id, after):
+            async for event in _live_events(jobs, job_id, after):
+                if event is None:
+                    # A heartbeat keeps intermediaries open without pretending
+                    # to be job progress (§5.3).
+                    yield ": keep-alive\n\n"
+                    continue
                 payload = event.model_dump(mode="json")
+                # v1 stores a StrEnum member, v2 a literal string; reading
+                # ``.value`` crashed the whole stream on a persisted v2 event.
                 yield (
                     f"id: {event.seq}\n"
-                    f"event: {event.event.value}\n"
+                    f"event: {_event_name(event)}\n"
                     f"data: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
                 )
 
@@ -105,6 +114,58 @@ async def _all_events(jobs, job_id: str, after: int):
         cursor = batch[-1].seq
         if len(batch) < 200:
             return
+
+
+#: Terminal job events: after one of these a replay has nothing left to watch.
+_JOB_TERMINAL_EVENTS = frozenset(
+    {"job.completed", "job.failed", "job.cancelled", "job.outcome_unknown"}
+)
+
+
+async def _live_events(jobs, job_id: str, after: int):
+    """Replay persisted events, then follow the job until a terminal event.
+
+    §4.6 requires subscription, heartbeat and resume for a *running* job. The
+    earlier implementation paged the rows that existed at request time and
+    closed, so every progress update and the final outcome after the first read
+    were invisible. ``Last-Event-ID`` still resumes: the cursor is the sequence
+    already delivered.
+    """
+    cursor = after
+    idle_since = asyncio.get_running_loop().time()
+    while True:
+        batch = await jobs.read_events(job_id, cursor, 200)
+        if batch:
+            idle_since = asyncio.get_running_loop().time()
+        for event in batch:
+            cursor = event.seq
+            yield event
+            if _event_name(event) in _JOB_TERMINAL_EVENTS:
+                return
+        if len(batch) == 200:
+            # A long backlog may still hide the terminal event in the next page.
+            continue
+        job = await jobs.get(job_id)
+        if job.state in {
+            JobState.SUCCEEDED,
+            JobState.FAILED,
+            JobState.CANCELLED,
+            JobState.OUTCOME_UNKNOWN,
+        }:
+            # The row is terminal. Drain once more, then finish rather than
+            # holding a subscription that can never produce another event.
+            remaining = await jobs.read_events(job_id, cursor, 200)
+            if not remaining:
+                return
+            continue
+        # A heartbeat is an *idle* signal, not a poll result: emitting one per
+        # 0.1s poll flooded an idle connection with comments and multiplied the
+        # SQLite reads for every subscriber (review N6). Only a connection that
+        # has been quiet for the idle window gets one.
+        if asyncio.get_running_loop().time() - idle_since >= JOB_SSE_IDLE_SECONDS:
+            idle_since = asyncio.get_running_loop().time()
+            yield None  # heartbeat tick; the route renders it as an SSE comment
+        await asyncio.sleep(JOB_SSE_POLL_SECONDS)
 
 
 @router.post("/v1/jobs/{job_id}/cancel", response_model=Job)
@@ -185,6 +246,36 @@ async def resume_job(
     )
     state = await models.reconcile_install(handle)
     if state.phase == "completed" and not state.outcome_unknown:
+        # Catalog presence alone is not proof the bytes are the ones the
+        # operator confirmed. Re-read the full identity and compare it to the
+        # persisted preview before persisting the model or claiming success.
+        try:
+            observed = await models.inspect_model(handle.model_ref, handle.target_id)
+        except Exception as error:
+            raise Conflict(
+                "a reconcilable model identity",
+                f"the runtime could not confirm the model: {error}",
+            ) from error
+        drift = await _install_identity_drift(models, payload, observed)
+        if drift is not None:
+            failed = await jobs.update_with_event(
+                job.model_copy(
+                    update={
+                        "state": JobState.FAILED,
+                        "progress": 1.0,
+                        "error_code": "MODEL_CHANGED",
+                    }
+                ),
+                job.revision,
+                JobEventV2(
+                    job_id=job_id,
+                    seq=1,
+                    event="job.failed",
+                    progress=1.0,
+                    diagnostic=drift,
+                ),
+            )
+            return failed
         completed = await jobs.update_with_event(
             job.model_copy(
                 update={"state": JobState.SUCCEEDED, "progress": 1.0, "error_code": None}
@@ -213,6 +304,9 @@ async def resume_job(
                 "handle_id": resumed.handle_id,
                 "resumed_from": job_id,
             },
+            # The resumed pull is the same target/model work: it must also merge
+            # with any other live install for that pair instead of racing it.
+            dedupe_key=f"{handle.target_id}\x1f{handle.model_ref}",
         ),
         f"install-resume-{job_id}",
     )
@@ -257,6 +351,13 @@ async def issue_ticket(
 
 
 WIDGET_TICKET_MINUTES = 15
+
+#: Follow-up poll interval for a live job stream; small enough to feel live,
+#: large enough not to hammer SQLite once per request loop.
+JOB_SSE_POLL_SECONDS = 0.1
+#: An idle job stream emits a comment only after this long without an event,
+#: matching the answer stream's keep-alive semantics (plan §5.3).
+JOB_SSE_IDLE_SECONDS = 15.0
 
 
 def _event_name(event: JobEvent | JobEventV2) -> str:

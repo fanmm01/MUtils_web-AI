@@ -106,7 +106,16 @@ def vector_api(tmp_path: Path):
                         "digest": _DIGEST,
                         "identity_status": "resolved",
                         "runtime_target_id": "ollama-local",
-                    }
+                    },
+                    # Vector-backed auto selection needs one common scoring role
+                    # for every candidate; without it routing fails closed.
+                    "reranker": {
+                        "model_id": "ollama-local:bge-m3:latest",
+                        "exact_tag": "bge-m3:latest",
+                        "digest": _DIGEST,
+                        "identity_status": "resolved",
+                        "runtime_target_id": "ollama-local",
+                    },
                 },
                 "policy_default": "local_only",
             },
@@ -123,8 +132,11 @@ def _published_document(client: TestClient, title: str, text: str) -> dict:
     )
     versions = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()
     version_id = versions[-1]["version_id"]
+    # §3.2.1 publishes on edit; replay the same CAS so the helper still returns
+    # the published snapshot its callers inspect.
     published = client.post(
-        f"/v1/versions/{version_id}/publish", json={"expected_active_version_id": None}
+        f"/v1/versions/{version_id}/publish",
+        json={"expected_active_version_id": version_id},
     )
     assert published.status_code == 200, published.text
     return published.json()
@@ -191,8 +203,9 @@ def test_explicitly_pinned_old_vector_version_is_searchable(vector_api) -> None:
     newer = versions[-1]["version_id"]
     assert newer != first["version_id"]
     active = client.get(f"/v1/kbs/{first['kb_id']}").json()["active_version_id"]
+    assert active == newer, "the content edit publishes the new version directly"
     published = client.post(
-        f"/v1/versions/{newer}/publish", json={"expected_active_version_id": active}
+        f"/v1/versions/{newer}/publish", json={"expected_active_version_id": newer}
     )
     assert published.status_code == 200, published.text
     rolled = client.post(
@@ -220,3 +233,55 @@ def test_explicitly_pinned_old_vector_version_is_searchable(vector_api) -> None:
     body = response.json()
     assert body["hits"], body
     assert all(hit["version_id"] == first["version_id"] for hit in body["hits"])
+
+
+def test_vector_preview_selection_binds_the_configured_embedder(vector_api) -> None:
+    """Review finding 12: an auto-selection preview probes the real vector path.
+
+    The preview used to build an empty binding, so probing a vector-backed
+    candidate failed with MODEL_CAPABILITY_MISSING even though the embedder was
+    configured. Auto mode is the probing path; an explicit target needs no probe.
+    """
+    client, transport, profile = vector_api
+    snapshot = _published_document(client, "安装", "安装步骤：运行安装程序。")
+    calls_before = [
+        call for call in transport.post_calls if call[0].endswith("/api/embed")
+    ]
+    response = client.post(
+        "/v1/knowledge-selection/preview",
+        json={
+            # A question the build never embedded, so a cached vector cannot
+            # hide a missing binding.
+            "question": "安装步骤",
+            "selection": {
+                "mode": "auto",
+                "candidate_kb_ids": [snapshot["kb_id"]],
+                "max_kbs": 1,
+            },
+            "inference": {"profile_id": profile["profile_id"], "policy": "local_only"},
+        },
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["status"] == "resolved", response.json()
+    embed_calls = [
+        call for call in transport.post_calls if call[0].endswith("/api/embed")
+    ]
+    assert len(embed_calls) > len(calls_before), "the preview must query a real embedder"
+
+
+def test_a_vector_backed_search_reports_a_vector_receipt(vector_api) -> None:
+    """R4: the receipt must reflect the vector arm that actually ran."""
+    client, _transport, _profile = vector_api
+    snapshot = _published_document(client, "向量回执", "安装步骤：运行安装程序。")
+    assert snapshot["vector_index"] == "present", snapshot
+    response = client.post("/v1/search", json={"question": "安装步骤", "top_k": 5})
+    assert response.status_code == 200, response.text
+    receipt = response.json()["retrieval_receipt"]
+    assert receipt is not None, response.text
+    assert receipt["effective_mode"] in {"vector", "fusion", "fusion_rerank"}, receipt
+    assert receipt["config"]["embedding_fingerprints"], receipt
+    from qa_contracts.answers import RetrievalConfig
+
+    assert receipt["config_hash"] == RetrievalConfig.model_validate(
+        receipt["config"]
+    ).fingerprint()

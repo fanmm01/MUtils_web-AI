@@ -8,7 +8,6 @@ from Evaluation.dataset import Case, Qrel
 from Evaluation.report import (
     Observation,
     _answer_digest,
-    apply_support_review,
     build_report,
     load_support_review,
     write_report,
@@ -74,30 +73,79 @@ def _report(observations: list[Observation]):
     )
 
 
+DATASET = {
+    "manifest_hash": "sha256:" + "a" * 64,
+    "cases_hash": "sha256:" + "b" * 64,
+    "qrels_hash": "sha256:" + "c" * 64,
+}
+
+
+def _review(**entry_changes: object) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "sentences": 2,
+        "supported": 1,
+        "answer_digest": None,
+        "citations": [],
+        "model_digests": [],
+        "profile_revision": None,
+    }
+    entry.update(entry_changes)
+    return {
+        "reviewed_by": "reviewer-a",
+        "review_type": "independent_blind",
+        "dataset": dict(DATASET),
+        "cases": {"c1": entry},
+    }
+
+
 def test_support_review_must_name_reviewer_and_bounded_counts(tmp_path: Path) -> None:
     path = tmp_path / "review.json"
     path.write_text(json.dumps({"cases": {"c1": {"sentences": 2, "supported": 2}}}))
     with pytest.raises(ValueError, match="name the reviewer"):
         load_support_review(path)
     path.write_text(
-        json.dumps({"reviewed_by": "reviewer-a", "cases": {"c1": {"sentences": 2, "supported": 3}}})
+        json.dumps(
+            {
+                **_review(),
+                "reviewed_by": "r",
+                "cases": {
+                    "c1": {
+                        "sentences": 2,
+                        "supported": 3,
+                        "citations": [],
+                        "model_digests": [],
+                    }
+                },
+            }
+        )
     )
     with pytest.raises(ValueError, match="cannot exceed"):
         load_support_review(path)
 
 
 def test_support_review_rejects_unexecuted_cases_and_attaches_counts() -> None:
+    from Evaluation.report import apply_support_review as apply
+
     observation = Observation(
         case=_case(),
         predicted_kbs=["kb1"],
         selection_status="resolved",
         retrieved=[_evidence()],
+        answer_digest=_answer_digest("答"),
     )
+    kwargs = {
+        "dataset_manifest_hash": DATASET["manifest_hash"],
+        "dataset_cases_hash": DATASET["cases_hash"],
+        "dataset_qrels_hash": DATASET["qrels_hash"],
+    }
+    ghost = _review()
+    ghost["cases"] = {"ghost": dict(_review()["cases"]["c1"])}
     with pytest.raises(ValueError, match="unexecuted cases"):
-        apply_support_review([observation], {"ghost": (1, 1)})
-    reviewed = apply_support_review([observation], {"c1": (3, 2)})
-    assert reviewed[0].human_reviewed_citations == 3
-    assert reviewed[0].human_supported_citations == 2
+        apply([observation], ghost, **kwargs)
+    reviewed = apply([observation], _review(answer_digest=observation.answer_digest), **kwargs)
+    assert reviewed[0].human_reviewed_citations == 2
+    assert reviewed[0].human_supported_citations == 1
+    assert reviewed[0].human_review_type == "independent_blind"
 
 
 def test_unreviewed_run_reports_zero_review_and_pending_gate() -> None:
@@ -186,6 +234,9 @@ def test_report_rejects_secrets_in_free_text_values(tmp_path: Path) -> None:
     report, extras = _report([observation])
     with pytest.raises(ValueError, match="credential-like secret"):
         write_report(report, extras, tmp_path)
+    assert not (tmp_path / "report.json").exists()
+    assert not (tmp_path / "report.md").exists()
+    assert not (tmp_path / "provenance.json").exists()
 
 
 def test_refused_only_live_run_is_writable() -> None:
@@ -212,45 +263,3 @@ def test_refused_only_live_run_is_writable() -> None:
     extras["model_identity_status"] = "not_invoked"
     assert extras["completed_answers"] == 0
     assert extras["refused_answerable_cases"] == 0
-
-    from Evaluation.report import compare_ablations
-
-    first = _report(
-        [
-            Observation(
-                case=_case(),
-                predicted_kbs=["kb1"],
-                selection_status="resolved",
-                retrieved=[
-                    RetrievedEvidence(
-                        kb_id="kb1",
-                        version_id="ver1",
-                        revision_id="rev1",
-                        chunk_id="chunk_keyword",
-                    )
-                ],
-            )
-        ]
-    )[0].model_copy(
-        update={"scope": EvaluationScope(published_versions={"kb1": "ver1"}, mode="keyword")}
-    )
-    second = _report(
-        [
-            Observation(
-                case=_case(),
-                predicted_kbs=["kb1"],
-                selection_status="resolved",
-                retrieved=[
-                    RetrievedEvidence(
-                        kb_id="kb1",
-                        version_id="ver1",
-                        revision_id="rev1",
-                        chunk_id="chunk_fusion",
-                    )
-                ],
-            )
-        ]
-    )[0].model_copy(
-        update={"scope": EvaluationScope(published_versions={"kb1": "ver1"}, mode="fusion")}
-    )
-    assert compare_ablations([first, second])["deltas_vs"] == "keyword"

@@ -69,6 +69,8 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
   const logBox = h("details", { class: "job-events" }, h("summary", {}, "任务事件"), log);
   const actions = toolbar();
   const status = createStatusArea();
+  /** Follow a replacement job in a new card (resume enqueues a fresh job). */
+  const replacementSlot = h("div", { class: "job-replacement" });
   const element = h(
     "article",
     { class: "job", "aria-label": `${options.title} ${jobId}` },
@@ -79,6 +81,7 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
     logBox,
     actions,
     status.element,
+    replacementSlot,
   );
   element.dataset.jobId = jobId;
   diagnostics.setMessage("暂无逐文件结果。");
@@ -153,8 +156,24 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
     resuming = true;
     status.pending("继续安装任务：请求中…");
     try {
-      render(await client.resumeJob(jobId, { signal: options.signal }));
-      status.done("已请求继续安装；以服务端返回的任务状态为准。");
+      const resumed = await client.resumeJob(jobId, { signal: options.signal });
+      if (resumed.job_id !== jobId) {
+        // The server reconciled an unresolved install into a NEW job and
+        // cancelled this one. Do not relabel this card with the replacement's
+        // ID; mark it superseded and follow the new job below.
+        element.dataset.state = "cancelled";
+        status.done(`服务端已创建继续安装任务 ${resumed.job_id}；本任务已被它取代，进度见下方卡片。`);
+        replacementSlot.append(watchJob(client, resumed.job_id, {
+          title: `${options.title}（继续）`,
+          signal: options.signal,
+          pollMs: options.pollMs,
+          ...(options.retry ? { retry: options.retry } : {}),
+          ...(options.onTerminal ? { onTerminal: options.onTerminal } : {}),
+        }).element);
+      } else {
+        render(resumed);
+        status.done("已请求继续安装；以服务端返回的任务状态为准。");
+      }
     } catch (error) {
       status.fail("继续安装任务", describeError(error));
     } finally {
@@ -206,7 +225,10 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
       render(job);
       try {
         await fetchEvents();
-        status.clear();
+        // A successful poll clears only its own transient status. An action
+        // failure (e.g. "取消任务" rejected) must stay visible until the user
+        // acts again, otherwise the poll silently erases it.
+        if (status.element.dataset.kind === "pending") status.clear();
       } catch (error) {
         if (options.signal.aborted) return null;
         status.fail("获取任务事件", describeError(error));
@@ -225,7 +247,14 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
 /** Show a retry button under a polling failure; resolves false if the page is left. */
 function waitForRetry(status: ReturnType<typeof createStatusArea>, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
-    const retry = button("重新获取状态", () => resolve(true));
+    // One click must not leave the old failure message (and its button) behind;
+    // the next poll re-renders the card on top of a cleared status.
+    const retry = button("重新获取状态", () => {
+      const bar = retry.closest("div");
+      bar?.remove();
+      status.clear();
+      resolve(true);
+    });
     status.element.append(toolbar(retry));
     signal.addEventListener("abort", () => resolve(false), { once: true });
   });

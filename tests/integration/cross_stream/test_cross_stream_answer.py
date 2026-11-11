@@ -139,7 +139,7 @@ async def wired(tmp_path: Path):
         index_root = tmp_path / "var" / "indexes"
         corpus = tmp_path / "corpus"
         corpus.mkdir()
-        text = "# 安装\n\n下载安装包并运行安装程序。\n"
+        text = "# 安装步骤\n\n下载安装包并运行安装程序。\n"
         (corpus / "install.md").write_text(text, encoding="utf-8")
         kb = await KBService(knowledge=knowledge).create(
             CreateKB(name="产品", description="安装说明")

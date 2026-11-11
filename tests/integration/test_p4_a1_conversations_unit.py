@@ -211,7 +211,9 @@ def test_accept_requires_a_qa_service_and_a_profile() -> None:
             )
         )
     service = _service(repository, qa_service=object())
-    with pytest.raises(ProviderUnavailable, match="inference profile"):
+    # No profile AND no runtime: the message must name the runtime state, not
+    # the profile, because that is the actionable missing piece.
+    with pytest.raises(ProviderUnavailable, match="model runtime"):
         run(
             service.accept(
                 "s1", SubmitAnswer(question="q"), Principal(principal_id="owner"),
@@ -394,3 +396,86 @@ def test_cancel_awaits_a_live_task_and_swallows_its_error() -> None:
         assert result.status == AnswerTerminal.CANCELLED
         assert repository.answers["a1"].status == AnswerTerminal.CANCELLED
         assert [event.event for event in repository.events] == ["answer.cancelled"]
+
+
+def test_carry_user_questions_crosses_segments_only_with_the_carry_policy() -> None:
+    """C1: an explicit carry policy keeps *questions* from authorized segments."""
+    from qa_contracts.answers import PinnedTurn
+    from qa_contracts.models import EffectiveInference
+    from qa_contracts.selection import PinnedKBTarget, ResolvedScope
+    from qa_service.conversations import _carry_user_questions
+
+    scope = ResolvedScope(
+        scope_id="scope-a", targets=[PinnedKBTarget(kb_id="kb1", version_id="v1")]
+    )
+    inference = EffectiveInference(
+        selection=InferenceSelection(policy=InferencePolicy.LOCAL_ONLY),
+        profile_revision="r1",
+        source="request",
+    )
+    other_scope = ResolvedScope(
+        scope_id="scope-b", targets=[PinnedKBTarget(kb_id="kb2", version_id="v2")]
+    )
+
+    def turn(answer_id: str, segment: str, question: str, resolved) -> PinnedTurn:
+        return PinnedTurn(
+            turn_id=answer_id,
+            answer_id=answer_id,
+            question=question,
+            answer_text="old answer",
+            terminal=AnswerTerminal.COMPLETED,
+            scope_revision=1,
+            inference_revision=1,
+            resolved_scope=resolved,
+            effective_inference=inference,
+            binding_id="b1",
+            segment_id=segment,
+        )
+
+    current = turn("a1", "seg-current", "本轮问题", scope)
+    old = turn("a2", "seg-old", "上一轮问题", other_scope)
+    access = AccessScope(principal_id="owner", kb_ids=["kb1", "kb2"])
+
+    carried = _carry_user_questions(
+        [current, old],
+        [current],
+        "seg-current",
+        access,
+        session_history_policy=HistoryPolicy.CARRY_USER_QUESTIONS,
+    )
+    assert carried == ["上一轮问题"]
+
+    # The default policy never carries anything across a scope change.
+    assert (
+        _carry_user_questions(
+            [current, old],
+            [current],
+            "seg-current",
+            access,
+            session_history_policy=HistoryPolicy.RESET_ON_SCOPE_CHANGE,
+        )
+        == []
+    )
+    # A revoked base's question is dropped even under the carry policy.
+    narrowed = AccessScope(principal_id="owner", kb_ids=["kb1"])
+    assert (
+        _carry_user_questions(
+            [current, old],
+            [current],
+            "seg-current",
+            narrowed,
+            session_history_policy=HistoryPolicy.CARRY_USER_QUESTIONS,
+        )
+        == []
+    )
+    # Current-segment turns are not duplicated into the carried list.
+    assert (
+        _carry_user_questions(
+            [current],
+            [current],
+            "seg-current",
+            access,
+            session_history_policy=HistoryPolicy.CARRY_USER_QUESTIONS,
+        )
+        == []
+    )

@@ -8,7 +8,7 @@ from qa_assistant.retrieval import FederatedRetriever, HybridRetriever
 from qa_assistant.routing import KnowledgeRouter
 from qa_contracts.answers import Hit
 from qa_contracts.base import Page
-from qa_contracts.errors import PermissionDenied
+from qa_contracts.errors import ModelCapabilityMissing, PermissionDenied
 from qa_contracts.knowledge import SearchScope
 from qa_contracts.models import (
     CandidateEmbedder,
@@ -114,6 +114,10 @@ class ProbeRecorder:
     def __init__(self):
         self.calls = []
         self.profiles: dict[str, EmbeddingProfile] = {}
+
+    async def semantic_relevance(self, query, hits, binding):
+        binding.require_role(ModelRole.RERANKER)
+        return 0.8 if hits else 0.0
 
     async def retrieve(
         self,
@@ -490,6 +494,18 @@ async def test_auto_probe_uses_authorized_reader_for_vector_pinned_candidate() -
     binding = InferenceBinding(
         binding_id="binding",
         policy=InferencePolicy.LOCAL_ONLY,
+        roles=[RoleBinding(
+            role=ModelRole.RERANKER,
+            policy=InferencePolicy.LOCAL_ONLY,
+            identity=ModelIdentity(
+                model_id="common-reranker",
+                exact_tag="common-reranker:1",
+                digest="sha256:" + "b" * 64,
+                identity_status="resolved",
+                runtime_target_id="local",
+            ),
+            runtime_target_id="local",
+        )],
         candidate_embedders=[
             CandidateEmbedder(
                 kb_id="product",
@@ -608,3 +624,106 @@ async def test_select_and_retrieve_merges_per_kb_hits_with_one_text_metric() -> 
         ("ops", "v2", 3),
         ("product", "v1", 3),
     ]
+
+
+def _common_reranker_binding() -> InferenceBinding:
+    return InferenceBinding(
+        binding_id="common-scoring",
+        policy=InferencePolicy.LOCAL_ONLY,
+        roles=[RoleBinding(
+            role=ModelRole.RERANKER,
+            policy=InferencePolicy.LOCAL_ONLY,
+            identity=ModelIdentity(
+                model_id="common-reranker", exact_tag="common-reranker:1",
+                digest="sha256:" + "c" * 64, identity_status="resolved",
+                runtime_target_id="local",
+            ),
+            runtime_target_id="local",
+        )],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["安装说明", "装配指导"])
+async def test_vector_auto_needs_common_scorer_regardless_of_word_overlap(text) -> None:
+    snapshots = Snapshots()
+    snapshots.vector_profiles = {"product": EmbeddingProfile(
+        profile_key="product", model_id="embedder", digest="sha256:" + "a" * 64,
+        dimension=2, identity=ModelIdentity(
+            model_id="embedder", exact_tag="embedder:1",
+            digest="sha256:" + "a" * 64, identity_status="resolved",
+            runtime_target_id="local",
+        ),
+    )}
+    class SemanticProbe(ProbeRecorder):
+        async def retrieve(self, query, scope, binding, k, **kwargs):
+            self.calls.append((scope.kb_id, scope.version_id))
+            return [Hit(
+                kb_id=scope.kb_id, version_id=scope.version_id,
+                revision_id="revision", chunk_id="chunk", content_hash="hash",
+                text=text, score=0.8,
+            )]
+    retriever = SemanticProbe()
+    router = KnowledgeRouter(catalog=Catalog(), snapshots=snapshots, retriever=retriever)
+    access = AccessScope(principal_id="p", kb_ids=["product"] )
+    prepared = await router.prepare(
+        "安装", AutoSelection(max_kbs=1), RoutingContext(), access
+    )
+    with pytest.raises(ModelCapabilityMissing, match="reranker"):
+        await router.select_with_candidates(
+            "安装", prepared, RoutingContext(),
+            InferenceBinding(binding_id="no-scorer", policy=InferencePolicy.LOCAL_ONLY),
+            full_retrieval_top_k=3,
+        )
+    assert retriever.calls == [("product", "v1")]
+
+
+@pytest.mark.asyncio
+async def test_vector_auto_accepts_bound_semantic_paraphrase_and_empty_metadata() -> None:
+    snapshots = Snapshots()
+    snapshots.vector_profiles = {"product": EmbeddingProfile(
+        profile_key="product", model_id="embedder", digest="sha256:" + "a" * 64,
+        dimension=2, identity=ModelIdentity(
+            model_id="embedder", exact_tag="embedder:1",
+            digest="sha256:" + "a" * 64, identity_status="resolved",
+            runtime_target_id="local",
+        ),
+    )}
+    catalog = Catalog()
+    catalog.rows = [KBDescriptor(
+        kb_id="product", name="无关名称", description="", version_id="v1",
+    )]
+    class SemanticProbe(ProbeRecorder):
+        async def retrieve(self, query, scope, binding, k, **kwargs):
+            self.calls.append((scope.kb_id, scope.version_id))
+            return [Hit(
+                kb_id=scope.kb_id, version_id=scope.version_id,
+                revision_id="revision", chunk_id="chunk", content_hash="hash",
+                text="装配指导", score=0.001,
+            )]
+    retriever = SemanticProbe()
+    router = KnowledgeRouter(catalog=catalog, snapshots=snapshots, retriever=retriever)
+    access = AccessScope(principal_id="p", kb_ids=["product"])
+    prepared = await router.prepare(
+        "安装", AutoSelection(max_kbs=1), RoutingContext(), access
+    )
+    assert [row.reason for row in prepared.ranked] == ["bounded catalog fallback"]
+    result, hits = await router.select_with_candidates(
+        "安装", prepared, RoutingContext(), _common_reranker_binding(),
+        full_retrieval_top_k=3,
+    )
+    assert result.status == SelectionStatus.RESOLVED
+    assert hits is not None and hits["product"][0].text == "装配指导"
+    assert retriever.calls == [("product", "v1")]
+
+
+@pytest.mark.asyncio
+async def test_keyword_only_probe_remains_model_free() -> None:
+    router, _, _, _, access, binding = build()
+    prepared = await router.prepare(
+        "安装", AutoSelection(max_kbs=1), RoutingContext(), access
+    )
+    result, _ = await router.select_with_candidates(
+        "安装", prepared, RoutingContext(), binding, full_retrieval_top_k=3
+    )
+    assert result.status == SelectionStatus.RESOLVED

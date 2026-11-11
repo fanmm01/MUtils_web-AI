@@ -53,6 +53,58 @@ def _validated_rerank(
     return result
 
 
+def _idf_weights(documents: list[set[str]], terms: set[str]) -> dict[str, float]:
+    """BM25-style inverse document frequency over the pooled candidate pool.
+
+    The federated merge needs one metric comparable across knowledge bases, so
+    it cannot reuse a per-index BM25 score: every index computes its own
+    document frequencies. Plain coverage is shared but blind — it weights a
+    filler word such as 如何 exactly like a rare entity such as d100, so a
+    chunk that merely echoes the question's phrasing outranks the chunk that
+    actually defines the term asked about. Weighting each covered term by how
+    rare it is *within the pool being merged* keeps the metric shared and
+    restores that discrimination. Because the pool holds every candidate KB,
+    the weights are identical for all of them.
+    """
+    total = len(documents)
+    weights: dict[str, float] = {}
+    for term in terms:
+        frequency = sum(1 for document in documents if term in document)
+        weights[term] = math.log1p(
+            (total - frequency + 0.5) / (frequency + 0.5)
+        )
+    return weights
+
+
+def _merge_terms(text: str) -> set[str]:
+    """Topical terms of one query or chunk, for the federated merge score.
+
+    ``_terms`` is the right vocabulary for indexing *within* one snapshot,
+    where every chunk was tokenized the same way. Ranking a merged pool is a
+    different job, and the raw tokenizer costs it twice:
+
+    * question scaffolding (如何) is weighted exactly like the entity asked
+      about, so any chunk that happens to echo the phrasing scores high;
+    * sliding Han bigrams manufacture tokens across word boundaries (何掷 in
+      d100如何掷骰), and such a token is rare by accident, which inflates its
+      IDF precisely where there is no meaning.
+
+    So the merge drops the shared function-word/quantifier list before
+    deriving bigrams, keeps Latin/number tokens whole (``d100``, ``2d6``), and
+    requires a shared token to be a real two-character Han sequence.
+    """
+    from .evidence import EvidenceGuard
+
+    return EvidenceGuard._topical_terms(text)
+
+
+def _coverage(query: str, text: str) -> float:
+    terms = _terms(query)
+    if not terms:
+        return 0.0
+    return len(terms & _terms(text)) / len(terms)
+
+
 def _terms(text: str) -> set[str]:
     result: set[str] = set()
     for match in _TERM.finditer(unicodedata.normalize("NFKC", text).casefold()):
@@ -76,6 +128,9 @@ def _validate_vector(vector: list[float], profile: EmbeddingProfile) -> None:
 class HybridRetriever:
     """Fuse keyword and semantic ranks only within one pinned KB snapshot."""
 
+    #: Deployment-level arm selection; ``auto`` is the historical behaviour.
+    RETRIEVAL_MODES = ("auto", "keyword", "vector", "fusion", "fusion_rerank")
+
     def __init__(
         self,
         *,
@@ -92,6 +147,25 @@ class HybridRetriever:
         self._embedding_cache = embedding_cache
         self._reranker = reranker
         self._evidence_reader = evidence_reader
+        self._retrieval_mode = "auto"
+
+    def set_retrieval_mode(self, mode: str) -> None:
+        """Select one retrieval arm for this deployment (never per request).
+
+        ``auto`` reproduces the original behaviour exactly. An explicit arm is
+        enforced: a snapshot that cannot serve it raises instead of degrading to
+        another arm, otherwise an ablation report would describe a mode that
+        never ran.
+        """
+        if mode not in self.RETRIEVAL_MODES:
+            raise ValueError(
+                "retrieval mode must be one of " + ", ".join(self.RETRIEVAL_MODES)
+            )
+        self._retrieval_mode = mode
+
+    @property
+    def retrieval_mode(self) -> str:
+        return self._retrieval_mode
 
     @staticmethod
     def _validate_query_binding(scope: SearchScope, binding: InferenceBinding) -> EmbeddingProfile:
@@ -157,10 +231,22 @@ class HybridRetriever:
             raise ValueError("top_k must be positive")
         if not isinstance(scope, SearchScope) or not hasattr(self._keyword_reader, "search"):
             raise FeatureNotImplemented("hybrid retrieval")
-        keyword_hits = await self._keyword_reader.search(query, scope, k)
-        self._validate_hits(keyword_hits, scope)
+        mode = self._retrieval_mode
+        if mode == "keyword":
+            # Forced keyword arm: search only BM25, even over a vector snapshot.
+            keyword_hits = await self._keyword_reader.search(query, scope, k)
+            self._validate_hits(keyword_hits, scope)
+            return keyword_hits[:k]
+        if mode == "vector" and scope.vector_index_ref is None:
+            # Refuse instead of silently searching keywords: the ablation arm
+            # would otherwise be a lie.
+            raise ModelCapabilityMissing(ModelRole.EMBEDDER.value)
+        keyword_hits: list[Hit] = []
+        if mode == "auto" or mode in {"fusion", "fusion_rerank"}:
+            keyword_hits = await self._keyword_reader.search(query, scope, k)
+            self._validate_hits(keyword_hits, scope)
         semantic_hits: list[Hit] = []
-        if scope.vector_index_ref is not None:
+        if mode != "keyword" and scope.vector_index_ref is not None:
             if self._vector_reader is None:
                 raise ModelCapabilityMissing(ModelRole.EMBEDDER.value)
             profile = self._validate_query_binding(scope, binding)
@@ -189,8 +275,31 @@ class HybridRetriever:
                 evidence_reader=selected_reader,
             )
             self._validate_hits(semantic_hits, scope)
+        if mode == "vector":
+            # Vector-only arm: no keyword channel, no RRF.
+            candidates = semantic_hits[: max(k * 3, k)]
+            if rerank:
+                candidates = await self.rerank(query, candidates, binding)
+            return candidates[:k]
         hits = self.fuse(keyword_hits, semantic_hits)
         candidates = hits[: max(k * 3, k)]
+        if mode == "fusion_rerank":
+            if not rerank:
+                # The federated path sets this so the merged pool is reranked
+                # exactly once, globally, instead of once per KB plus again.
+                return candidates[:k]
+            # A forced rerank arm must actually rerank; falling back to plain
+            # fusion would misreport the arm's effect.
+            if self._reranker is None or not any(
+                item.role == ModelRole.RERANKER for item in binding.roles
+            ):
+                raise ModelCapabilityMissing(ModelRole.RERANKER.value)
+            candidates = await self.rerank(query, candidates, binding)
+            return candidates[:k]
+        if mode == "fusion":
+            # Plain RRF arm: reranking here would make it indistinguishable
+            # from ``fusion_rerank`` in an ablation.
+            return candidates[:k]
         if rerank:
             candidates = await self.rerank(query, candidates, binding)
         return candidates[:k]
@@ -237,6 +346,34 @@ class HybridRetriever:
                 seen.add(key)
         return result
 
+    async def semantic_relevance(
+        self, query: str, hits: list[Hit], binding: InferenceBinding
+    ) -> float:
+        """A public relevance score produced by one bound role for any KB.
+
+        Every candidate KB is scored by the *same* reranker binding, so the
+        numbers are comparable even when the KBs use different embedding models
+        or dimensions. Per-KB cosine is deliberately not used: cosines from two
+        different models are not on the same scale.
+
+        A deployment without a reranker role cannot claim semantic matching; it
+        raises instead of silently substituting lexical overlap.
+        """
+        if not hits:
+            return 0.0
+        if self._reranker is None or not any(
+            item.role == ModelRole.RERANKER for item in binding.roles
+        ):
+            raise ModelCapabilityMissing(ModelRole.RERANKER.value)
+        role_binding = binding.require_role(ModelRole.RERANKER)
+        ranked = await self._reranker.rank(query, list(hits), role_binding)
+        if len(ranked) != len(hits):
+            raise ValueError("reranker must return every candidate exactly once")
+        scores = [float(hit.score) for hit in ranked]
+        if any(score < 0 for score in scores):
+            raise ValueError("reranker returned a negative relevance score")
+        return max(scores)
+
     async def rerank(self, query: str, hits: list[Hit], binding: InferenceBinding) -> list[Hit]:
         if self._reranker is None or not hits:
             return hits
@@ -264,6 +401,25 @@ class FederatedRetriever:
         self._reranker = retriever._reranker
         self._embedding_cache = embedding_cache or retriever._embedding_cache
         self._evidence_reader = retriever._evidence_reader
+        self._retrieval_mode = "auto"
+
+    def set_retrieval_mode(self, mode: str) -> None:
+        """Accept the deployment's arm selection; the inner retriever follows.
+
+        Keeping both objects in sync means the per-KB path and the cross-KB
+        merge can never run different arms.
+        """
+        if mode not in HybridRetriever.RETRIEVAL_MODES:
+            raise ValueError(
+                "retrieval mode must be one of "
+                + ", ".join(HybridRetriever.RETRIEVAL_MODES)
+            )
+        self._retrieval_mode = mode
+        self._retriever.set_retrieval_mode(mode)
+
+    @property
+    def retrieval_mode(self) -> str:
+        return self._retrieval_mode
 
     async def retrieve(
         self,
@@ -295,10 +451,19 @@ class FederatedRetriever:
         search_scopes = await asyncio.gather(
             *(self._search_scope(target, access) for target in scope.targets)
         )
-        vectors = await self._query_vectors(query, scope, search_scopes, binding)
+        mode = self._retrieval_mode
+        # A keyword arm needs no embedding at all: skip query vectors so it also
+        # works on a deployment with no embedder and its receipt reports none.
+        vectors = (
+            {}
+            if mode == "keyword"
+            else await self._query_vectors(query, scope, search_scopes, binding)
+        )
 
         async def _retrieve_target(target, search_scope):
-            if search_scope.vector_index_ref is not None:
+            if mode == "keyword":
+                key = ""
+            elif search_scope.vector_index_ref is not None:
                 profile = self._retriever._validate_query_binding(search_scope, binding)
                 key = self._vector_group_key(profile)
             else:
@@ -333,7 +498,17 @@ class FederatedRetriever:
             raise failures[0]
         per_kb = dict(outcomes)
         all_candidates = self._merge_all(query, per_kb)
-        if self._reranker is not None and all_candidates and any(
+        if mode == "fusion_rerank":
+            # Only the explicit rerank arm reranks the merged pool; ``fusion``
+            # must stay plain RRF so the ablation measures what it claims.
+            if self._reranker is None or not any(
+                item.role == ModelRole.RERANKER for item in binding.roles
+            ):
+                raise ModelCapabilityMissing(ModelRole.RERANKER.value)
+            role_binding = binding.require_role(ModelRole.RERANKER)
+            ranked = await self._reranker.rank(query, all_candidates, role_binding)
+            all_candidates = _validated_rerank(all_candidates, ranked, source="federated")
+        elif mode == "auto" and self._reranker is not None and all_candidates and any(
             item.role == ModelRole.RERANKER for item in binding.roles
         ):
             role_binding = binding.require_role(ModelRole.RERANKER)
@@ -435,19 +610,54 @@ class FederatedRetriever:
     ) -> list[Hit]:
         if k < 1:
             raise ValueError("top_k must be positive")
-        return self._merge_all(query, per_kb)[:k]
+        candidates = self._merge_all(query, per_kb)
+        # Follow the deployment's arm: only ``fusion_rerank`` reranks the merged
+        # pool, and it must actually do so rather than degrade.
+        if self._retrieval_mode == "fusion_rerank":
+            if self._reranker is None or not any(
+                role.role == ModelRole.RERANKER for role in binding.roles
+            ):
+                raise ModelCapabilityMissing(ModelRole.RERANKER.value)
+            ranked = await self._reranker.rank(
+                query, candidates, binding.require_role(ModelRole.RERANKER)
+            )
+            candidates = _validated_rerank(candidates, ranked, source="federated")
+        elif (
+            self._retrieval_mode == "auto"
+            and self._reranker is not None
+            and candidates
+            and any(role.role == ModelRole.RERANKER for role in binding.roles)
+        ):
+            ranked = await self._reranker.rank(
+                query, candidates, binding.require_role(ModelRole.RERANKER)
+            )
+            candidates = _validated_rerank(candidates, ranked, source="federated")
+        return candidates[:k]
 
     def _merge_all(self, query: str, per_kb: dict[str, list[Hit]]) -> list[Hit]:
-        terms = _terms(query)
+        if any(hit.kb_id != kb_id for kb_id, hits in per_kb.items() for hit in hits):
+            raise ValueError("retriever returned a different knowledge base")
+        terms = _merge_terms(query)
+        rows = [
+            (kb_position, position, hit, terms & _merge_terms(hit.text))
+            for kb_position, (kb_id, hits) in enumerate(per_kb.items())
+            for position, hit in enumerate(hits)
+        ]
+        if not terms:
+            # No usable query terms: keep the hits themselves (row[2]); row[3]
+            # is the matched-term set, and passing it here would hand bare sets
+            # to the deduplicator.
+            return self.deduplicate_preserving_sources([row[2] for row in rows])
+        # One document-frequency table over every candidate KB, so the result
+        # is the same textual metric for all of them.
+        weights = _idf_weights([covered for *_prefix, covered in rows], terms)
+        total = sum(weights.values()) or 1.0
         ranked: list[tuple[float, int, int, Hit]] = []
-        for kb_position, (kb_id, hits) in enumerate(per_kb.items()):
-            for position, hit in enumerate(hits):
-                if hit.kb_id != kb_id:
-                    raise ValueError("retriever returned a different knowledge base")
-                score = len(terms & _terms(hit.text)) / len(terms) if terms else 0.0
-                ranked.append(
-                    (score, position, kb_position, hit.model_copy(update={"score": score}))
-                )
+        for kb_position, position, hit, covered in rows:
+            score = sum(weights[term] for term in covered) / total
+            ranked.append(
+                (score, position, kb_position, hit.model_copy(update={"score": score}))
+            )
         ranked.sort(key=lambda row: (-row[0], row[1], row[2], row[3].chunk_id))
         return self.deduplicate_preserving_sources([row[3] for row in ranked])
 

@@ -59,6 +59,34 @@ npm run test:e2e  # 当前固定临时端口，同一时刻只跑一个实例
 
 `scripts/dev.py` 可启动 API 或 worker，并在退出时清理自己启动的进程；不会接管已有进程。
 
+### 6.1 单入口：`scripts/run.py`
+
+`scripts/run.py` 把上述多步命令收成一个前台入口；它只解析并设置子进程的环境变量，不改设置文件、不改服务代码：
+
+| 命令 | 作用 |
+| --- | --- |
+| `python scripts/run.py setup [--force]` | `uv sync --all-packages --group dev` + `npm ci`（`node_modules` 已存在时跳过，`--force` 强制） |
+| `python scripts/run.py up` | 迁移（`operational` 且未建库时，先打印再执行）+ `qa-api` + `qa-worker` + Vite，前台监管 |
+| `python scripts/run.py api` / `worker` / `web` | 只启动单个组件 |
+| `python scripts/run.py migrate [--force]` | 只做显式迁移；`scaffold` 模式默认拒绝 |
+| `python scripts/run.py test <suite>` | 按冻结命令跑验证套件（见下） |
+| `python scripts/run.py status` | 只读：`/healthz`、`/readyz`、端口归属、Ollama 版本、数据目录 |
+| `python scripts/run.py doctor` | 检查 uv/node/npm/venv/node_modules/端口/Ollama |
+| `python scripts/run.py qa -- <args>` | 转发给 `qa` CLI，默认 `QA_BASE_URL` 跟随 `QA_PORT` |
+
+环境解析顺序：**命令行 flag > 进程环境 > `.env` > 启动器默认**，每个结果都打印。`.env` 文件可选（按 `.gitignore` 不入库），格式为最小 `KEY=VALUE`。
+
+`up` 的相关开关：`--api-port`、`--web-port`、`--data-dir`、`--chunk-target` / `--chunk-overlap`（默认 120/20，即 P4 复核报告记录的语料 profile）、`--ollama-url`、`--no-ollama`、`--scaffold`、`--no-web`、`--no-worker`、`--no-migrate`、`--open`、`--exit-after N`。
+
+行为约束（与项目诚实性规则一致）：
+
+- 只停止自己启动的进程；端口被占用时报出 PID/进程名，绝不代杀。
+- Windows 下按进程树停止（`taskkill /T`），因为 `.venv/Scripts/python.exe` 是启动器，只杀它会留下孤儿占着端口。
+- `/readyz` 为 503 是就绪探针的真实结论（例如未验证 generator 角色），不是启动失败。
+- 日志同时打印并写入 `QA_DATA_DIR/logs/{api,worker,web}.log`。
+
+套件与冻结命令的对应：`fast`（ruff + 契约导出 + 分发扫描 + TS 类型）、`backend`（全量 pytest）、`frontend`（typecheck + Vitest + build）、`gate`（三者合集 + cross_stream）、`all`（gate + 管理端 E2E）、`e2e`、`e2e-p4`（两宿主 Widget，独立 Playwright 配置）、`live`（`QA_LIVE_OLLAMA=1`）。未知套件名会原样转发给 pytest。
+
 ## 7. 配置
 
 | 变量 | 默认 | 说明 |

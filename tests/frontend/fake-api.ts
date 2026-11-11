@@ -198,7 +198,9 @@ export function createFakeApi(): FakeApi {
     hostId: "backend-host",
     runtimes: [],
     models: [],
-    profiles: [],
+    // A server that can answer always has at least one usable profile; tests
+    // that need "no profile" state set `state.profiles = []` explicitly.
+    profiles: [{ profile_id: "profile_default", revision: "r1", policy_default: "local_only" } as InferenceProfile],
     discoveries: [],
     installPreviews: new Map(),
     sessions: new Map(),
@@ -547,10 +549,11 @@ export function createFakeApi(): FakeApi {
     ],
   };
   const routes: Array<[string, RegExp, Handler]> = [
-    ["GET", /^\/v1\/knowledge-catalog$/, () => ({
-      status: 200,
-      body: { items: [...state.kbs.values()].filter((kb) => kb.active_version_id).map((kb) => ({ kb_id: kb.kb_id, name: kb.name })), next_cursor: null },
-    })],
+    ["GET", /^\/v1\/knowledge-catalog$/, (_m, query) => {
+      const retrievable = [...state.kbs.values()].filter((kb) => kb.active_version_id)
+        .map((kb) => ({ kb_id: kb.kb_id, name: kb.name }));
+      return page(retrievable, (item) => item.kb_id, query);
+    }],
     ["POST", /^\/v1\/sessions$/, (_m, _q, body) => {
       const session = {
         session_id: nextId("session"),
@@ -566,6 +569,38 @@ export function createFakeApi(): FakeApi {
       const session = state.sessions.get(id as string);
       if (!session) return notFound("session");
       return { status: 200, body: { session_id: session.session_id, inference: session.inference, inference_revision: session.inference_revision } };
+    }],
+    ["GET", /^\/v1\/sessions\/([^/]+)\/selection$/, ([id]) => {
+      const session = state.sessions.get(id as string);
+      if (!session) return notFound("session");
+      return {
+        status: 200,
+        body: {
+          session_id: session.session_id,
+          selection: session.selection,
+          scope_revision: session.scope_revision,
+          history_policy: "reset_on_scope_change",
+        },
+      };
+    }],
+    ["PATCH", /^\/v1\/sessions\/([^/]+)\/selection$/, ([id], _q, body) => {
+      const session = state.sessions.get(id as string);
+      if (!session) return notFound("session");
+      // The route compares the caller's expected revision with the stored one.
+      if (body?.expected_scope_revision !== session.scope_revision) {
+        return conflict(`scope revision ${body?.expected_scope_revision}`, `scope revision ${session.scope_revision}`);
+      }
+      if (body?.selection) session.selection = body.selection;
+      session.scope_revision += 1;
+      return {
+        status: 200,
+        body: {
+          session_id: session.session_id,
+          selection: session.selection,
+          scope_revision: session.scope_revision,
+          history_policy: "reset_on_scope_change",
+        },
+      };
     }],
     ["PATCH", /^\/v1\/sessions\/([^/]+)\/inference$/, ([id], _q, body) => {
       const session = state.sessions.get(id as string);
@@ -633,7 +668,18 @@ export function createFakeApi(): FakeApi {
         status: 200,
         body: [...state.answers.values()]
           .filter((answer) => answer.session_id === session.session_id)
-          .map((answer) => ({ turn_id: `turn_${answer.answer_id}`, answer_id: answer.answer_id, question: answer.question, answer_text: "请先下载安装包。", terminal: "completed", created_at: clock() })),
+          .map((answer) => {
+            // Mirror the server: the stored status is the answer's terminal, and
+            // its text is whatever the answer actually produced. A refusal or a
+            // failure must not come back as a completed turn with fixed text.
+            const terminalEvent = [...answer.events].reverse().find((event) => /^answer\.(completed|refused|failed|cancelled)$/.test(event.event));
+            const terminal = answer.cancelled
+              ? "cancelled"
+              : (terminalEvent?.event.replace("answer.", "") ?? "pending");
+            const text = terminalEvent?.data?.answer?.text
+              ?? answer.events.filter((event) => event.event === "answer.delta").map((event) => event.data.text ?? "").join("");
+            return { turn_id: `turn_${answer.answer_id}`, answer_id: answer.answer_id, question: answer.question, answer_text: text, terminal, created_at: clock() };
+          }),
       };
     }],
     ["GET", /^\/v1\/answers\/([^/]+)\/citations\/([^/]+)$/, ([answerId, citationId]) => {
@@ -694,7 +740,10 @@ export function createFakeApi(): FakeApi {
     ["GET", /^\/v1\/models\/runtimes$/, () => ({ status: 200, body: state.runtimes })],
     ["POST", /^\/v1\/models\/discovery$/, (_m, _q, body) => {
       const targets: string[] = Array.isArray(body?.target_ids) ? body.target_ids : [];
-      if (targets.some((target) => !modelCapabilities.runtimes.some((runtime: RuntimeCapability) => runtime.kind === target))) {
+      // The contract takes allow-listed target IDs, never runtime kinds; a
+      // deployment may name its target differently from its kind.
+      const allowed = new Set<string>(state.runtimes.map((runtime) => runtime.target_id));
+      if (targets.some((target) => !allowed.has(target))) {
         return invalid("target_ids", "unknown runtime target");
       }
       state.discoveries.push({ target_ids: targets, observed_at: clock() });
@@ -717,6 +766,23 @@ export function createFakeApi(): FakeApi {
       return { status: 202, body: job };
     }],
     ["GET", /^\/v1\/inference-profiles$/, () => ({ status: 200, body: { items: state.profiles, next_cursor: null } })],
+    ["POST", /^\/v1\/inference-profiles$/, (_m, _q, body) => {
+      // Like ModelRuntimeService.put_profile: a new profile must not carry an
+      // expected revision; an existing one requires it to update.
+      const id = body?.profile_id ?? nextId("profile");
+      if (state.profiles.some((item) => item.profile_id === id)) {
+        return conflict("a new profile id", `profile ${id} already exists`);
+      }
+      const created: InferenceProfile = {
+        profile_id: id,
+        revision: nextId("rev"),
+        roles: body?.roles ?? {},
+        rewriter_enabled: body?.rewriter_enabled ?? false,
+        policy_default: body?.policy_default ?? "local_only",
+      };
+      state.profiles = [...state.profiles, created];
+      return { status: 201, body: created };
+    }],
     ["GET", /^\/v1\/inference-profiles\/([^/]+)$/, ([id], query) => {
       const profile = state.profiles.find((item) => item.profile_id === id && (!query.get("revision") || item.revision === query.get("revision")));
       return profile ? { status: 200, body: profile } : notFound("inference profile");
@@ -733,8 +799,9 @@ export function createFakeApi(): FakeApi {
     }],
     ["POST", /^\/v1\/model-installs\/preview$/, (_m, _q, body) => {
       if (!body?.target_id || !body?.model_ref) return invalid("target_id", "target_id and model_ref are required");
-      const capability = modelCapabilities.runtimes.find((runtime: RuntimeCapability) => runtime.kind === body.target_id);
-      if (!capability) return invalid("target_id", "runtime target is not allow-listed");
+      // The preview names an allow-listed runtime target, not its kind.
+      const target = state.runtimes.find((runtime) => runtime.target_id === body.target_id);
+      if (!target) return invalid("target_id", "runtime target is not allow-listed");
       const known = state.models.find((model) => model.exact_tag === body.model_ref);
       const preview = {
         preview_id: nextId("install"),
@@ -1043,6 +1110,22 @@ export function createFakeApi(): FakeApi {
       const after = Number(headers["last-event-id"] ?? 0);
       return { status: 200, body: entry.events.filter((event) => event.id > after) };
     }],
+    ["POST", /^\/v1\/jobs\/([^/]+)\/resume$/, ([id]) => {
+      const entry = state.jobs.get(id as string);
+      if (!entry) return notFound("job");
+      // Like operations.py: only an unresolved install resumes, and the new job
+      // replaces the old one (which becomes cancelled).
+      if (entry.job.kind !== "model_install") return conflict("an install job", `kind ${entry.job.kind}`);
+      if ((entry.job.state ?? "queued") !== "outcome_unknown") {
+        return conflict("an unresolved install job", `state ${entry.job.state}`);
+      }
+      const resumed = enqueue(
+        { kind: "model_install", target_id: entry.payload.target_id, model_ref: entry.payload.model_ref, resumed_from: id },
+        `install-resume-${id}`,
+      );
+      finish(entry.job.job_id, { state: "cancelled" }, "job.cancelled", { diagnostic: `superseded by resumed install ${resumed.job_id}` });
+      return { status: 202, body: resumed };
+    }],
     ["GET", /^\/v1\/versions\/([^/]+)$/, ([id]) => {
       const version = state.versions.get(id as string);
       return version ? { status: 200, body: version } : notFound("version");
@@ -1148,7 +1231,10 @@ export function createFakeApi(): FakeApi {
       const cursor = query.get("cursor");
       const filtered = state.issues.filter((issue) => !wanted || (issue.status ?? "open") === wanted)
         .filter((issue) => !cursor || issue.issue_id > cursor);
-      return { status: 200, body: filtered.slice(0, limit) };
+      const slice = filtered.slice(0, limit);
+      // Mirrors feedback.py: the frozen body is a bare list, the cursor is a header.
+      const next = filtered.length > limit ? slice.at(-1)?.issue_id ?? null : null;
+      return { status: 200, body: slice, headers: next ? { "X-Next-Cursor": next } : {} };
     }],
     ["GET", /^\/v1\/issues\/([^/]+)$/, ([id]) => {
       const issue = state.issues?.find((item) => item.issue_id === id);

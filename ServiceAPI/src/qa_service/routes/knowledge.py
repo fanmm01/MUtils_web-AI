@@ -35,17 +35,22 @@ async def create_kb(body: CreateKB, container: ContainerDep) -> KnowledgeBase:
 @router.get("", response_model=Page[KnowledgeBase])
 async def list_kbs(
     container: ContainerDep,
+    scope: ScopeDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
 ) -> Page[KnowledgeBase]:
     services = await services_for(container)
-    return await services.knowledge.list(limit, cursor)
+    # An explicit server allow-list is the complete grant; only the "every
+    # known base" default needs the catalog page walk inside the dependency.
+    return await services.knowledge.list_authorized(scope.kb_ids, limit, cursor)
 
 
 @router.get("/{kb_id}", response_model=KnowledgeBase)
-async def get_kb(kb_id: str, container: ContainerDep) -> KnowledgeBase:
+async def get_kb(kb_id: str, container: ContainerDep, scope: ScopeDep) -> KnowledgeBase:
     services = await services_for(container)
-    return await services.knowledge.get(kb_id)
+    base = await services.knowledge.get(kb_id)
+    require_kb_access(scope, kb_id)
+    return base
 @router.patch("/{kb_id}", response_model=KnowledgeBase)
 async def update_kb(
     kb_id: str,

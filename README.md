@@ -1,22 +1,22 @@
 # 问答小助手（知识库问答插件）
 
-课程任务三的实现仓库。P2 的知识库管理、上传/导入、关键词检索内核、版本快照与管理端已交付；P3 的模型运行、向量检索、有据回答、完整会话与 Widget 问答**尚未实现**，这些接口仍诚实返回 `501 FEATURE_NOT_IMPLEMENTED`。P2 审查与 P3 分工见 [docs/P2阶段复核与P3分工计划.md](docs/P2阶段复核与P3分工计划.md)，P1 审查与 P2 Gate 见 [docs/P1阶段复核与P2分工计划.md](docs/P1阶段复核与P2分工计划.md)。
+课程任务三的实现仓库。P2 的知识库管理、上传/导入、关键词检索内核、版本快照与管理端已交付；P3/P4 的模型运行、向量检索、有据回答、完整会话与 Widget 问答已接线，但**可用性取决于运行时与推理配置**，未就绪时返回 `PROVIDER_UNAVAILABLE` / `MODEL_CAPABILITY_MISSING` 等具体错误。P2 审查与 P3 分工见 [docs/P2阶段复核与P3分工计划.md](docs/P2阶段复核与P3分工计划.md)，P1 审查与 P2 Gate 见 [docs/P1阶段复核与P2分工计划.md](docs/P1阶段复核与P2分工计划.md)，错误排查见 [docs/错误详解.md](docs/错误详解.md)。
 
 实施计划见 [Q&A_Assistant/plan-q-a-kbmanagement-exe-go-sharded-umbrella.md](Q&A_Assistant/plan-q-a-kbmanagement-exe-go-sharded-umbrella.md)，课程原始要求见 [docs/course/课程任务.md](docs/course/课程任务.md)。
 
 ## 模块职责
 
-| 目录 | 职责 | P2 交付状态 |
+| 目录 | 职责 | 当前状态 |
 | --- | --- | --- |
-| [Contracts/](Contracts/) | 共享 DTO、错误码、Protocol、SSE/事件定义；不依赖 FastAPI、数据库或模型 SDK | HTTP 契约 v2；事件 v1；P3 将另做 Contract Gate |
-| [Q&A_Assistant/](Q&A_Assistant/) | 问答核心：选库、检索融合、上下文、证据、生成、模型绑定 | 中文关键词检索和无模型选库核心可用；向量/生成/证据待 P3 |
+| [Contracts/](Contracts/) | 共享 DTO、错误码、Protocol、SSE/事件定义；不依赖 FastAPI、数据库或模型 SDK | HTTP 契约 v2；事件 v2 |
+| [Q&A_Assistant/](Q&A_Assistant/) | 问答核心：选库、检索融合、上下文、证据、生成、模型绑定 | 关键词检索、选库、证据校验与有据生成已实现 |
 | [KBManagement/](KBManagement/) | 知识库、内容、导入、来源、版本、解析 | SQLite CRUD、解析、上传/增量、不可变关键词快照、显式发布与回滚可用 |
-| [Infrastructure/](Infrastructure/) | SQLite/文件存储、索引、Ollama 适配器等具体实现 | SQLite/文件/BM25 可用；Ollama/向量适配器待 P3 |
-| [ServiceAPI/](ServiceAPI/) | FastAPI 应用工厂、设置、依赖注入、路由、错误映射、worker 入口 | 管理路由和导入 worker 可用；问答、模型、反馈路由仍 501 |
-| [Clients/python/](Clients/python/) | 薄 Python HTTP/SSE SDK | 管理/上传/版本 HTTP 调用可用；答案 SSE 依赖 P3 |
-| [Clients/cli/](Clients/cli/) | Typer CLI（`qa`） | 管理与目录上传命令可用；模型/问答命令待 P3 |
+| [Infrastructure/](Infrastructure/) | SQLite/文件存储、索引、Ollama 与 OpenAI-compatible 适配器等具体实现 | SQLite/文件/BM25、Ollama 适配器可用 |
+| [ServiceAPI/](ServiceAPI/) | FastAPI 应用工厂、设置、依赖注入、路由、错误映射、worker 入口 | 管理、问答、模型、反馈路由均已接线；依赖运行时与 profile 配置 |
+| [Clients/python/](Clients/python/) | 薄 Python HTTP/SSE SDK | 管理/上传/版本/答案 SSE 可用 |
+| [Clients/cli/](Clients/cli/) | Typer CLI（`qa`） | 管理、目录上传、模型与问答命令可用 |
 | [Clients/typescript/](Clients/typescript/) | 共享 TypeScript HTTP/SSE 传输层（`@qa/client`） | OpenAPI/事件类型生成及 parity 门；管理端复用 |
-| [WebUI/](WebUI/)、[WebWidget/](WebWidget/) | 浏览器管理端与网页插件 | 管理端五页可用；Widget 外壳可嵌入，真实问答/模型页待 P3 |
+| [WebUI/](WebUI/)、[WebWidget/](WebWidget/) | 浏览器管理端与网页插件 | 管理端页面齐全，含模型页；Widget 可嵌入并支持问答 |
 | [docs/](docs/) | 架构、API、验收、开发、模型说明；生成契约 | 阶段验收以 P2 报告为准 |
 | [scripts/](scripts/) | 契约导出、环境检查、分发检查、开发启动 | 基础检查已实现 |
 
@@ -26,8 +26,29 @@
 
 - 默认 `QA_MODE=scaffold`：`/healthz` 为 200，`/readyz` 为 503，业务操作仍返回 501；启动、导入与生成契约不建库、不探测运行时。
 - 显式迁移、配置 `QA_MODE=operational` 并启动 API 与 worker 后，管理 CRUD/导入/任务/版本路由工作；`GET /v1/capabilities` 列出当前已实现/未实现功能。当前 `/readyz` 即使在 operational 模式仍返回 503，不把管理功能可用误报为完整问答就绪。
-- 检索、问答、会话、反馈、模型管理 HTTP 入口仍为 501；Job 事件目前是持久化 JSON 回放，**不是 SSE**。`/search` 不能因 A2 内核关键词路径通过就声称外部 API 已可用。
+- 具体能力以 `GET /v1/capabilities` 为准，不要从本文件的阶段描述推断。**scaffold** 模式下有效业务请求返回 501；operational 模式下管理路由已接线，问答/检索/模型/反馈路由是否可用取决于运行时与 profile 配置，未就绪时返回 `PROVIDER_UNAVAILABLE` 等具体错误而非 501。
+- Job 事件目前是持久化 JSON 回放，**不是 SSE**。
 - 参数错误为 `422 VALIDATION_FAILED`，统一错误信封；不要把当前仅单用户回环部署的管理端误用作有多用户鉴权的公网服务。
+
+## 错误排查
+
+完整的错误清单（HTTP 错误码全表、答案失败/拒答原因、Job 终态、一次“所有问题都失败”的分层复盘与自检步骤）见 **[docs/错误详解.md](docs/错误详解.md)**。
+
+最常需要分清的三件事：
+
+| 现象 | 通道 | 含义 |
+| --- | --- | --- |
+| `POST` 返回非 2xx + `{"error":{"code":...}}` | HTTP | 请求本身被拒绝，`code` 见 [错误码表](docs/错误详解.md#2-通道-ahttp-错误码全表) |
+| 先 `202`，答案终态 `failed` | 答案执行 | 我们执行不了：策略/配置/模型问题，看 `answers.error_code` |
+| 先 `202`，答案终态 `refused` | 答案执行 | 我们决定不答：证据不足或模型输出不合格，看 `refusal_reason`，**不是故障** |
+
+```bash
+python scripts/run.py status                          # API/readyz、端口、Ollama、数据目录
+curl -s http://127.0.0.1:8000/v1/inference-profiles   # profile 的 policy_default 与角色是否齐全
+curl -s http://127.0.0.1:8000/v1/answers/<id>/events  # 逐事件看停在哪一步
+```
+
+答案事件链正常顺序：`answer.accepted` → `inference.bound` → `selection.resolved` → `retrieval.completed` → `citation.ready`/`answer.delta` → 终态；停在哪一步就说明失败在哪一层。
 
 ## 安装
 
@@ -42,12 +63,37 @@ npm ci
 
 P2 运营模式须先设置 `QA_MODE=operational`、独立的 `QA_DATA_DIR` 和经语料选择的 `QA_CHUNK_TARGET_TOKENS` / `QA_CHUNK_OVERLAP_TOKENS`，再显式迁移（不在启动时自动建库）。运行顺序见 [docs/development.md](docs/development.md) §10。
 
+### 推荐：一步启动（`scripts/run.py`）
+
+```bash
+python scripts/run.py setup      # uv sync --all-packages --group dev + npm ci
+python scripts/run.py up         # 迁移(如未建库) + qa-api + qa-worker + Vite，前台单进程监管
+python scripts/run.py up --no-web --exit-after 20   # 只验后端，20 秒后自动清理
+python scripts/run.py test gate  # ruff + 契约 + 分发 + pytest + 跨流 + TS 门禁
+python scripts/run.py status     # 只读：API/readyz、端口归属、Ollama、数据目录
+```
+
+它会加载 `.env`、在 `QA_RUNTIME_TARGETS`/`QA_RUNTIME_ENDPOINTS` 为空（`.env.example` 的 `[]`/`{}`）时探测 `http://127.0.0.1:11434`，并把解析出的每个值打印出来。**本机 Ollama 的常见场景应优先用这个入口**，否则模型路由会如实返回 `PROVIDER_UNAVAILABLE`。
+
+### 高级：分步启动（需自行导出 runtime 配置）
+
 ```bash
 uv run --all-packages python -m qa_service.migrate --target head
 uv run --all-packages qa-api      # 默认仅监听 127.0.0.1:8000
 uv run --all-packages qa-worker   # 另一个终端；处理持久导入任务
 uv run --all-packages qa --help
 ```
+
+> `qa-api` **只读进程环境**，不读 `.env`、也不探测本机 Ollama。走这条路时请自行导出 `QA_RUNTIME_TARGETS` 与 `QA_RUNTIME_ENDPOINTS`（例如 `export QA_RUNTIME_TARGETS='[{"target_id":"ollama","kind":"ollama"}]'`、`export QA_RUNTIME_ENDPOINTS='{"ollama":"http://127.0.0.1:11434"}'`），并在管理端执行一次模型发现、建好 inference profile，否则 `/v1/ask` 会返回 `PROVIDER_UNAVAILABLE`。
+
+
+- 每个被解析出的环境值都会打印（模式、数据目录、端口、分块参数、模型端点），不做隐式默认。
+- 迁移仍是显式动作：`up` 会先打印再执行，`--no-migrate` 可跳过，`scaffold` 模式不迁移。
+- 只停止自己启动的进程；已有监听者只报告 PID，绝不代杀。
+- 子进程按进程树停止（`.venv/Scripts/python.exe` 是启动器，只杀它会留下占端口的孤儿）。
+- `/readyz` 返回 503 是诚实的就绪结论，不代表启动失败。
+
+套件：`fast` / `backend` / `frontend` / `gate` / `all` / `e2e` / `e2e-p4` / `live`，`python scripts/run.py test --list` 查看说明。
 
 ## 最短 API 调用链
 

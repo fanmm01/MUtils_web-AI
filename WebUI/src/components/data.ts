@@ -97,3 +97,32 @@ export function listOf(items: string[], empty: string): HTMLElement {
   if (items.length === 0) return h("p", { class: "note" }, empty);
   return h("ul", { class: "path-list" }, ...items.map((item) => h("li", {}, h("code", {}, item))));
 }
+
+/**
+ * One byte-size format for every page: the same size must not read as GB on one
+ * page and MB on another. 1024-based, with the unit named explicitly.
+ */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "未知";
+  if (bytes < 1024) return `${bytes} 字节`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+/**
+ * Client-generated idempotency key. `crypto.randomUUID` needs a secure context,
+ * which a host may not provide; the random-byte fallback works everywhere.
+ */
+export function newId(prefix: string): string {
+  const id = typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${prefix}_${id}`;
+}
+
+/** Shorten a digest for table cells; the full value stays in the API response. */
+export function shortDigest(value: string, head = 14, tail = 6): string {
+  const limit = head + tail + 1;
+  return value.length > limit ? `${value.slice(0, head)}…${value.slice(-tail)}` : value;
+}

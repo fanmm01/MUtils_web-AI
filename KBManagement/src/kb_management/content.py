@@ -42,6 +42,12 @@ class BuildQueue(Protocol):
     async def request_build(self, kb_id: str, *, reason: str) -> str | None: ...
 
 
+class AutoPublisher(Protocol):
+    """Publishes a freshly built READY snapshot with compare-and-swap."""
+
+    async def publish(self, version_id: str, expected_active: str | None) -> object: ...
+
+
 class ContentService:
     def __init__(
         self,
@@ -51,12 +57,14 @@ class ContentService:
         builds: BuildQueue | None = None,
         store: object | None = None,
         knowledge: object | None = None,
+        publisher: AutoPublisher | None = None,
     ) -> None:
         self._content = content
         self._qa = qa_pairs
         self._builds = builds
         self._store = store
         self._knowledge = knowledge
+        self._publisher = publisher
         if builds is not None and store is None:
             raise ValueError("a synchronous content rebuild requires a transaction store")
 
@@ -115,7 +123,7 @@ class ContentService:
             # not leave a committed edit that the client was told failed. The
             # cost (holding the write lock while embedding) is a known G5 limit,
             # documented in the A1 checklist.
-            return await self._receipt(req.kb_id, identity)
+            return await self._receipt(req.kb_id, identity, stage=req.stage)
 
     async def get(self, document_id: str, revision_id: str | None = None) -> DocumentDetail:
         detail = await self._content.get(document_id, revision_id)
@@ -180,7 +188,7 @@ class ContentService:
                 ),
                 req.expected_revision_id,
             )
-            return await self._receipt(req.kb_id, identity)
+            return await self._receipt(req.kb_id, identity, stage=req.stage)
 
     async def get_qa(self, qa_id: str) -> QAPair:
         pair = await self._qa.get(qa_id)
@@ -208,20 +216,36 @@ class ContentService:
             return await self._receipt(pair.kb_id, qa_id)
 
     # -- helpers ----------------------------------------------------------
-    async def _receipt(self, kb_id: str, document_id: str) -> ChangeReceipt:
-        # The rebuild is synchronous in P2-A1 and yields a READY (not active)
-        # snapshot. It is reported as ``version_id``, never as a job id, because
-        # no background job was enqueued.
+    async def _receipt(
+        self, kb_id: str, document_id: str, *, stage: bool = False
+    ) -> ChangeReceipt:
+        """Build the new snapshot and publish it unless staging was requested.
+
+        Plan §3.2.1: an ordinary edit must become searchable without a second
+        manual step, otherwise the operation reports success while the next
+        question still reads the previous version. Staging is the explicit
+        opt-out. Publishing reuses the same compare-and-swap as the manual
+        route, so a concurrent publish is a 409 and never silently overwritten.
+        """
         version_id = None
         if self._builds is not None:
             version_id = await self._builds.request_build(kb_id, reason="content change")
             if version_id is None:
                 raise ProviderUnavailable("content snapshot could not be built")
+        if version_id is not None and not stage and self._publisher is not None:
+            kb = (
+                await self._knowledge.get(kb_id)
+                if self._knowledge is not None
+                else None
+            )
+            await self._publisher.publish(
+                version_id, getattr(kb, "active_version_id", None)
+            )
         return ChangeReceipt(
             kb_id=kb_id,
             document_id=document_id,
             version_id=version_id,
-            requires_publish=True,
+            requires_publish=stage or self._publisher is None,
         )
 
 

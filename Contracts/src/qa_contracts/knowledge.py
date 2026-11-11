@@ -337,6 +337,9 @@ class PutDocument(ContractModel):
     text: str = ""
     relative_path: str | None = None
     expected_revision_id: ID | None = None
+    # Plan §3.2: a content change builds *and* publishes by default; only an
+    # explicit staging request leaves the new snapshot READY but inactive.
+    stage: bool = False
 
 
 class PutQA(ContractModel):
@@ -344,6 +347,7 @@ class PutQA(ContractModel):
     question: str = Field(min_length=1)
     answer: str = Field(min_length=1)
     expected_revision_id: ID | None = None
+    stage: bool = False
 
 
 class ImportPreviewRequest(ContractModel):
@@ -357,6 +361,9 @@ class ImportRequest(ImportPreviewRequest):
     expected_preview_hash: str = Field(min_length=1)
     # Absent for legacy callers: a conflicted import still fails closed with 409.
     resolution_id: ID | None = None
+    # Plan §3.2.1: a confirmed import publishes the built snapshot by default;
+    # ``stage=True`` keeps it READY without touching the active pointer.
+    stage: bool = False
 
 
 class ImportConflict(ContractModel):

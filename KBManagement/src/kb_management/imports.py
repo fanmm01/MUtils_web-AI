@@ -417,6 +417,9 @@ class ImportService:
                 "preview_hash": preview_record.preview_hash,
                 "baseline_hash": recorded_baseline,
                 "manifest": manifest.model_dump(mode="json"),
+                # §3.2.1: an ordinary import activates the built snapshot;
+                # ``stage=true`` is the explicit opt-out that leaves it READY.
+                "stage": req.stage,
                 **(
                     {
                         "resolution_id": req.resolution_id,
@@ -435,6 +438,9 @@ class ImportService:
             idempotency_key=(
                 preview_record.preview_id + ":" + recorded_baseline
                 + (f":{req.resolution_id}" if req.resolution_id is not None else "")
+                # Staging changes the outcome (publish vs. leave READY), so an
+                # exact replay in the other mode must be a different job.
+                + (":stage" if req.stage else "")
             ),
         )
         return await self._jobs.enqueue(command, f"job_{uuid.uuid4().hex}")
@@ -593,6 +599,7 @@ class ImportService:
         selection: Selection,
         access: AccessScope,
         mode: str = "merge",
+        stage: bool = False,
     ) -> Job:
         """Poll-style sync: scan, preview and enqueue in one server-side action."""
         if mode not in {"merge", "mirror"}:
@@ -615,6 +622,7 @@ class ImportService:
                 mode=mode,
                 selection=selection,
                 expected_preview_hash=preview.preview_hash,
+                stage=stage,
             ),
             manifest,
             access,

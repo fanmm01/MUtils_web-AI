@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 from pydantic import ValidationError
 
@@ -316,6 +318,78 @@ def test_federated_merge_replaces_raw_scores_with_shared_text_coverage() -> None
     assert all(hit.score not in {9999.0, 0.001} for hit in merged)
 
 
+def test_merge_score_ignores_question_scaffolding_and_cross_word_bigrams() -> None:
+    """A chunk that only echoes the question's phrasing must not outrank one
+    that names the thing asked about.
+
+    Regression for 换着问「d100如何掷骰？」: raw Han bigrams yield 如何/何掷 and
+    plain coverage weights them exactly like d100, so the chunk that happens to
+    contain 「如何…掷骰」 won while the chunk defining d100 lost.
+    """
+    from qa_assistant.retrieval import _merge_terms
+
+    terms = _merge_terms("d100如何掷骰？")
+
+    assert "d100" in terms
+    assert "掷骰" in terms
+    assert "如何" not in terms, "question scaffolding carries no topic"
+    assert "何掷" not in terms, "a cross-word bigram is not a real token"
+
+
+def test_merge_score_weights_rare_terms_above_common_ones() -> None:
+    """IDF over the merged pool: the rare entity outranks the common verb.
+
+    Mirrors the real corpus distribution behind the reported failure (d100 has
+    df 143, 掷骰 has df 460): a chunk naming the entity must beat a chunk that
+    only shares the everyday verb. A three-chunk pool cannot express this —
+    every term is then equally rare and IDF correctly degenerates to a tie.
+    """
+    retriever = HybridRetriever(keyword_reader=Keywords())
+    federated = FederatedRetriever(retriever=retriever, snapshots=Snapshots({}))
+    rows = {
+        "kb": [
+            _hit("kb", "v1", "echo-1", "如何在战斗中进行掷骰判定"),
+            _hit("kb", "v1", "echo-2", "如何决定何时需要掷骰"),
+            _hit("kb", "v1", "echo-3", "如何让掷骰更有戏剧性"),
+            _hit("kb", "v1", "definition", "百分骰，也就是 d100 的投掷方法"),
+            _hit("kb", "v1", "both", "任何 d100 掷骰之前先陈述目标"),
+        ]
+    }
+
+    merged = federated._merge_all("d100如何掷骰？", rows)
+
+    # Covers both query terms.
+    assert merged[0].chunk_id == "both"
+    # Covers only the entity — still above every chunk that only echoes the verb.
+    assert merged[1].chunk_id == "definition"
+    assert {hit.chunk_id for hit in merged[2:]} == {"echo-1", "echo-2", "echo-3"}
+    assert merged[1].score > merged[2].score
+
+
+def test_merge_score_is_comparable_across_knowledge_bases() -> None:
+    """The per-KB BM25 scales are discarded; one pooled metric replaces them."""
+    retriever = HybridRetriever(keyword_reader=Keywords())
+    federated = FederatedRetriever(retriever=retriever, snapshots=Snapshots({}))
+    rows = {
+        "kb-a": [
+            _hit("kb-a", "v1", "a-weak", "部署", score=1e6),
+            _hit("kb-a", "v1", "a-strong", "部署 服务 回滚", score=1e-6),
+        ],
+        "kb-b": [
+            _hit("kb-b", "v1", "b-strong", "部署 服务 回滚", score=1e6),
+        ],
+    }
+
+    merged = federated._merge_all("部署 服务 回滚", rows)
+
+    # The identical chunk bodies in two KBs must score identically.
+    by_body: dict[str, set[float]] = {}
+    for hit in merged:
+        by_body.setdefault(hit.text, set()).add(hit.score)
+    assert all(len(scores) == 1 for scores in by_body.values())
+    assert merged[0].text == "部署 服务 回滚"
+
+
 def test_hybrid_fusion_uses_rrf_and_rejects_changed_provenance() -> None:
     retriever = HybridRetriever(keyword_reader=Keywords())
     shared = _hit("kb", "v1", "same", "same text", 99999.0)
@@ -540,3 +614,138 @@ async def test_embedding_cache_round_trips_and_rejects_invalid_vectors(tmp_path,
         await cache.put_many({"bad": [float("nan")]})
     with pytest.raises(ValueError, match="keys must be unique"):
         await cache.get_many(["same", "same"])
+
+
+class ScorePreferringReranker:
+    """Rewards a chunk regardless of query words; proves merge() honors rerank."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def rank(self, query, hits, binding):
+        self.calls.append((query, tuple(hit.chunk_id for hit in hits), binding.role))
+        return sorted(
+            (hit.model_copy(update={"score": hit.score}) for hit in hits),
+            key=lambda hit: (0 if hit.chunk_id == "topical" else 1, hit.chunk_id),
+        )
+
+
+@pytest.mark.asyncio
+async def test_federated_merge_applies_one_common_rerank_before_truncation() -> None:
+    profile = _profile("merge", 2)
+    scopes = {
+        kb: SearchScope(
+            kb_id=kb, version_id="v1", keyword_profile="kw", index_ref=f"kw-{kb}",
+            embedding_profile="merge", vector_index_ref=f"vec-{kb}",
+            embedding_fingerprint=profile,
+        )
+        for kb in ("kb-a", "kb-b")
+    }
+    # kb-a has a query-word hit; kb-b only a paraphrased but far more relevant one.
+    rows = {
+        "kb-a": [_hit("kb-a", "v1", "lexical", "deploy service", 999.0)],
+        "kb-b": [_hit("kb-b", "v1", "topical", "release procedure", 0.001)],
+    }
+    reranker = ScorePreferringReranker()
+    hybrid = HybridRetriever(
+        keyword_reader=Keywords(rows),
+        vector_reader=AuthorizedVectorReader(),
+        embedder=Embedder(),
+        reranker=reranker,
+        evidence_reader=FakeEvidenceReader(rows),
+    )
+    federated = FederatedRetriever(retriever=hybrid, snapshots=Snapshots(scopes))
+    binding = _binding({(kb, "v1"): profile for kb in scopes}, reranker)
+
+    merged = await federated.merge(
+        "deploy service",
+        {"kb-a": rows["kb-a"], "kb-b": rows["kb-b"]},
+        1,
+        binding,
+    )
+
+    assert len(reranker.calls) == 1
+    assert set(reranker.calls[0][1]) == {"lexical", "topical"}
+    # One rerank ran on the fair candidate set, then the global top-1 was taken.
+    assert [hit.chunk_id for hit in merged] == ["topical"]
+
+
+@pytest.mark.asyncio
+async def test_federated_merge_without_reranker_role_stays_lexical_not_semantic() -> None:
+    rows = {
+        "kb-a": [_hit("kb-a", "v1", "lexical", "deploy service", 999.0)],
+        "kb-b": [_hit("kb-b", "v1", "topical", "release procedure", 0.001)],
+    }
+    hybrid = HybridRetriever(keyword_reader=Keywords(rows))
+    federated = FederatedRetriever(retriever=hybrid, snapshots=Snapshots({}))
+
+    merged = await federated.merge(
+        "deploy service",
+        rows,
+        1,
+        InferenceBinding(binding_id="keyword-only", policy=InferencePolicy.LOCAL_ONLY),
+    )
+
+    assert [hit.chunk_id for hit in merged] == ["lexical"]
+
+
+@pytest.mark.asyncio
+async def test_dense_index_caches_immutable_payload_and_still_revalidates_scope() -> None:
+    profile = _profile("cache", 2)
+    dense = DenseIndex()
+    from qa_contracts.ports import VectorIndexBatch
+
+    digest = hashlib.sha256(b"text").hexdigest()
+    ref = await dense.build(VectorIndexBatch(
+        kb_id="kb-a", version_id="v1", profile=profile,
+        rows=[VectorIndexRow(
+            kb_id="kb-a", version_id="v1", vector=[1.0, 0.0],
+            chunk_id="c1", revision_id="r1", content_hash=digest,
+        )],
+    ))
+    hydrating = [_hit("kb-a", "v1", "c1", "text").model_copy(
+        update={"revision_id": "r1", "content_hash": digest}
+    )]
+    scope = SearchScope(
+        kb_id="kb-a", version_id="v1", keyword_profile="kw", index_ref="kw-ref",
+        vector_index_ref=ref, embedding_fingerprint=profile,
+    )
+
+    await dense.search_authorized(
+        [1.0, 0.0], scope, 1,
+        resolved_scope=ResolvedScope(
+            scope_id="s", targets=[PinnedKBTarget(kb_id="kb-a", version_id="v1")]
+        ),
+        access=AccessScope(principal_id="p", kb_ids=["kb-a"]),
+        evidence_reader=FakeEvidenceReader({"kb-a": hydrating}),
+    )
+    assert dense.cache_misses == 1
+    await dense.search_authorized(
+        [1.0, 0.0], scope, 1,
+        resolved_scope=ResolvedScope(
+            scope_id="s", targets=[PinnedKBTarget(kb_id="kb-a", version_id="v1")]
+        ),
+        access=AccessScope(principal_id="p", kb_ids=["kb-a"]),
+        evidence_reader=FakeEvidenceReader({"kb-a": hydrating}),
+    )
+    assert (dense.cache_hits, dense.cache_misses) == (1, 1)
+
+    # Reusing the cache never bypasses per-request authorization or scope pinning.
+    with pytest.raises(PermissionDenied):
+        await dense.search_authorized(
+            [1.0, 0.0], scope, 1,
+            resolved_scope=ResolvedScope(
+                scope_id="s", targets=[PinnedKBTarget(kb_id="kb-a", version_id="v1")]
+            ),
+            access=AccessScope(principal_id="p", kb_ids=[]),
+            evidence_reader=FakeEvidenceReader({"kb-a": hydrating}),
+        )
+    with pytest.raises(ValueError, match="single pinned snapshot"):
+        await dense.search_authorized(
+            [1.0, 0.0], scope, 1,
+            resolved_scope=ResolvedScope(
+                scope_id="s", targets=[PinnedKBTarget(kb_id="kb-a", version_id="v2")]
+            ),
+            access=AccessScope(principal_id="p", kb_ids=["kb-a"]),
+            evidence_reader=FakeEvidenceReader({"kb-a": hydrating}),
+        )

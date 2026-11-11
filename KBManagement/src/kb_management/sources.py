@@ -171,6 +171,11 @@ class UploadSource:
         self._upload_root = Path(upload_root).resolve()
         self.max_bytes = max_bytes
 
+    async def batch_source(self, batch_id: str) -> str:
+        """The source a batch writes into; authorization checks need it."""
+        batch = await self._uploads.get(batch_id)
+        return str(batch["source_id"])
+
     async def begin(self, manifest: UploadManifest) -> UploadBatch:
         source = await self._sources.get(manifest.source_id)
         if source.kind != "upload":
@@ -228,7 +233,15 @@ class UploadSource:
         await self._uploads.record_part(batch_id, relative_path, digest.hexdigest(), written)
 
     async def finish(self, batch_id: str) -> SourceManifest:
-        """Verify and commit a batch. Repeating it returns the same manifest."""
+        """Verify and commit a batch. Repeating it returns the same manifest.
+
+        A client upload can never prove the source is fully covered: the list of
+        files is chosen by the client, so a batch that simply omits a file is
+        indistinguishable from "that file was deleted". Plan §3.3 forbids
+        inferring removals from a partial transfer, so an upload manifest is
+        always ``scan_scope=partial`` and never ``complete``. Mirror deletion is
+        decided only from a server-side full scan of a local root.
+        """
         batch = await self._uploads.get(batch_id)
         if batch.get("manifest"):
             return SourceManifest.model_validate_json(str(batch["manifest"]))
@@ -239,9 +252,6 @@ class UploadSource:
         received = await self._uploads.parts(batch_id)
         missing = sorted(set(declared) - set(received))
         selection = Selection.model_validate(batch["selection"])
-        restricted = bool(
-            selection.include_globs or selection.exclude_globs or selection.relative_paths
-        )
         files = [
             ManifestFile(relative_path=path, digest=digest, size=size)
             for path, (digest, size) in sorted(received.items())
@@ -250,9 +260,9 @@ class UploadSource:
             source_id=str(batch["source_id"]),
             selection=selection,
             files=files,
-            scan_scope="partial" if restricted else "full",
+            scan_scope="partial",
             scan_status="failed" if missing else "succeeded",
-            complete=not missing and not restricted,
+            complete=False,
         )
         await self._uploads.finish(batch_id, manifest)
         return manifest

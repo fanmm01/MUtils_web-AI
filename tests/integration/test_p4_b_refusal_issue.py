@@ -17,9 +17,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from qa_infrastructure.sqlite import SQLiteStore
 from qa_service.app import create_app
 from qa_service.settings import ChunkingSettings, Settings
-from qa_infrastructure.sqlite import SQLiteStore
 
 _DIGEST = "sha256:" + "a" * 64
 
@@ -112,9 +112,11 @@ def _create_published_kb(client: TestClient, title: str, text: str) -> dict:
         json={"kb_id": kb["kb_id"], "title": title, "text": text},
     )
     version = client.get(f"/v1/kbs/{kb['kb_id']}/versions").json()[-1]
+    # §3.2.1: the content edit already published this version; replay the same
+    # compare-and-swap so the helper still returns the published snapshot.
     published = client.post(
         f"/v1/versions/{version['version_id']}/publish",
-        json={"expected_active_version_id": None},
+        json={"expected_active_version_id": version["version_id"]},
     )
     assert published.status_code == 200, published.text
     return published.json()
@@ -132,7 +134,10 @@ def test_no_match_refusal_has_no_scope_and_keeps_requested_selection(refusal_api
     }
     created = client.post(
         "/v1/sessions",
-        json={"selection": selection, "inference": {"profile_id": profile["profile_id"], "policy": "local_only"}},
+        json={
+            "selection": selection,
+            "inference": {"profile_id": profile["profile_id"], "policy": "local_only"},
+        },
     )
     assert created.status_code == 201, created.text
     session_id = created.json()["session_id"]
@@ -145,7 +150,9 @@ def test_no_match_refusal_has_no_scope_and_keeps_requested_selection(refusal_api
     )
     assert asked.status_code == 202, asked.text
     body = asked.json()
-    answer_id = (body.get("handle") or {}).get("answer_id") or (body.get("answer") or {}).get("answer_id")
+    answer_id = (body.get("handle") or {}).get("answer_id") or (
+        body.get("answer") or {}
+    ).get("answer_id")
     assert answer_id, json.dumps(body)
     deadline = time.monotonic() + 20
     answer = client.get(f"/v1/answers/{answer_id}").json()
@@ -172,7 +179,11 @@ def test_refused_answer_keeps_requested_selection_and_resolves_inside_it(refusal
         "targets": [{"kb_id": snapshot["kb_id"], "version_id": snapshot["version_id"]}],
     }
     created = client.post(
-        "/v1/sessions", json={"selection": selection, "inference": {"profile_id": profile["profile_id"], "policy": "local_only"}}
+        "/v1/sessions",
+        json={
+            "selection": selection,
+            "inference": {"profile_id": profile["profile_id"], "policy": "local_only"},
+        },
     )
     assert created.status_code == 201, created.text
     session_id = created.json()["session_id"]
@@ -235,13 +246,15 @@ def test_refused_answer_keeps_requested_selection_and_resolves_inside_it(refusal
         assert rejected.status_code in {403, 409, 422}, rejected.text
     # The supported path: supplement the same KB and link a revision in it.
     same_kb_versions = client.get(f"/v1/kbs/{snapshot['kb_id']}/versions").json()
-    latest = next((version for version in same_kb_versions if version["version_id"] == new_version), None)
-    assert latest is not None, "the supplement version must be readable"
-    published_latest = client.post(
-        f"/v1/versions/{latest['version_id']}/publish",
-        json={"expected_active_version_id": snapshot["version_id"]},
+    latest = next(
+        (version for version in same_kb_versions if version["version_id"] == new_version),
+        None,
     )
+    assert latest is not None, "the supplement version must be readable"
+    # The supplement was published by the edit itself; read that snapshot.
+    published_latest = client.get(f"/v1/versions/{latest['version_id']}")
     assert published_latest.status_code == 200, published_latest.text
+    assert published_latest.json()["state"] == "published"
     revision = next(
         value
         for document_id, value in published_latest.json()["document_revisions"].items()

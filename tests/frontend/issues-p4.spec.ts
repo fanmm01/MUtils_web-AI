@@ -210,3 +210,71 @@ test("navigation away from the issues page aborts its in-flight requests", async
   release();
   await vi.waitFor(() => expect(textOf(root)).toContain("还没有知识库"));
 });
+
+test("a slow earlier issue cannot replace the workspace the operator opened last", async () => {
+  const { fake, root } = mountAdmin((fake) => {
+    const seeded = seedIssue(fake);
+    fake.state.issues!.push({
+      issue_id: "issue_second",
+      answer_id: "answer_second",
+      question: "第二个问题",
+      status: "open",
+      revision: 0,
+      source: "user_dislike",
+      feedback_id: "feedback_second",
+      created_at: "2026-11-08T00:00:01Z",
+      resolution_note: "",
+    });
+    fake.state.answers.set("answer_second", {
+      answer_id: "answer_second",
+      session_id: "session_seed",
+      question: "第二个问题",
+      events: [],
+      cancelled: false,
+    });
+    return '#/issues';
+  });
+  await vi.waitFor(() => expect(root.querySelectorAll("tr[data-issue-id]")).toHaveLength(2));
+  // Hold the first request so the second can finish before it.
+  const releaseFirst = fake.hold("GET", "/v1/issues/issue_seed");
+  root.querySelector<HTMLTableRowElement>('tr[data-issue-id="issue_seed"]')?.querySelector<HTMLButtonElement>("button")?.click();
+  await vi.waitFor(() => expect(fake.calls.some((call) => call.path === "/v1/issues/issue_seed")).toBe(true));
+  root.querySelector<HTMLTableRowElement>('tr[data-issue-id="issue_second"]')?.querySelector<HTMLButtonElement>("button")?.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-issue-workspace="issue_second"]')).not.toBeNull());
+  releaseFirst();
+  // Let the stale first workspace finish; it must not take over.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(root.querySelector('[data-issue-workspace="issue_second"]')).not.toBeNull();
+  expect(root.querySelector('[data-issue-workspace="issue_seed"]')).toBeNull();
+});
+
+test("a failed detail load is reported in the detail pane, not the list status", async () => {
+  const { fake, root } = mountAdmin((fake) => {
+    seedIssue(fake);
+    return "#/issues";
+  });
+  await vi.waitFor(() => expect(root.querySelector('tr[data-issue-id="issue_seed"]')).not.toBeNull());
+  fake.failNext("GET", "/v1/issues/issue_seed", 500, "INTERNAL_ERROR", "detail exploded");
+  root.querySelector<HTMLTableRowElement>('tr[data-issue-id="issue_seed"]')?.querySelector<HTMLButtonElement>("button")?.click();
+  await vi.waitFor(() => expect(textOf(root, ".issue-workspace")).toContain("读取问题失败"));
+  // The list's own status region did not move into the detail pane.
+  expect(root.querySelector(".issue-workspace .status")).toBeNull();
+});
+
+test("creating a document supplement after switching the type reads the document revision", async () => {
+  const { fake, root } = mountAdmin((fake) => {
+    seedIssue(fake);
+    return "#/issues";
+  });
+  const workspace = await openWorkspace(root, "issue_seed");
+  const kind = find<HTMLSelectElement>(workspace, "select[name=content_kind]");
+  kind.value = "document";
+  kind.dispatchEvent(new Event("change"));
+  fill(workspace, "supplement_title", "回滚手册");
+  fill(workspace, "supplement_text", "先暂停 worker，再切回旧版本。");
+  click(workspace, "创建补充内容");
+  await vi.waitFor(() => expect(textOf(workspace, ".issue-workflow")).toContain("尚未发布"));
+  // The revision read must use the document route the content was created with.
+  expect(fake.calls.some((call) => call.method === "GET" && /^\/v1\/documents\//.test(call.path))).toBe(true);
+  expect(fake.calls.some((call) => call.method === "GET" && /^\/v1\/qa-pairs\//.test(call.path))).toBe(false);
+});

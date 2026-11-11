@@ -48,6 +48,12 @@ export interface WidgetState {
   submitting: boolean;
   info: string | null;
   error: ErrorView | null;
+  /**
+   * A failure from a background load (the profile list). It is shown alongside
+   * the status until the operator acts, and a new submit does not clear it: the
+   * reader must still see why the configuration is missing.
+   */
+  backgroundError: ErrorView | null;
   /** Current answer being streamed. */
   answer: AnswerState | null;
   history: AnswerState[];
@@ -82,6 +88,8 @@ export interface AnswerState {
   feedback: { rating: "like" | "dislike"; feedbackId: string } | null;
   feedbackPending: boolean;
   feedbackKey: string | null;
+  /** Rating the retained key belongs to; a different rating needs a new key. */
+  feedbackRating: "like" | "dislike" | null;
 }
 
 export type WidgetEvent =
@@ -92,22 +100,29 @@ export type WidgetEvent =
   | { type: "catalog/loaded"; items: CatalogItem[] }
   | { type: "catalog/failed"; error: ErrorView }
   | { type: "selection/set"; selection: RetrievalSelection; scopeRevision?: number }
-  | { type: "selection/incomplete" }
+  | { type: "selection/incomplete"; info?: string }
   | { type: "inference/set"; inference: InferenceSelection; inferenceRevision: number }
   | { type: "inference/select"; inference: InferenceSelection }
   | { type: "request/failed"; error: ErrorView }
+  /** A failure that must survive the next submit (e.g. the profile list). */
+  | { type: "background/failed"; error: ErrorView }
+  /** A submit was refused because a pending scope/model update failed; nothing was sent. */
+  | { type: "send/blocked"; error: ErrorView }
   | { type: "submit/start"; question: string }
   | { type: "session/created"; sessionId: string; scopeRevision: number }
   | { type: "submit/session"; sessionId: string }
   | { type: "submit/accepted"; answerId: string }
   | { type: "stream/event"; event: AnswerEventV2 }
+  /** The event stream ended without a terminal event; the answer stays unknown. */
+  | { type: "stream/ended"; answerId: string }
   | { type: "answer/received"; answer: Answer }
   | { type: "citation/loading"; answerId: string; citationId: string }
   | { type: "citation/loaded"; answerId: string; citationId: string; detail: CitationDetail }
   | { type: "citation/failed"; answerId: string; citationId: string; message: string }
-  | { type: "feedback/loading"; answerId: string; key: string }
+  | { type: "feedback/loading"; answerId: string; key: string; rating: "like" | "dislike" }
   | { type: "feedback/sent"; answerId: string; rating: "like" | "dislike"; feedbackId: string }
-  | { type: "feedback/failed"; answerId: string }
+  /** The key is released only when the rating changed; a same-rating retry replays it. */
+  | { type: "feedback/failed"; answerId: string; key: string; rating: "like" | "dislike" }
   | { type: "history/loaded"; turns: Array<{ answer_id: string; session_id?: string; question: string; answer_text?: string; terminal?: AnswerTerminal }> }
   | { type: "submit/failed"; error: ErrorView };
 
@@ -124,6 +139,7 @@ export function createState(options: { initialSelection?: RetrievalSelection | n
     submitting: false,
     info: null,
     error: null,
+    backgroundError: null,
     answer: null,
     history: [],
   };
@@ -153,9 +169,10 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
         info: state.sessionId ? "已更新会话默认范围，下一轮生效。" : null,
       };
     case "selection/incomplete":
-      return { ...state, info: "请先选择知识库；在选定前，下一次提问仍使用上方显示的范围。" };
+      return { ...state, info: event.info ?? "请先选择知识库；在选定前，下一次提问仍使用上方显示的范围。" };
     case "inference/select":
-      return { ...state, inference: event.inference, error: null, info: null };
+      // Binding a profile proves the load succeeded; clear the background error.
+      return { ...state, inference: event.inference, error: null, info: null, backgroundError: null };
     case "inference/set":
       return {
         ...state,
@@ -165,6 +182,12 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
         info: "已更新会话推理配置，下一轮生效。",
       };
     case "request/failed":
+      return { ...state, info: null, error: event.error };
+    case "background/failed":
+      // Kept until a later successful load clears it: a new submit must not
+      // erase the reason the widget has no configuration.
+      return { ...state, backgroundError: event.error };
+    case "send/blocked":
       return { ...state, info: null, error: event.error };
     case "submit/start":
       return {
@@ -187,6 +210,7 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
           feedback: null,
           feedbackPending: false,
           feedbackKey: null,
+          feedbackRating: null,
         },
       };
     case "session/created":
@@ -194,7 +218,11 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
         ...state,
         sessionId: event.sessionId,
         scopeRevision: event.scopeRevision,
-        inferenceRevision: state.inferenceRevision ?? 1,
+        // Do not assume the server's inference revision is 1: the session
+        // response may carry a different value, and a guessed revision makes the
+        // first inference change fail its CAS. Keep null so the controller reads
+        // the real revision before patching.
+        inferenceRevision: state.inferenceRevision,
       };
     case "submit/accepted":
       return { ...state, answer: state.answer ? { ...state.answer, answerId: event.answerId } : null };
@@ -203,8 +231,34 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
         ...state,
         answer: { ...state.answer, sessionId: event.sessionId },
       } : { ...state, sessionId: event.sessionId };
-    case "stream/event":
-      return applyAnswerEvent(state, event.event);
+    case "stream/event": {
+      const reduced = applyAnswerEvent(state, event.event);
+      if (reduced === state) return state;
+      // A delta or terminal event proves the stream recovered; an earlier
+      // transient stream error must not stay on screen as the answer completes.
+      const eventName = event.event.event;
+      const recovered = eventName === "answer.delta"
+        || eventName === "answer.completed"
+        || eventName === "answer.refused"
+        || eventName === "answer.cancelled";
+      return recovered && reduced.error ? { ...reduced, error: null } : reduced;
+    }
+    case "stream/ended": {
+      // The stream stopped (permanent 4xx, retry budget exhausted or a clean
+      // EOF) without a terminal event. Keeping the turn "pending" forever would
+      // leave the composer disabled, so record the honest unknown state.
+      const current = state.answer?.answerId === event.answerId
+        ? state.answer
+        : state.history.find((answer) => answer.answerId === event.answerId);
+      if (!current || current.status !== "pending") return state;
+      const ended: AnswerState = { ...current, status: "failed", errorCode: "STREAM_DISCONNECTED" };
+      return {
+        ...state,
+        history: [...state.history.filter((answer) => answer.answerId !== event.answerId), ended],
+        answer: state.answer?.answerId === event.answerId ? null : state.answer,
+        submitting: false,
+      };
+    }
     case "answer/received": {
       const answer = state.answer;
       if (!answer || answer.answerId !== event.answer.answer_id || event.answer.status === "pending") return state;
@@ -239,32 +293,56 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
         }),
       }));
     case "feedback/loading":
-      return updateAnswer(state, event.answerId, (answer) => ({ ...answer, feedbackPending: true, feedbackKey: answer.feedbackKey ?? event.key }));
+      // A different rating must get a fresh key: the server compares the request
+      // hash for the same key and answers 409 for a changed rating.
+      return updateAnswer(state, event.answerId, (answer) => ({
+        ...answer,
+        feedbackPending: true,
+        feedbackKey: event.key,
+        feedbackRating: event.rating,
+      }));
     case "feedback/sent":
       return updateAnswer(state, event.answerId, (answer) => ({
         ...answer, feedbackPending: false, feedback: { rating: event.rating, feedbackId: event.feedbackId },
       }));
     case "feedback/failed":
-      return updateAnswer(state, event.answerId, (answer) => ({ ...answer, feedbackPending: false }));
-    case "history/loaded": {
-      const activeIds = new Set(state.answer ? [state.answer.answerId] : []);
-      const turns = event.turns.filter((turn) => !activeIds.has(turn.answer_id)).map((turn) => ({
-        answerId: turn.answer_id,
-        sessionId: turn.session_id ?? state.sessionId ?? "",
-        question: turn.question,
-        sentences: turn.answer_text ? [turn.answer_text] : [],
-        citations: [],
-        status: turn.terminal ?? "completed",
-        refusalReason: null,
-        errorCode: null,
-        incomplete: false,
-        scope: [],
-        inference: null,
-        feedback: null,
+      return updateAnswer(state, event.answerId, (answer) => ({
+        ...answer,
         feedbackPending: false,
-        feedbackKey: null,
-      } satisfies AnswerState));
-      return { ...state, history: turns };
+        // Keep the key only for a retry of the same rating (a true replay); a
+        // different rating needs a new key or the server reports a 409.
+        feedbackKey: answer.feedbackKey === event.key && answer.feedbackRating === event.rating
+          ? answer.feedbackKey
+          : null,
+      }));
+    case "history/loaded": {
+      // Merge, never replace: a history response can arrive after a turn this
+      // widget already completed, and dropping local turns would erase it.
+      const byId = new Map(state.history.map((answer) => [answer.answerId, answer]));
+      for (const turn of event.turns) {
+        if (turn.answer_id === state.answer?.answerId) continue;
+        const prior = byId.get(turn.answer_id);
+        if (prior) continue;
+        byId.set(turn.answer_id, {
+          answerId: turn.answer_id,
+          sessionId: turn.session_id ?? state.sessionId ?? "",
+          question: turn.question,
+          sentences: turn.answer_text ? [turn.answer_text] : [],
+          citations: [],
+          status: turn.terminal ?? "completed",
+          refusalReason: null,
+          errorCode: null,
+          incomplete: false,
+          scope: [],
+          inference: null,
+          feedback: null,
+          feedbackPending: false,
+          feedbackKey: null,
+          feedbackRating: null,
+        } satisfies AnswerState);
+      }
+      const history = [...byId.values()].filter((answer) => answer.answerId !== state.answer?.answerId);
+      return { ...state, history };
     }
     case "submit/failed":
       return {
@@ -463,5 +541,22 @@ export function describeError(error: unknown): ErrorView {
   if (error instanceof TypeError) {
     return { title: "无法连接问答服务", message: error.message, notImplemented: false };
   }
-  return { title: "请求失败", message: String(error), notImplemented: false };
+  return { title: "请求失败", message: safeText(error), notImplemented: false };
+}
+
+/**
+ * Render an unknown thrown value without ever throwing again.
+ *
+ * `String(error)` calls the value's own `toString`, which an arbitrary thrown
+ * object (or a Proxy) may make throw. Error reporting is the last line of
+ * defence, so a failing conversion must degrade to fixed text instead of
+ * crashing the caller's catch block.
+ */
+export function safeText(value: unknown): string {
+  try {
+    const text = String(value);
+    return text.trim() === "" ? "未知错误" : text;
+  } catch {
+    return "未知错误";
+  }
 }

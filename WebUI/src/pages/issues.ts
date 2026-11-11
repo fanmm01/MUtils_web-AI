@@ -36,6 +36,7 @@ export function renderIssuesPage(ctx: PageContext): HTMLElement {
   const detail = h("div", { class: "issue-workspace" });
   let cursor: string | null = null;
   let generation = 0;
+  let detailGeneration = 0;
   const more = button("加载更多", () => void load(false));
   more.hidden = true;
 
@@ -52,7 +53,10 @@ export function renderIssuesPage(ctx: PageContext): HTMLElement {
     const current = ++generation;
     if (reset) {
       cursor = null;
-      if (clearDetail) detail.replaceChildren();
+      if (clearDetail) {
+        detailGeneration += 1;
+        detail.replaceChildren();
+      }
       table.setMessage("正在加载…");
     }
     const query = {
@@ -61,26 +65,40 @@ export function renderIssuesPage(ctx: PageContext): HTMLElement {
       cursor: reset ? undefined : cursor ?? undefined,
     };
     const outcome = await attempt(status, "查询问题", () =>
-      ctx.client.listIssues(query, { signal: ctx.signal }),
+      ctx.client.listIssuesPage(query, { signal: ctx.signal }),
     );
     if (ctx.signal.aborted || current !== generation) return;
     if (!outcome.ok) {
-      table.setMessage(`加载失败：${describeError(outcome.error).title}`, "error");
-      more.hidden = true;
+      // A failed page append keeps what is already on screen and the retry
+      // button; only a failed first load replaces the table.
+      if (reset) table.setMessage(`加载失败：${describeError(outcome.error).title}`, "error");
+      else status.fail("加载更多问题", describeError(outcome.error));
       return;
     }
-    const items = outcome.value ?? [];
+    const items = outcome.value.items ?? [];
     if (reset) table.setRows(items.map(issueRow), "没有符合条件的问题。");
     else table.appendRows(items.map(issueRow));
-    cursor = items.length === PAGE_SIZE ? items.at(-1)?.issue_id ?? null : null;
+    // The server owns the cursor; a full page is not proof of another page.
+    cursor = outcome.value.next_cursor;
     more.hidden = cursor === null;
   }
 
   async function openSelected(issueId: string): Promise<void> {
+    const current = ++detailGeneration;
     detail.replaceChildren(note("正在读取问题和原回答…"));
     const outcome = await attempt(status, "读取问题", () => ctx.client.getIssue(issueId, { signal: ctx.signal }));
-    if (!outcome.ok || ctx.signal.aborted) return;
-    detail.replaceChildren(await issueWorkspace(ctx, outcome.value, status, () => void load(true, false)));
+    // A slower earlier request must not replace the workspace the operator
+    // selected last.
+    if (ctx.signal.aborted || current !== detailGeneration) return;
+    if (!outcome.ok) {
+      // The list status keeps its own message; show the detail failure here.
+      detail.replaceChildren(note(`读取问题失败：${describeError(outcome.error).title}`));
+      return;
+    }
+    const workspace = await issueWorkspace(ctx, outcome.value, () => void load(true, false));
+    if (ctx.signal.aborted || current !== detailGeneration) return;
+    detail.replaceChildren(workspace);
+    workspace.querySelector<HTMLElement>("h3")?.focus();
   }
 
   const filterRow = toolbar(field("状态", filter), button("查询", () => void load(true)));
@@ -93,16 +111,9 @@ export function renderIssuesPage(ctx: PageContext): HTMLElement {
   );
 }
 
-export async function filterIssues(ctx: PageContext, issueStatus: IssueStatus | "", status: StatusArea): Promise<Issue[] | null> {
-  const outcome = await attempt(status, "查询问题", () =>
-    ctx.client.listIssues(issueStatus ? { status: issueStatus, limit: PAGE_SIZE } : { limit: PAGE_SIZE }, { signal: ctx.signal }),
-  );
-  return outcome.ok ? outcome.value : null;
-}
-
 export function openIssue(issue: Issue, slot: HTMLElement): void {
   slot.replaceChildren(
-    h("h3", {}, issue.question),
+    h("h3", { tabindex: "-1" }, issue.question),
     facts([
       ["问题 ID", idText(issue.issue_id)],
       ["来源", issue.source ?? "user_dislike"],
@@ -120,10 +131,38 @@ export function openIssue(issue: Issue, slot: HTMLElement): void {
   );
 }
 
+/** The audit facts alone; used when the original answer cannot be read. */
+function overviewFor(issue: Issue): HTMLElement {
+  const box = h("div", {});
+  openIssue(issue, box);
+  return box;
+}
+
+/** Walk every page of the KB catalog so a later page's base stays selectable. */
+async function allCatalogItems(
+  ctx: PageContext,
+  status: StatusArea,
+  label: string,
+): Promise<Array<{ kb_id: string; name: string }>> {
+  const items: Array<{ kb_id: string; name: string }> = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const outcome = await attempt(status, label, () =>
+      ctx.client.getKnowledgeCatalog({
+        signal: ctx.signal,
+        ...(cursor ? { query: { cursor } } : {}),
+      }));
+    if (!outcome.ok) break;
+    for (const item of outcome.value.items ?? []) items.push({ kb_id: item.kb_id, name: item.name });
+    cursor = outcome.value.next_cursor ?? undefined;
+    if (!cursor) break;
+  }
+  return items;
+}
+
 async function issueWorkspace(
   ctx: PageContext,
   initial: Issue,
-  status: StatusArea,
   refreshList: () => void,
 ): Promise<HTMLElement> {
   let issue = initial;
@@ -132,13 +171,24 @@ async function issueWorkspace(
   let retestAnswerId: string | null = issue.retest_answer_id ?? null;
   let createdVersionId: string | null = null;
   let createdRevisionId: string | null = null;
+  /** KB and content kind the current draft was created under; publishing must use them, not a changed selector. */
+  let createdKbId: string | null = null;
+  let createdKind: "qa" | "document" | null = null;
   const answerSlot = h("div", {});
-  const historyStatus = createStatusArea();
+  // One status for this workspaces's own loads. The page-level status belongs to
+  // the issue list; sharing it would move the list's live region into this pane.
+  const workspaceStatus = createStatusArea();
   const workflowStatus = createStatusArea();
   workflowStatus.element.dataset.role = "workflow-status";
   const sourceSlot = h("div", {});
-  const sourceLoad = await attempt(status, "读取原回答", () => ctx.client.getAnswer(issue.answer_id, { signal: ctx.signal }));
-  if (!sourceLoad.ok) return h("article", { class: "editor", "data-issue-workspace": issue.issue_id }, h("h3", {}, issue.question), status.element);
+  const sourceLoad = await attempt(workspaceStatus, "读取原回答", () => ctx.client.getAnswer(issue.answer_id, { signal: ctx.signal }));
+  if (!sourceLoad.ok) {
+    return h("article", { class: "editor", "data-issue-workspace": issue.issue_id },
+      h("h3", { tabindex: "-1" }, issue.question),
+      note("原回答无法读取；问题本身的审计信息仍根据服务端返回显示。"),
+      overviewFor(issue),
+      workspaceStatus.element);
+  }
   const original = sourceLoad.value;
   // Refused answers keep their scope when selection resolved; evidential
   // refusals do too. Only the unresolved-selection branch has no scope, and it
@@ -151,16 +201,14 @@ async function issueWorkspace(
   const targetSelect = h("select", { name: "supplement_kb" });
   const targetOptions: Array<{ kb_id: string; version_id: string }> = [];
   if (catalogFallback) {
-    const catalog = await attempt(status, "读取知识库目录", () => ctx.client.getKnowledgeCatalog({ signal: ctx.signal }));
-    if (catalog.ok) {
-      for (const item of catalog.value.items ?? []) {
-        targetOptions.push({ kb_id: item.kb_id, version_id: "" });
-        targetSelect.append(h("option", { value: item.kb_id }, item.name));
-      }
+    const catalog = await allCatalogItems(ctx, workspaceStatus, "读取知识库目录");
+    for (const item of catalog) {
+      targetOptions.push({ kb_id: item.kb_id, version_id: "" });
+      targetSelect.append(h("option", { value: item.kb_id }, item.name));
     }
   } else {
     for (const target of allowedTargets) {
-      const kb = await attempt(status, "读取原知识库", () => ctx.client.getKB(target.kb_id, { signal: ctx.signal }));
+      const kb = await attempt(workspaceStatus, "读取原知识库", () => ctx.client.getKB(target.kb_id, { signal: ctx.signal }));
       targetOptions.push(target);
       targetSelect.append(h("option", { value: target.kb_id }, kb.ok ? kb.value.name : target.kb_id));
     }
@@ -168,7 +216,7 @@ async function issueWorkspace(
   const overview = h("div", {});
   openIssue(issue, overview);
   const profileSelect = h("select", { name: "retest_profile" }, h("option", { value: "" }, "（选择本地推理配置）"));
-  const profileResult = await attempt(status, "读取复测配置", () => ctx.client.listProfiles({ signal: ctx.signal }));
+  const profileResult = await attempt(workspaceStatus, "读取复测配置", () => ctx.client.listProfiles({ signal: ctx.signal }));
   if (profileResult.ok) {
     for (const profile of profileResult.value.items ?? []) {
       profileSelect.append(h("option", { value: profile.profile_id }, `${profile.profile_id} @ ${profile.revision}`));
@@ -221,31 +269,44 @@ async function issueWorkspace(
       supplementStatus.done("原回答没有可授权补充的已解析知识库范围。");
       return;
     }
+    const contentKind = kind.value === "qa" ? "qa" : "document";
     supplementPending = true;
     createButton.disabled = true;
     try {
       const created = await attempt(supplementStatus, "创建补充内容", async () => {
-        if (kind.value === "qa") {
+        if (contentKind === "qa") {
           if (!qaAnswer.value.trim()) throw new Error("请填写补充答案。");
           return ctx.client.createQA(kbId, { kb_id: kbId, question: issue.question, answer: qaAnswer.value.trim() }, { signal: ctx.signal });
         }
         if (!documentTitle.value.trim() || !documentText.value.trim()) throw new Error("请填写文档标题和正文。");
         return ctx.client.createDocument(kbId, { kb_id: kbId, title: documentTitle.value.trim(), text: documentText.value.trim() }, { signal: ctx.signal });
       });
-      if (!created.ok) return;
+      if (!created.ok) {
+        // A failed attempt must stay retryable.
+        createButton.disabled = false;
+        return;
+      }
       const receipt = created.value;
       if (!receipt.version_id || !receipt.document_id) {
         supplementStatus.done("服务端未返回可发布的结果版本；不会伪报已发布。");
+        createButton.disabled = false;
         return;
       }
-      const revision = kind.value === "qa"
+      // The revision is read with the kind and id the content was created with;
+      // a later change of the form must not redirect this read.
+      const revision = contentKind === "qa"
         ? await attempt(supplementStatus, "读取问答修订", () => ctx.client.getQA(receipt.document_id as string, { signal: ctx.signal }))
         : await attempt(supplementStatus, "读取文档修订", () => ctx.client.getDocument(receipt.document_id as string, undefined, { signal: ctx.signal }));
-      if (!revision.ok) return;
-      createdRevisionId = kind.value === "qa"
+      if (!revision.ok) {
+        createButton.disabled = false;
+        return;
+      }
+      createdRevisionId = contentKind === "qa"
         ? (revision.value as { revision_id: string }).revision_id
         : (revision.value as { revision: { revision_id: string } }).revision.revision_id;
       createdVersionId = receipt.version_id;
+      createdKbId = kbId;
+      createdKind = contentKind;
       publishButton.disabled = false;
       createButton.disabled = true;
       supplementStatus.done(`补充内容已保存为修订 ${createdRevisionId}；版本 ${createdVersionId} 尚未发布。`);
@@ -256,7 +317,9 @@ async function issueWorkspace(
 
   async function publishSupplement(): Promise<void> {
     if (supplementPending || !createdVersionId || !createdRevisionId) return;
-    const kbId = targetSelect.value;
+    // Publish the KB the draft was created under, not whatever the selector
+    // shows now: comparing another base's active version would be a false 409.
+    const kbId = createdKbId ?? targetSelect.value;
     supplementPending = true;
     publishButton.disabled = true;
     try {
@@ -273,6 +336,10 @@ async function issueWorkspace(
       if (!listed.ok) return;
       if (listed.value.state !== "published") {
         supplementStatus.done("服务端尚未确认版本已发布；不会开放复测。");
+        return;
+      }
+      if (listed.value.kb_id !== createdKbId) {
+        supplementStatus.done("服务端返回的版本不属于创建补充内容的知识库；不会把复测指向它。");
         return;
       }
       linkedVersionId = listed.value.version_id;
@@ -292,7 +359,12 @@ async function issueWorkspace(
     if (!linkedVersionId || !linkedRevisionId || !profileSelect.value) return;
     retestButton.disabled = true;
     answerSlot.replaceChildren(note("已受理复测，等待回答事件…"));
-    const selection: RetrievalSelection = { mode: "explicit", targets: [{ kb_id: targetSelect.value, version_id: linkedVersionId }] };
+    // Retest the knowledge base the supplement was published to, not whatever
+    // the selector shows now.
+    const selection: RetrievalSelection = {
+      mode: "explicit",
+      targets: [{ kb_id: createdKbId ?? targetSelect.value, version_id: linkedVersionId }],
+    };
     const outcome = await attempt(workflowStatus, "提交复测", () => ctx.client.retestIssue(
       issue.issue_id,
       {
@@ -305,7 +377,7 @@ async function issueWorkspace(
     if (!outcome.ok) { retestButton.disabled = false; return; }
     retestAnswerId = outcome.value.handle?.answer_id ?? outcome.value.answer?.answer_id ?? null;
     if (!retestAnswerId) {
-      status.done("服务端没有返回复测回答 ID。", answerSlot);
+      workspaceStatus.done("服务端没有返回复测回答 ID。", answerSlot);
       retestButton.disabled = false;
       return;
     }
@@ -319,11 +391,17 @@ async function issueWorkspace(
       ? outcome.value.answer
       : await streamRetest(ctx, retestAnswerId, answerSlot, workflowStatus);
     if (retested) {
+      const outcome = retested.status ?? "未知";
       answerSlot.replaceChildren(
-        h("h4", {}, `复测结果：${retested.status ?? "未知"}`),
+        h("h4", {}, `复测结果：${outcome}`),
         retested.text ? h("p", {}, retested.text) : note("复测未返回文本，请检查终态和引用。"),
         facts([["复测回答", idText(retested.answer_id)], ["引用数", String(retested.citations?.length ?? 0)]]),
       );
+      // The server records the retest even when it refused or failed; say so
+      // rather than implying the retest proved the supplement works.
+      if (outcome !== "completed") {
+        answerSlot.append(note(`复测终态为 ${outcome}，不能视为补充内容已验证；仍可按服务端记录保存解决结论，但请在说明中写明原因。`));
+      }
     }
     resolveButton.disabled = !linkedVersionId || !retestAnswerId;
     retestButton.disabled = false;
@@ -366,8 +444,16 @@ async function issueWorkspace(
     field("复测推理配置", profileSelect), toolbar(retestButton), answerSlot,
     field("解决说明", resolutionNote), toolbar(resolveButton), workflowStatus.element,
   );
-  if (catalogFallback) actionRows.prepend(note("原回答没有固定的检索范围（例如选库未解析而拒答）。可选择知识库补充，但服务端会按原提问的显式范围做最终鉴权；不在原请求范围内的库会被拒绝。"));
-  else if (allowedTargets.length === 0) actionRows.prepend(note("原回答没有可授权补充的已解析知识库范围。"));
+  // Two different empty-scope cases: the answer pinned no scope and the catalog
+  // offered no base (nothing can be linked), versus no scope but a usable
+  // catalog (the operator may pick one and the server still enforces the
+  // original request scope). The old `else if` could never run because
+  // catalogFallback is exactly `allowedTargets.length === 0`.
+  if (allowedTargets.length === 0 && targetOptions.length === 0) {
+    actionRows.prepend(note("原回答没有可授权补充的已解析知识库范围，知识库目录也没有可选的目标。"));
+  } else if (catalogFallback) {
+    actionRows.prepend(note("原回答没有固定的检索范围（例如选库未解析而拒答）。可选择知识库补充，但服务端会按原提问的显式范围做最终鉴权；不在原请求范围内的库会被拒绝。"));
+  }
   if (!profileResult.ok || (profileResult.ok && (profileResult.value.items ?? []).length === 0)) {
     actionRows.prepend(note("复测需要服务端可用的本地推理配置；无配置时服务端会返回 PROVIDER_UNAVAILABLE。"));
   }
@@ -380,7 +466,7 @@ async function issueWorkspace(
     resolveButton.disabled = true;
   }
   return h("article", { class: "editor", "data-issue-workspace": issue.issue_id },
-    overview, sourceSlot, historyStatus.element, actionRows, status.element);
+    overview, sourceSlot, workspaceStatus.element, actionRows);
 }
 
 async function streamRetest(
@@ -393,6 +479,10 @@ async function streamRetest(
   const outcome = await attempt(status, "接收复测事件", () => subscribeAnswer(ctx.client, answerId, {
     signal: ctx.signal,
     reconnect: true,
+    // A stream that keeps ending without a terminal event must give up and let
+    // the getAnswer fallback below run; otherwise the retest button stays
+    // disabled forever (the operator sees a spinner that never resolves).
+    maxRetries: 3,
     onEvent: (event) => {
       if (!("answer_id" in event) || event.answer_id !== answerId) return;
       const answerEvent = event as AnswerEventV2;

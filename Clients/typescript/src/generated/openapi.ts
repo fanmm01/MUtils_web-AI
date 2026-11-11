@@ -1100,6 +1100,7 @@ export interface components {
             /** Requested Selection */
             requested_selection?: (components["schemas"]["ExplicitSelection"] | components["schemas"]["AutoSelection"]) | null;
             resolved_scope?: components["schemas"]["ResolvedScope"] | null;
+            retrieval_receipt?: components["schemas"]["RetrievalReceipt"] | null;
             selection_result?: components["schemas"]["SelectionResult"] | null;
             /** Session Id */
             session_id: string;
@@ -1628,6 +1629,11 @@ export interface components {
             selection?: components["schemas"]["Selection"];
             /** Source Id */
             source_id: string;
+            /**
+             * Stage
+             * @default false
+             */
+            stage?: boolean;
         };
         /**
          * ImportResolution
@@ -2168,6 +2174,8 @@ export interface components {
             installed?: components["schemas"]["Presence"];
             /** @default unknown */
             loaded?: components["schemas"]["Presence"];
+            /** Locally Adapted Roles */
+            locally_adapted_roles?: components["schemas"]["ModelRole"][];
             /** Model Id */
             model_id: string;
             /** Parameters */
@@ -2268,6 +2276,11 @@ export interface components {
             /** Relative Path */
             relative_path?: string | null;
             /**
+             * Stage
+             * @default false
+             */
+            stage?: boolean;
+            /**
              * Text
              * @default
              */
@@ -2303,6 +2316,11 @@ export interface components {
             kb_id: string;
             /** Question */
             question: string;
+            /**
+             * Stage
+             * @default false
+             */
+            stage?: boolean;
         };
         /** QAPair */
         QAPair: {
@@ -2381,6 +2399,56 @@ export interface components {
             inference?: components["schemas"]["InferenceSelection"] | null;
             /** Selection */
             selection?: (components["schemas"]["ExplicitSelection"] | components["schemas"]["AutoSelection"]) | null;
+        };
+        /**
+         * RetrievalConfig
+         * @description The retrieval configuration a receipt claims actually ran.
+         *
+         *     Deliberately explicit rather than a free-form dict: an evaluator can
+         *     recompute :meth:`fingerprint` and a caller cannot smuggle a path, endpoint or
+         *     credential into the hashed payload.
+         */
+        RetrievalConfig: {
+            /** Embedding Fingerprints */
+            embedding_fingerprints?: string[];
+            /** Keyword Profile */
+            keyword_profile: string;
+            /** Probe Budget */
+            probe_budget: number;
+            /**
+             * Rerank Enabled
+             * @default false
+             */
+            rerank_enabled?: boolean;
+            /** Rerank Model Digest */
+            rerank_model_digest?: string | null;
+            /** Top K */
+            top_k: number;
+        };
+        /**
+         * RetrievalReceipt
+         * @description Server-computed record of the retrieval arm that ran for one call.
+         *
+         *     This is *declarative evidence*, not proof of execution: a report may use it
+         *     only together with observable facts (scope vector refs, binding roles). The
+         *     DTO validates that the claim is self-consistent; it cannot validate the core.
+         */
+        RetrievalReceipt: {
+            config: components["schemas"]["RetrievalConfig"];
+            /** Config Hash */
+            config_hash: string;
+            /**
+             * Effective Mode
+             * @enum {string}
+             */
+            effective_mode: "keyword" | "vector" | "fusion" | "fusion_rerank";
+            /**
+             * Issued At
+             * Format: date-time
+             */
+            issued_at?: string;
+            /** Receipt Id */
+            receipt_id: string;
         };
         /** Revision */
         Revision: {
@@ -2502,6 +2570,7 @@ export interface components {
             /** Hits */
             hits?: components["schemas"]["Hit"][];
             resolved_scope?: components["schemas"]["ResolvedScope"] | null;
+            retrieval_receipt?: components["schemas"]["RetrievalReceipt"] | null;
             selection_result: components["schemas"]["SelectionResult"];
         };
         /**
@@ -2923,6 +2992,8 @@ export type Readiness = components['schemas']['Readiness'];
 export type ResolveImportConflicts = components['schemas']['ResolveImportConflicts'];
 export type ResolvedScope = components['schemas']['ResolvedScope'];
 export type RetestRequest = components['schemas']['RetestRequest'];
+export type RetrievalConfig = components['schemas']['RetrievalConfig'];
+export type RetrievalReceipt = components['schemas']['RetrievalReceipt'];
 export type Revision = components['schemas']['Revision'];
 export type RoleBinding = components['schemas']['RoleBinding'];
 export type RollbackRequest = components['schemas']['RollbackRequest'];
@@ -5226,7 +5297,9 @@ export interface operations {
     retest_issue_v1_issues__issue_id__retest_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 issue_id: string;
             };
@@ -10818,6 +10891,7 @@ export interface operations {
         parameters: {
             query?: {
                 mode?: "merge" | "mirror";
+                stage?: boolean;
             };
             header?: never;
             path: {

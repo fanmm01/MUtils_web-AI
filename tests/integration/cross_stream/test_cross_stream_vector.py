@@ -141,7 +141,7 @@ async def test_vector_snapshot_is_available_to_answer_retrieval(tmp_path: Path) 
             Revision(
                 revision_id="rev-vector",
                 document_id="doc-vector",
-                normalized_text="下载安装包并运行安装程序。",
+                normalized_text="安装步骤：下载安装包并运行安装程序。",
             ),
             None,
             kb_id=kb.kb_id,

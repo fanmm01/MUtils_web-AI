@@ -580,34 +580,59 @@ class IndexBuilder:
                     ]
                 else:
                     kept = chunks
-                from qa_contracts.ports import VectorIndexBatch, VectorIndexRow
-
-                vector_ref = await self._vector_writer.build(
-                    VectorIndexBatch(
-                        kb_id=request.kb_id,
-                        version_id=version_id,
-                        profile=profile,
-                        rows=[
-                            VectorIndexRow(
-                                kb_id=chunk.kb_id,
-                                version_id=chunk.version_id,
-                                vector=vector,
-                                chunk_id=chunk.chunk_id,
-                                revision_id=chunk.revision_id,
-                                content_hash=chunk.content_hash,
-                            )
-                            for chunk, vector in zip(kept, vectors, strict=True)
-                        ],
+                if not kept:
+                    # Every input was isolated as unembeddable. Building an
+                    # empty VectorIndexBatch is invalid (the port requires one
+                    # row per chunk) and would abort the whole import; keep the
+                    # keyword index and record an explicit vector-absent
+                    # snapshot instead. Systemic failures still propagate above.
+                    outcome.diagnostics.append(
+                        JobFileDiagnostic(
+                            relative_path="snapshot",
+                            status="skipped",
+                            message=(
+                                "no chunk could be embedded; the snapshot keeps"
+                                " keyword search only (vector index absent)"
+                            ),
+                        )
                     )
-                )
-                snapshot = snapshot.model_copy(
-                    update={
-                        "vector_index": "present",
-                        "vector_index_ref": vector_ref,
-                        "embedding_profile": profile.profile_key,
-                        "embedding_fingerprint": profile,
-                    }
-                )
+                    snapshot = snapshot.model_copy(
+                        update={
+                            "vector_index": "absent",
+                            "vector_index_ref": None,
+                            "embedding_profile": None,
+                            "embedding_fingerprint": None,
+                        }
+                    )
+                else:
+                    from qa_contracts.ports import VectorIndexBatch, VectorIndexRow
+
+                    vector_ref = await self._vector_writer.build(
+                        VectorIndexBatch(
+                            kb_id=request.kb_id,
+                            version_id=version_id,
+                            profile=profile,
+                            rows=[
+                                VectorIndexRow(
+                                    kb_id=chunk.kb_id,
+                                    version_id=chunk.version_id,
+                                    vector=vector,
+                                    chunk_id=chunk.chunk_id,
+                                    revision_id=chunk.revision_id,
+                                    content_hash=chunk.content_hash,
+                                )
+                                for chunk, vector in zip(kept, vectors, strict=True)
+                            ],
+                        )
+                    )
+                    snapshot = snapshot.model_copy(
+                        update={
+                            "vector_index": "present",
+                            "vector_index_ref": vector_ref,
+                            "embedding_profile": profile.profile_key,
+                            "embedding_fingerprint": profile,
+                        }
+                    )
             report = self.validate(snapshot)
             if not report.ok:
                 await self._files.discard(handle)

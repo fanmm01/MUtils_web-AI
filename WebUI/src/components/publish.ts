@@ -40,7 +40,17 @@ export function publishPanel(ctx: PageContext, kbc: KBContext, versionId: string
   void kbc.refresh().then((kb) => {
     if (ctx.signal.aborted) return;
     if (kb?.active_version_id === versionId) {
-      element.replaceChildren(note(`版本 ${versionId} 已经是活动版本：内容没有变化，未产生新版本。`));
+      // Two legitimate reasons: the edit produced no content change, or the
+      // server already published the rebuilt snapshot (plan §3.2.1). Claiming
+      // "no new version was produced" would be false in the second case, and the
+      // operator still needs the version id to verify what was published.
+      element.replaceChildren(
+        facts([["结果版本", idText(versionId)]]),
+        note(
+          `版本 ${versionId} 已是活动版本：内容无需再次发布。若这来自一次内容修改，说明服务端已自动发布该修订；` +
+          "可用“版本”页的差异对比核对它是否包含本次修改。",
+        ),
+      );
       return;
     }
     element.replaceChildren(

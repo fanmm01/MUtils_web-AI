@@ -238,3 +238,155 @@ async def test_unembeddable_chunk_keeps_keyword_coverage_and_is_reported(
         assert "keyword search still covers" in skipped[0].message
     finally:
         await store.close()
+
+
+class FullyRejectingEmbedder(FakeEmbedder):
+    """Rejects every input the way a local runtime does for non-finite vectors."""
+
+    async def embed_partial(self, texts, profile, binding):
+        self.calls.append((tuple(texts), profile.fingerprint(), binding.role))
+        return [], list(range(len(texts)))
+
+
+class SystemicFailureEmbedder(FakeEmbedder):
+    """A transport outage must not be mistaken for unembeddable text."""
+
+    async def embed_partial(self, texts, profile, binding):
+        from qa_contracts.errors import ProviderUnavailable
+
+        raise ProviderUnavailable("embedding runtime is down")
+
+
+@pytest.mark.asyncio
+async def test_every_rejected_vector_keeps_a_legal_keyword_only_snapshot(
+    tmp_path: Path,
+) -> None:
+    """A fully rejected embedding batch must not build an empty vector batch."""
+    database = tmp_path / "var" / "qa.sqlite3"
+    creating = SQLiteStore(database)
+    await creating.migrate("head")
+    await creating.close()
+    store = SQLiteStore(database)
+    await store.open()
+    try:
+        knowledge = SQLiteKnowledgeRepository(store)
+        sources = SQLiteSourceRepository(store)
+        content = SQLiteContentRepository(store)
+        snapshots = SQLiteSnapshotRepository(store)
+        files = FileSnapshotStore(tmp_path / "var" / "snapshots")
+        index_root = tmp_path / "var" / "indexes"
+        profile = _profile()
+        binding = RoleBinding(
+            role=ModelRole.EMBEDDER,
+            policy=InferencePolicy.LOCAL_ONLY,
+            identity=profile.identity,
+            location=ExecutionLocation.LOCAL,
+            runtime_target_id="local",
+        )
+        kb = await KBService(knowledge=knowledge).create(CreateKB(name="全拒向量"))
+        await content.append_revision(
+            "doc-full",
+            Revision(
+                revision_id="rev-full",
+                document_id="doc-full",
+                normalized_text="第一段文本。\n\n第二段文本。",
+            ),
+            None,
+            kb_id=kb.kb_id,
+            title="全拒文档",
+        )
+        builder = IndexBuilder(
+            knowledge=knowledge,
+            sources=sources,
+            content=content,
+            snapshots=snapshots,
+            files=files,
+            parser=ParserRegistry(),
+            splitter=Chunker(),
+            keyword_writer=BM25Index(index_root),
+            chunk_profile=ChunkProfile(target_tokens=3, overlap_tokens=1),
+            store=store,
+            vector_writer=DenseIndex(index_root),
+            embedder=FullyRejectingEmbedder(),
+            embedding_profile=profile,
+            embedding_binding=binding,
+        )
+
+        outcome = await builder.build(BuildRequest(kb_id=kb.kb_id))
+
+        assert outcome.failed is False, outcome.reason
+        snapshot = outcome.snapshot
+        assert snapshot is not None
+        assert snapshot.vector_index == "absent"
+        assert snapshot.vector_index_ref is None
+        assert snapshot.embedding_fingerprint is None
+        # The keyword index remains what makes the text searchable.
+        assert snapshot.keyword_index_ref
+        messages = [item.message for item in outcome.diagnostics]
+        assert any("keyword search only" in message for message in messages), messages
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_systemic_embedding_failure_still_fails_the_build(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "var" / "qa.sqlite3"
+    creating = SQLiteStore(database)
+    await creating.migrate("head")
+    await creating.close()
+    store = SQLiteStore(database)
+    await store.open()
+    try:
+        knowledge = SQLiteKnowledgeRepository(store)
+        sources = SQLiteSourceRepository(store)
+        content = SQLiteContentRepository(store)
+        snapshots = SQLiteSnapshotRepository(store)
+        files = FileSnapshotStore(tmp_path / "var" / "snapshots")
+        profile = _profile()
+        binding = RoleBinding(
+            role=ModelRole.EMBEDDER,
+            policy=InferencePolicy.LOCAL_ONLY,
+            identity=profile.identity,
+            location=ExecutionLocation.LOCAL,
+            runtime_target_id="local",
+        )
+        kb = await KBService(knowledge=knowledge).create(CreateKB(name="系统故障"))
+        await content.append_revision(
+            "doc-down",
+            Revision(
+                revision_id="rev-down",
+                document_id="doc-down",
+                normalized_text="系统故障时不应生成快照。",
+            ),
+            None,
+            kb_id=kb.kb_id,
+            title="故障文档",
+        )
+        builder = IndexBuilder(
+            knowledge=knowledge,
+            sources=sources,
+            content=content,
+            snapshots=snapshots,
+            files=files,
+            parser=ParserRegistry(),
+            splitter=Chunker(),
+            keyword_writer=BM25Index(tmp_path / "var" / "indexes"),
+            chunk_profile=ChunkProfile(target_tokens=3, overlap_tokens=1),
+            store=store,
+            vector_writer=DenseIndex(tmp_path / "var" / "indexes"),
+            embedder=SystemicFailureEmbedder(),
+            embedding_profile=profile,
+            embedding_binding=binding,
+        )
+
+        from qa_contracts.errors import ProviderUnavailable
+
+        # A transport/guard outage is not "unembeddable text": it propagates so
+        # the job fails instead of publishing a half-claimed snapshot.
+        with pytest.raises(ProviderUnavailable, match="embedding runtime is down"):
+            await builder.build(BuildRequest(kb_id=kb.kb_id))
+        assert await snapshots.list(kb.kb_id) == []
+    finally:
+        await store.close()

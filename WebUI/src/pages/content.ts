@@ -235,6 +235,13 @@ export async function saveDocument(
     if (isConflict(outcome.error)) conflictHint(status, "文档已被其他操作修改。", reload);
     return null;
   }
+  // A 2xx without a receipt is not a saved document: report it instead of
+  // dereferencing null (the SDK types the success body as required, but a proxy
+  // or a contract drift can still deliver an empty body).
+  if (!outcome.value) {
+    status.done("服务端返回了成功状态，但没有返回变更回执；无法确认修改是否生效。");
+    return null;
+  }
   showReceipt(ctx, kbc, status, detail ? "已保存为新修订。" : "已新建文档。", outcome.value);
   return outcome.value;
 }
@@ -262,14 +269,22 @@ export async function deleteDocument(
 
 /** Repeat what the server's ChangeReceipt says about when a change takes effect. */
 function showReceipt(ctx: PageContext, kbc: KBContext, status: StatusArea, lead: string, receipt: ChangeReceipt): void {
+  // The SDK types a success body as required, but an empty body from a proxy or
+  // a contract drift must not crash the page: say the receipt is missing.
+  if (!receipt) {
+    status.done(`${lead}服务端返回了成功状态，但没有返回变更回执；无法确认修改是否生效。`);
+    return;
+  }
   if (receipt.job_id) {
     const card = watchJob(ctx.client, receipt.job_id, { title: "构建任务", signal: ctx.signal, pollMs: ctx.jobPollMs });
     status.ok(`${lead}服务端已创建构建任务；任务完成并发布新版本后，修改才会进入问答。`, card.element);
     return;
   }
   if (receipt.version_id) {
-    // The P2 server rebuilds the whole base synchronously into a ready, unpublished version.
-    status.ok(`${lead}服务端已据此构建新版本；发布之前问答仍使用当前活动版本。`, publishPanel(ctx, kbc, receipt.version_id));
+    // The server rebuilds the whole base synchronously. Depending on the
+    // deployment it either publishes that snapshot itself (§3.2.1) or leaves it
+    // READY for this panel; the panel reads the active version and says which.
+    status.ok(`${lead}服务端已据此构建新版本；是否已进入问答以服务端活动版本为准。`, publishPanel(ctx, kbc, receipt.version_id));
     return;
   }
   if (receipt.requires_publish ?? true) {

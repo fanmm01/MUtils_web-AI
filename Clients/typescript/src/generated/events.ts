@@ -148,6 +148,8 @@ export interface components {
             /** @default null */
             resolved_scope?: components["schemas"]["AnswerEventV2_ResolvedScope"] | null;
             /** @default null */
+            retrieval_receipt?: components["schemas"]["AnswerEventV2_RetrievalReceipt"] | null;
+            /** @default null */
             selection_result?: components["schemas"]["AnswerEventV2_SelectionResult"] | null;
             /** Session Id */
             session_id: string;
@@ -779,6 +781,59 @@ export interface components {
              */
             timestamp?: string;
         };
+        /**
+         * RetrievalConfig
+         * @description The retrieval configuration a receipt claims actually ran.
+         *
+         *     Deliberately explicit rather than a free-form dict: an evaluator can
+         *     recompute :meth:`fingerprint` and a caller cannot smuggle a path, endpoint or
+         *     credential into the hashed payload.
+         */
+        AnswerEventV2_RetrievalConfig: {
+            /** Embedding Fingerprints */
+            embedding_fingerprints?: string[];
+            /** Keyword Profile */
+            keyword_profile: string;
+            /** Probe Budget */
+            probe_budget: number;
+            /**
+             * Rerank Enabled
+             * @default false
+             */
+            rerank_enabled?: boolean;
+            /**
+             * Rerank Model Digest
+             * @default null
+             */
+            rerank_model_digest?: string | null;
+            /** Top K */
+            top_k: number;
+        };
+        /**
+         * RetrievalReceipt
+         * @description Server-computed record of the retrieval arm that ran for one call.
+         *
+         *     This is *declarative evidence*, not proof of execution: a report may use it
+         *     only together with observable facts (scope vector refs, binding roles). The
+         *     DTO validates that the claim is self-consistent; it cannot validate the core.
+         */
+        AnswerEventV2_RetrievalReceipt: {
+            config: components["schemas"]["AnswerEventV2_RetrievalConfig"];
+            /** Config Hash */
+            config_hash: string;
+            /**
+             * Effective Mode
+             * @enum {string}
+             */
+            effective_mode: "keyword" | "vector" | "fusion" | "fusion_rerank";
+            /**
+             * Issued At
+             * Format: date-time
+             */
+            issued_at?: string;
+            /** Receipt Id */
+            receipt_id: string;
+        };
         /** RoleBinding */
         AnswerEventV2_RoleBinding: {
             /**
@@ -967,6 +1022,8 @@ export type AnswerEventV2_PinnedKBTarget = components['schemas']['AnswerEventV2_
 export type AnswerEventV2_ResolvedScope = components['schemas']['AnswerEventV2_ResolvedScope'];
 export type AnswerEventV2_RetrievalCompletedData = components['schemas']['AnswerEventV2_RetrievalCompletedData'];
 export type AnswerEventV2_RetrievalCompletedV2 = components['schemas']['AnswerEventV2_RetrievalCompletedV2'];
+export type AnswerEventV2_RetrievalConfig = components['schemas']['AnswerEventV2_RetrievalConfig'];
+export type AnswerEventV2_RetrievalReceipt = components['schemas']['AnswerEventV2_RetrievalReceipt'];
 export type AnswerEventV2_RoleBinding = components['schemas']['AnswerEventV2_RoleBinding'];
 export type AnswerEventV2_SelectionResolvedData = components['schemas']['AnswerEventV2_SelectionResolvedData'];
 export type AnswerEventV2_SelectionResolvedV2 = components['schemas']['AnswerEventV2_SelectionResolvedV2'];

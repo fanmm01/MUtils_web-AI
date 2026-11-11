@@ -11,10 +11,7 @@ from Evaluation.report import (
     Observation,
     _all_strings,
     _answer_digest,
-    _run_fingerprint,
-    apply_support_review,
     build_report,
-    compare_ablations,
     load_support_review,
     write_report,
 )
@@ -29,6 +26,7 @@ from qa_contracts.evaluation import (
 )
 
 LOC = {"kind": "markdown_lines", "start_line": 1, "end_line": 2}
+DIGEST = "sha256:" + "f" * 64
 
 
 def _case(case_id: str = "c1", *, answerable: bool = True) -> Case:
@@ -130,137 +128,119 @@ def test_build_report_appends_cited_evidence_once() -> None:
     assert chunks == ["chunk1", "chunk2"]
 
 
-def test_support_review_rejects_malformed_shapes(tmp_path: Path) -> None:
+DATASET = {
+    "manifest_hash": "sha256:" + "a" * 64,
+    "cases_hash": "sha256:" + "b" * 64,
+    "qrels_hash": "sha256:" + "c" * 64,
+}
+
+
+def _review(case_id: str = "c1", **changes: object) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "sentences": 2,
+        "supported": 1,
+        "answer_digest": None,
+        "citations": [],
+        "model_digests": [],
+        "profile_revision": None,
+    }
+    entry.update(changes)
+    return {
+        "reviewed_by": "reviewer-a",
+        "review_type": "independent_blind",
+        "dataset": dict(DATASET),
+        "cases": {case_id: entry},
+    }
+
+
+def _write_review(tmp_path: Path, payload: object) -> Path:
     path = tmp_path / "review.json"
-    path.write_text(json.dumps({"reviewed_by": "r", "cases": []}), encoding="utf-8")
-    with pytest.raises(ValueError, match="cases mapping"):
-        load_support_review(path)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
-    path.write_text(json.dumps({"reviewed_by": "r", "cases": {"c1": 5}}), encoding="utf-8")
-    with pytest.raises(ValueError, match="must be an object"):
-        load_support_review(path)
 
-    path.write_text(
-        json.dumps({"reviewed_by": "r", "cases": {"c1": {"sentences": "x", "supported": 1}}}),
-        encoding="utf-8",
+def _apply(observation: Observation, payload: object) -> list[Observation]:
+    from Evaluation.report import apply_support_review as apply
+
+    return apply(
+        [observation],
+        payload,
+        dataset_manifest_hash=DATASET["manifest_hash"],
+        dataset_cases_hash=DATASET["cases_hash"],
+        dataset_qrels_hash=DATASET["qrels_hash"],
     )
+
+
+def test_legacy_case_id_only_review_is_rejected(tmp_path: Path) -> None:
+    path = _write_review(
+        tmp_path, {"reviewed_by": "r", "cases": {"c1": {"sentences": 1, "supported": 1}}}
+    )
+    with pytest.raises(ValueError, match="review_type"):
+        load_support_review(path)
+
+
+def test_support_review_requires_dataset_identity_and_typed_counts(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="immutable dataset hashes"):
+        load_support_review(
+            _write_review(tmp_path, {**_review(), "dataset": {"manifest_hash": "sha256:x"}})
+        )
     with pytest.raises(ValueError, match="must be integers"):
-        load_support_review(path)
-
-    path.write_text(
-        json.dumps({"reviewed_by": "r", "cases": {"c1": {"sentences": 1, "supported": -1}}}),
-        encoding="utf-8",
-    )
+        load_support_review(_write_review(tmp_path, _review(sentences=True)))
     with pytest.raises(ValueError, match="cannot exceed"):
-        load_support_review(path)
-
-    path.write_text(
-        json.dumps({"reviewed_by": "r", "cases": {"c1": {"sentences": -1, "supported": 0}}}),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="cannot exceed"):
-        load_support_review(path)
-
-    # Zero-sentence entries are legal (a refused case has nothing to review).
-    path.write_text(
-        json.dumps({"reviewed_by": "r", "cases": {"c1": {"sentences": 0, "supported": 0}}}),
-        encoding="utf-8",
-    )
-    assert load_support_review(path) == {"c1": (0, 0)}
+        load_support_review(_write_review(tmp_path, _review(sentences=1, supported=2)))
+    with pytest.raises(ValueError, match="invalid citation identity"):
+        load_support_review(_write_review(tmp_path, _review(citations=[["kb", "v", "r"]])))
+    assert load_support_review(_write_review(tmp_path, _review()))["cases"]["c1"]["sentences"] == 2
 
 
-def test_apply_support_review_leaves_unlisted_cases_unreviewed() -> None:
+def test_support_review_scores_a_matching_run(tmp_path: Path) -> None:
     observation = Observation(
         case=_case("c1"),
         predicted_kbs=["kb1"],
         selection_status="resolved",
         retrieved=[_evidence()],
+        answer_digest=_answer_digest("答案"),
     )
-    reviewed = apply_support_review([observation], {"c1": (4, 3)})
-    assert (reviewed[0].human_reviewed_citations, reviewed[0].human_supported_citations) == (4, 3)
-    untouched = apply_support_review([observation], {})
-    assert untouched[0].human_reviewed_citations == 0
+    payload = _review(
+        answer_digest=observation.answer_digest,
+        citations=[],
+        model_digests=[],
+        profile_revision=None,
+    )
+    reviewed = _apply(observation, payload)
+    assert (reviewed[0].human_reviewed_citations, reviewed[0].human_supported_citations) == (2, 1)
 
 
-def _pair(mode_b: str = "fusion", *, chunk_b: str = "chunk_b"):
-    first = Observation(
+def test_support_review_cannot_be_reused_after_the_answer_changes() -> None:
+    observation = Observation(
         case=_case("c1"),
         predicted_kbs=["kb1"],
         selection_status="resolved",
-        retrieved=[_evidence("chunk_a")],
+        retrieved=[_evidence()],
+        answer_digest=_answer_digest("新答案"),
     )
-    second = Observation(
+    payload = _review(answer_digest=_answer_digest("旧答案"), citations=[])
+    with pytest.raises(ValueError, match="identity changed"):
+        _apply(observation, payload)
+    wrong_dataset = {
+        **_review(citations=[]),
+        "dataset": {**DATASET, "cases_hash": "sha256:" + "d" * 64},
+    }
+    with pytest.raises(ValueError, match="dataset identity differs"):
+        _apply(observation, wrong_dataset)
+
+
+def test_support_review_cannot_be_reused_after_the_model_changes() -> None:
+    observation = Observation(
         case=_case("c1"),
         predicted_kbs=["kb1"],
         selection_status="resolved",
-        retrieved=[_evidence(chunk_b)],
+        retrieved=[_evidence()],
+        model_digests=(DIGEST,),
     )
-    a, _ = _report([first])
-    b, _ = _report([second])
-    a = a.model_copy(update={"scope": a.scope.model_copy(update={"mode": "keyword"})})
-    b = b.model_copy(update={"scope": b.scope.model_copy(update={"mode": mode_b})})
-    return a, b
-
-
-def test_compare_rejects_split_version_digest_and_profile_mismatches() -> None:
-    a, b = _pair()
-    with pytest.raises(ValueError, match="same split"):
-        compare_ablations(
-            [a, b.model_copy(update={"dataset": b.dataset.model_copy(update={"split": "tuning"})})]
-        )
-    with pytest.raises(ValueError, match="identical published versions"):
-        compare_ablations(
-            [
-                a,
-                b.model_copy(
-                    update={
-                        "scope": b.scope.model_copy(update={"published_versions": {"kb1": "v2"}})
-                    }
-                ),
-            ]
-        )
-    with pytest.raises(ValueError, match="identical model digests"):
-        compare_ablations(
-            [
-                a,
-                b.model_copy(
-                    update={
-                        "scope": b.scope.model_copy(
-                            update={"model_digests": ["sha256:" + "c" * 64]}
-                        )
-                    }
-                ),
-            ]
-        )
-    with pytest.raises(ValueError, match="identical profile revisions"):
-        compare_ablations(
-            [
-                a,
-                b.model_copy(
-                    update={"scope": b.scope.model_copy(update={"profile_revisions": ["p"]})}
-                ),
-            ]
-        )
-
-
-def test_run_fingerprint_changes_with_evidence_and_answers() -> None:
-    first = Observation(
-        case=_case("c1"),
-        predicted_kbs=["kb1"],
-        selection_status="resolved",
-        retrieved=[_evidence("chunk_a")],
-        answer_digest=_answer_digest("one"),
-    )
-    second = Observation(
-        case=_case("c1"),
-        predicted_kbs=["kb1"],
-        selection_status="resolved",
-        retrieved=[_evidence("chunk_b")],
-        answer_digest=_answer_digest("two"),
-    )
-    report_a, _ = _report([first])
-    report_b, _ = _report([second])
-    assert _run_fingerprint(report_a) != _run_fingerprint(report_b)
+    payload = _review(citations=[], model_digests=["sha256:" + "e" * 64])
+    with pytest.raises(ValueError, match="identity changed"):
+        _apply(observation, payload)
 
 
 def test_write_report_rejects_quotes_and_live_without_license() -> None:

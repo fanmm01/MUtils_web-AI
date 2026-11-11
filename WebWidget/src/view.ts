@@ -13,6 +13,8 @@ export type WidgetPosition = "bottom-right" | "bottom-left";
 
 export interface PanelParts {
   panel: HTMLElement;
+  /** The scrolling region that holds scope, messages and status. */
+  body: HTMLElement;
   scope: HTMLElement;
   messages: HTMLElement;
   status: HTMLElement;
@@ -26,6 +28,8 @@ export interface PanelParts {
 export interface StatusView {
   info: string | null;
   error: ErrorView | null;
+  /** A background-load failure that survives new submits. */
+  backgroundError?: ErrorView | null;
   submitting: boolean;
 }
 
@@ -63,10 +67,12 @@ export function createPanel(id: string, title: string): PanelParts {
   const inputId = `${id}-input`;
   const closeButton = h("button", { type: "button", class: "qa-close", "aria-label": "关闭" }, "×");
   const scope = h("section", { class: "qa-scope", "aria-label": "检索与推理范围" });
+  // No live region on the container: it is rebuilt as answers stream, which
+  // would make a screen reader announce the whole transcript on every delta.
+  // The current turn's answer body is the live region instead (renderTurn).
   const messages = h("div", {
     class: "qa-messages",
     role: "log",
-    "aria-live": "polite",
     "aria-label": "对话消息",
   });
   const status = h("div", { class: "qa-status", role: "status", "aria-live": "polite" });
@@ -86,6 +92,7 @@ export function createPanel(id: string, title: string): PanelParts {
     send,
     cancel,
   );
+  const body = h("div", { class: "qa-body" }, scope, messages, status);
   const panel = h(
     "section",
     { id, class: "qa-panel", role: "dialog", "aria-labelledby": titleId, hidden: true },
@@ -95,10 +102,10 @@ export function createPanel(id: string, title: string): PanelParts {
       h("h2", { id: titleId, class: "qa-title" }, title),
       closeButton,
     ),
-    h("div", { class: "qa-body" }, scope, messages, status),
+    body,
     form,
   );
-  return { panel, scope, messages, status, form, input, send, cancel, closeButton };
+  return { panel, body, scope, messages, status, form, input, send, cancel, closeButton };
 }
 
 /** Inference selector: local-only default or a server profile; next turn only. */
@@ -108,6 +115,8 @@ export interface InferenceSelector {
     current: { policy?: string; profile_id?: string | null } | null,
     profiles: Array<{ profile_id: string; revision: string; policy_default: string }>,
     revision: number | null,
+    /** Profile request state; only "loading" with an empty list shows a pending note. */
+    state?: "idle" | "loading" | "done",
   ): void;
   read(): { policy: "local_only" | "configured"; profile_id: string | null } | null;
   onChange(handler: () => void): void;
@@ -132,33 +141,52 @@ export function createInferenceSelector(): InferenceSelector {
   );
   let change: (() => void) | null = null;
   let availableProfiles: Array<{ profile_id: string; revision: string; policy_default: string }> = [];
-  const emit = (): void => { policy.dataset.touched = "true"; change?.(); };
+  const emit = (): void => {
+    // Both controls are operator choices; remember them so a rebuild does not
+    // reset a hand-picked policy or profile.
+    policy.dataset.touched = "true";
+    profile.dataset.touched = "true";
+    change?.();
+  };
   policy.addEventListener("change", emit);
   profile.addEventListener("change", emit);
   const sync = (): void => {
     const configured = policy.value === "configured";
+    // The widget cannot see why the server has no profile (no runtime, nothing
+    // discovered, nothing bound). Say what is observed and what to do, instead of
+    // asserting a cause such as "the server does not provide one".
     note.textContent = availableProfiles.length === 0
-      ? "服务端没有提供可用的推理配置；请先在管理端创建配置。"
+      ? "尚未检测到可用的推理配置；请让管理员先检测运行时并创建/绑定推理配置。"
       : configured
         ? "按服务端推理配置的策略发送；切换对下一轮问答生效。"
         : "仅使用本地运行时；所选配置的模型仍在本机执行，服务端不允许回退到远程。";
   };
   return {
     element,
-    render(current, profiles, revision) {
+    render(current, profiles, revision, state = "done") {
       availableProfiles = profiles;
       if (!policy.dataset.touched) {
         policy.value = current?.policy === "configured" ? "configured" : "local_only";
       }
+      // A profile the operator picked by hand must survive rebuilds: once the
+      // select has been touched, a still-listed choice wins over the state the
+      // controller derived from the server.
       const knownProfile = profiles.some((item) => item.profile_id === profile.value);
-      const wanted = current?.profile_id ?? (profiles.length === 1 ? profiles[0]?.profile_id ?? "" : "");
+      const touched = profile.dataset.touched === "true";
+      const wanted = touched && knownProfile
+        ? profile.value
+        : current?.profile_id ?? (profiles.length === 1 ? profiles[0]?.profile_id ?? "" : "");
       profile.replaceChildren(
         ...(profiles.length === 0
           ? [h("option", { value: "" }, "（无可用配置）")]
           : profiles.map((item) => h("option", { value: item.profile_id }, `${item.profile_id} @ ${item.revision}`))),
       );
-      profile.value = knownProfile ? profile.value : wanted;
+      profile.value = wanted && profiles.some((item) => item.profile_id === wanted) ? wanted : "";
       note.dataset.revision = revision === null ? "" : String(revision);
+      if (state === "loading" && profiles.length === 0) {
+        note.textContent = "正在读取服务端推理配置…";
+        return;
+      }
       sync();
     },
     read() {
@@ -202,6 +230,14 @@ export function createWidgetView(
   };
   resetMessages();
 
+  /** Whether the reader is already at the bottom; only then may a render scroll. */
+  const nearBottom = (): boolean =>
+    parts.body.scrollHeight - parts.body.scrollTop - parts.body.clientHeight < 40;
+  /** Keep the newest turn visible without yanking a reader who scrolled back. */
+  const scrollToLatest = (): void => {
+    parts.body.scrollTop = parts.body.scrollHeight;
+  };
+
   return {
     ...parts,
     host,
@@ -210,28 +246,44 @@ export function createWidgetView(
     setOpen(open) {
       parts.panel.hidden = !open;
       launcher.setAttribute("aria-expanded", String(open));
+      if (open) scrollToLatest();
     },
     appendMessage(role, text) {
       parts.messages.append(renderMessage(role, text));
+      scrollToLatest();
     },
     renderAnswers(history, current) {
       const active = root.activeElement;
       const answerId = active?.closest<HTMLElement>("[data-answer-id]")?.dataset.answerId;
       const citationId = active?.closest<HTMLElement>("[data-citation-id]")?.dataset.citationId;
       const control = active instanceof HTMLElement ? active.dataset.control : undefined;
+      // A streamed answer appends one render per delta; rebuild only the turn
+      // that changed and leave the finished history alone.
+      const keep = nearBottom();
       const openAnswers = new Set(
         [...parts.messages.querySelectorAll<HTMLDetailsElement>(".qa-turn[data-answer-id]")]
           .filter((turn) => turn.querySelector<HTMLDetailsElement>(".qa-citation-box")?.open)
           .map((turn) => turn.dataset.answerId ?? ""),
       );
-      parts.messages.querySelectorAll(".qa-turn").forEach((node) => node.remove());
-      for (const answer of [...history, ...(current ? [current] : [])]) {
-        const turn = renderTurn(answer);
+      const wanted = [...history, ...(current ? [current] : [])];
+      const wantedIds = new Set(wanted.map((answer) => answer.answerId));
+      // Drop turns the state no longer has (e.g. a cancelled placeholder).
+      for (const node of [...parts.messages.querySelectorAll<HTMLElement>(".qa-turn")]) {
+        if (node.dataset.answerId === undefined || !wantedIds.has(node.dataset.answerId)) node.remove();
+      }
+      let previous: HTMLElement | null = null;
+      for (const answer of wanted) {
+        const existing = [...parts.messages.querySelectorAll<HTMLElement>(".qa-turn")]
+          .find((node) => node.dataset.answerId === answer.answerId);
+        const fresh = renderTurn(answer);
         if (openAnswers.has(answer.answerId)) {
-          const box = turn.querySelector<HTMLDetailsElement>(".qa-citation-box");
+          const box = fresh.querySelector<HTMLDetailsElement>(".qa-citation-box");
           if (box) box.open = true;
         }
-        parts.messages.append(turn);
+        if (existing) existing.replaceWith(fresh);
+        else if (previous) previous.after(fresh);
+        else parts.messages.append(fresh);
+        previous = fresh;
       }
       if (answerId && control) {
         const turn = [...parts.messages.querySelectorAll<HTMLElement>("[data-answer-id]")]
@@ -242,11 +294,15 @@ export function createWidgetView(
         [...(target?.querySelectorAll<HTMLElement>("[data-control]") ?? [])]
           .find((node) => node.dataset.control === control)?.focus();
       }
+      if (keep || current) scrollToLatest();
     },
     resetMessages,
-    renderStatus({ info, error, submitting }) {
+    renderStatus({ info, error: transient, backgroundError, submitting }) {
       const box = parts.status;
       box.replaceChildren();
+      // A transient action error wins; otherwise keep showing a background
+      // failure so the reason for a missing configuration is never hidden.
+      const error = transient ?? backgroundError ?? null;
       if (error) {
         box.dataset.kind = "error";
         box.append(h("p", { class: "qa-status-title" }, error.title), h("p", {}, error.message));
@@ -269,7 +325,12 @@ export function createWidgetView(
 }
 
 function renderTurn(answer: AnswerState): HTMLElement {
-  const body = h("div", { class: "qa-answer-body" });
+  const body = h("div", {
+    class: "qa-answer-body",
+    // Only a pending answer is a live region: that is the text that changes
+    // while streaming, so finished history is never re-announced.
+    ...(answer.status === "pending" ? { role: "status", "aria-live": "polite", "aria-label": "正在生成回答" } : {}),
+  });
   if (answer.sentences.length === 0 && answer.status === "pending") {
     body.append(h("p", { class: "qa-typing" }, "正在检索并生成…"));
   } else {

@@ -46,13 +46,19 @@ class FeedbackService:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     async def submit(
-        self, answer_id: str, request: FeedbackInput, principal: Principal
+        self,
+        answer_id: str,
+        request: FeedbackInput,
+        principal: Principal,
+        access: object | None = None,
     ) -> Feedback:
         if not isinstance(principal, Principal):
             raise PermissionDenied("submit feedback")
         answer = None
         if self._conversations is not None:
-            answer = await self._conversations.get_answer(answer_id, principal)
+            # A revoked answer must not keep echoing its question through the
+            # feedback row; the current grant is applied to this read (§3.2.6).
+            answer = await self._conversations.get_answer(answer_id, principal, access)
         request_hash = self._request_hash(request)
         source = FeedbackSource.USER_DISLIKE
         answer_revision_id = None
@@ -94,7 +100,11 @@ class FeedbackService:
         return await self._repository.get_issue(issue_id)
 
     async def resolve(
-        self, issue_id: str, request: IssueResolution, principal: Principal
+        self,
+        issue_id: str,
+        request: IssueResolution,
+        principal: Principal,
+        access: object | None = None,
     ) -> Issue:
         self._require_operator(principal)
         issue = await self._repository.get_issue(issue_id)
@@ -111,14 +121,16 @@ class FeedbackService:
             raise ValidationFailed(
                 [{"field": "status", "reason": str(error)}]
             ) from error
-        await self._validate_linked_revision(issue, request, principal)
+        await self._validate_linked_revision(issue, request, principal, access)
         retest_answer_id = self._retest_answer_for(issue, request)
         # A resolution must carry evidence: a linked supplemental revision, a
-        # recorded retest, or an explicit note. Closing with nothing at all
-        # would turn "resolved" into an unverifiable label.
+        # proven-successful retest, or an explicit note. A recorded retest id
+        # alone is not proof: pending/failed/cancelled/refused answers describe
+        # attempts, not verification.
+        proven_retest = await self._retest_is_completed(retest_answer_id, principal, access)
         if not (
             request.linked_revision_id
-            or retest_answer_id
+            or proven_retest
             or request.note.strip()
         ):
             raise ValidationFailed(
@@ -127,7 +139,7 @@ class FeedbackService:
                         "field": "note",
                         "reason": (
                             "a resolution needs a note, a linked revision,"
-                            " or a retest answer"
+                            " or a completed retest answer"
                         ),
                     }
                 ]
@@ -165,8 +177,36 @@ class FeedbackService:
             )
         return request.retest_answer_id or issue.retest_answer_id
 
+    async def _retest_is_completed(
+        self,
+        retest_answer_id: str | None,
+        principal: Principal,
+        access: object | None,
+    ) -> bool:
+        """True only when the recorded retest reached ``completed``.
+
+        The operator keeps a failed/refused retest as audit, but it cannot be
+        the sole proof of a fix; a note or linked published revision can still
+        explain the resolution.
+        """
+        if retest_answer_id is None or self._conversations is None:
+            return False
+        try:
+            answer = await self._conversations.get_answer(
+                retest_answer_id, principal, access
+            )
+        except NotFound:
+            # A recorded id whose answer no longer exists is audit only; it
+            # cannot prove the fix. Permission errors still propagate.
+            return False
+        return answer.status.value == "completed"
+
     async def _validate_linked_revision(
-        self, issue: Issue, request: IssueResolution, principal: Principal
+        self,
+        issue: Issue,
+        request: IssueResolution,
+        principal: Principal,
+        access: object | None = None,
     ) -> None:
         """A resolution must link a published revision in the original answer's KB."""
         if request.linked_version_id is None and request.linked_revision_id is None:
@@ -182,7 +222,7 @@ class FeedbackService:
             )
         if self._snapshots is None or self._conversations is None:
             raise NotFound("snapshot or conversation service")
-        answer = await self._conversations.get_answer(issue.answer_id, principal)
+        answer = await self._conversations.get_answer(issue.answer_id, principal, access)
         snapshot = await self._snapshots.get(request.linked_version_id)
         selected = answer.resolved_scope
         if selected is not None:
@@ -192,17 +232,44 @@ class FeedbackService:
             kb_ids = {
                 target.kb_id for target in getattr(selection, "targets", [])
             }
+            if not kb_ids:
+                # An auto-selection answer constrains the candidates it may use;
+                # those are the only KBs the operator could have been searching.
+                candidate_kb_ids = getattr(selection, "candidate_kb_ids", None)
+                if candidate_kb_ids:
+                    kb_ids = set(candidate_kb_ids)
         from qa_contracts.knowledge import SnapshotState
 
         if snapshot.state != SnapshotState.PUBLISHED:
             raise Conflict("a published snapshot", f"state {snapshot.state.value}")
+        granted = set(getattr(access, "kb_ids", []) or [])
+        if access is None or snapshot.kb_id not in granted:
+            # The original answer's scope narrows where a supplement may come
+            # from; it can never widen the caller's *current* grant. Checking
+            # the grant first also covers an explicit target outside the grant
+            # and an empty AutoSelection with no candidates.
+            raise PermissionDenied("link issue to another knowledge base")
         if kb_ids and snapshot.kb_id not in kb_ids:
             raise PermissionDenied("link issue to another knowledge base")
-        # A refusal that never resolved a scope (or pinned a KB) has no original
-        # KB to protect: the answer references none. Rejecting every link would
-        # make the refused-feedback loop (supplement -> publish -> retest ->
-        # resolve) impossible, which is the loop this phase exists to deliver.
-        # The revision must still belong to the published version above.
+        if not kb_ids:
+            # The answer names no original base (a refusal before any scope was
+            # pinned, with an auto selection that named no candidates). The
+            # operator's grant contains every base, so "inside the grant" proves
+            # nothing: linking an arbitrary authorized base would let any KB
+            # masquerade as the answer's origin. Require an explicit target
+            # instead of silently choosing one.
+            raise ValidationFailed(
+                [
+                    {
+                        "field": "linked_version_id",
+                        "reason": (
+                            "the answer has no pinned knowledge base; link a target"
+                            " the answer explicitly selected"
+                        ),
+                    }
+                ]
+            )
+        # The revision must belong to that published version.
         if request.linked_revision_id not in snapshot.document_revisions.values():
             raise ValidationFailed(
                 [
@@ -214,7 +281,13 @@ class FeedbackService:
             )
 
     async def retest(
-        self, issue_id: str, request: RetestRequest, principal: Principal, access
+        self,
+        issue_id: str,
+        request: RetestRequest,
+        principal: Principal,
+        access,
+        *,
+        idempotency_key: str | None = None,
     ):
         self._require_operator(principal)
         issue = await self._repository.get_issue(issue_id)
@@ -227,9 +300,19 @@ class FeedbackService:
             )
         if self._conversations is None:
             raise NotFound("conversation service")
+        request_hash = self._retest_request_hash(issue, request)
+        if idempotency_key:
+            # A retried request must return the answer the first attempt
+            # recorded, not create a second orphan answer. A changed body under
+            # the same key is a conflict.
+            replay = await self._idempotency_replay(
+                principal, issue_id, idempotency_key, request_hash
+            )
+            if replay is not None:
+                return replay
         from qa_contracts.answers import SubmitAnswer
 
-        answer = await self._conversations.get_answer(issue.answer_id, principal)
+        answer = await self._conversations.get_answer(issue.answer_id, principal, access)
         retested = await self._conversations.accept(
             answer.session_id,
             SubmitAnswer(
@@ -252,6 +335,11 @@ class FeedbackService:
                 ),
                 issue.revision,
             )
+            if idempotency_key:
+                await self._record_retest_key(
+                    principal, issue_id, idempotency_key, request_hash,
+                    retested.answer_id,
+                )
         except BaseException:
             try:
                 await self._conversations.cancel(retested.answer_id, principal)
@@ -261,3 +349,65 @@ class FeedbackService:
             raise
         self._conversations.start(retested.answer_id, access)
         return retested
+
+    @staticmethod
+    def _retest_request_hash(issue: Issue, request: RetestRequest) -> str:
+        """The retest body itself; the mutable issue revision is NOT part of it.
+
+        A replay after the first attempt advanced the issue revision is still
+        the same request. Concurrency protection comes from the explicit
+        ``expected_issue_revision`` CAS, which is checked before this hash.
+        """
+        payload = json.dumps(
+            {
+                "issue_id": issue.issue_id,
+                "question": issue.question,
+                "selection": request.selection.model_dump(mode="json")
+                if request.selection is not None
+                else None,
+                "inference": request.inference.model_dump(mode="json")
+                if request.inference is not None
+                else None,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    async def _idempotency_replay(
+        self,
+        principal: Principal,
+        issue_id: str,
+        key: str,
+        request_hash: str,
+    ):
+        lookup = getattr(self._repository, "find_retest", None)
+        if lookup is None:
+            return None
+        stored = await lookup(principal.principal_id, issue_id, key)
+        if stored is None:
+            return None
+        if stored["request_hash"] != request_hash:
+            raise Conflict(
+                f"idempotency key {key} for a different retest",
+                "a different revision/selection was recorded for this key",
+            )
+        answer_id = stored["answer_id"]
+        if self._conversations is None:
+            raise NotFound("conversation service")
+        # The retest answer belongs to the operator's own issue; reading it
+        # again re-applies the current grant instead of trusting the stored id.
+        return await self._conversations.get_answer(answer_id, principal)
+
+    async def _record_retest_key(
+        self,
+        principal: Principal,
+        issue_id: str,
+        key: str,
+        request_hash: str,
+        answer_id: str,
+    ) -> None:
+        record = getattr(self._repository, "record_retest_key", None)
+        if record is not None:
+            await record(principal.principal_id, issue_id, key, request_hash, answer_id)

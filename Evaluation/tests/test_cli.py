@@ -68,16 +68,35 @@ def _run_main(monkeypatch: pytest.MonkeyPatch, *argv: str) -> None:
     main()
 
 
+def _write_with_sidecar(report, directory: Path) -> Path:
+    """Write a report the same way the evaluator does, including provenance."""
+    from Evaluation.provenance import RunProvenance
+    from Evaluation.report import _report_digest, write_report
+
+    directory.mkdir(parents=True, exist_ok=True)
+    provenance = RunProvenance(
+        run_id=f"run_{report.report_id}",
+        source="recorded_fixture",
+        mode_verification="unverified",
+        pinned_versions=dict(report.scope.published_versions),
+        dataset_manifest_hash=report.dataset.manifest_hash,
+        dataset_cases_hash=report.dataset.cases_hash,
+        dataset_qrels_hash=report.dataset.qrels_hash,
+        started_at="2026-11-09T00:00:00Z",
+        report_digest=_report_digest(report),
+    )
+    json_path, _ = write_report(
+        report, {"run_provenance": provenance.model_dump(mode="json")}, directory
+    )
+    return json_path
+
+
 def test_main_compare_prints_the_comparison(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first = tmp_path / "a.json"
-    second = tmp_path / "b.json"
-    first.write_text(
-        _minimal_report("a", "keyword", chunk="chunk_kw").model_dump_json(), encoding="utf-8"
-    )
-    second.write_text(
-        _minimal_report("b", "fusion", chunk="chunk_fusion").model_dump_json(), encoding="utf-8"
+    first = _write_with_sidecar(_minimal_report("a", "keyword", chunk="chunk_kw"), tmp_path / "a")
+    second = _write_with_sidecar(
+        _minimal_report("b", "fusion", chunk="chunk_fusion"), tmp_path / "b"
     )
     with pytest.raises(ValueError, match="at least two"):
         _run_main(monkeypatch, "--compare", str(first))
@@ -227,8 +246,34 @@ def test_evaluate_applies_a_support_review(tmp_path: Path) -> None:
 
     _write_dataset(tmp_path)
     review = tmp_path / "review.json"
+    import hashlib
+
+    dataset = {
+        "manifest_hash": "sha256:"
+        + hashlib.sha256((tmp_path / "manifest.json").read_bytes()).hexdigest(),
+        "cases_hash": "sha256:"
+        + hashlib.sha256((tmp_path / "cases.jsonl").read_bytes()).hexdigest(),
+        "qrels_hash": "sha256:"
+        + hashlib.sha256((tmp_path / "qrels.json").read_bytes()).hexdigest(),
+    }
     review.write_text(
-        json.dumps({"reviewed_by": "r", "cases": {"c1": {"sentences": 2, "supported": 1}}}),
+        json.dumps(
+            {
+                "reviewed_by": "reviewer-a",
+                "review_type": "independent_blind",
+                "dataset": dataset,
+                "cases": {
+                    "c1": {
+                        "sentences": 2,
+                        "supported": 1,
+                        "answer_digest": None,
+                        "citations": [],
+                        "model_digests": [],
+                        "profile_revision": None,
+                    }
+                },
+            }
+        ),
         encoding="utf-8",
     )
     config = Config.model_validate(
@@ -242,10 +287,40 @@ def test_evaluate_applies_a_support_review(tmp_path: Path) -> None:
             "outdir": tmp_path / "out",
             "report_id": "r",
             "recording": tmp_path / "recording.json",
-            "support_review": review,
         }
     )
     _recording(tmp_path, _adapter_for_cli())
+    # The review is bound to the answer identity; a first run discovers it.
+    probe, _ = run(config, RecordedAdapter(config.recording), live=False)
+    observed = next(case for case in probe.cases if case.case_id == "c1")
+    observed_profile = next(iter(probe.scope.profile_revisions), None)
+    review.write_text(
+        json.dumps(
+            {
+                "reviewed_by": "reviewer-a",
+                "review_type": "independent_blind",
+                "dataset": dataset,
+                "cases": {
+                    "c1": {
+                        "sentences": 2,
+                        "supported": 1,
+                        "answer_digest": observed.answer_digest,
+                        # Only explicitly cited evidence is identity-bound; the
+                        # report's ``retrieved`` also holds uncited hits.
+                        "citations": [["kb1", "ver1", "rev1", "chunk1"]],
+                        "model_digests": sorted(probe.scope.model_digests),
+                        "profile_revision": observed_profile,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    import shutil
+
+    shutil.rmtree(config.outdir, ignore_errors=True)
+    # Attach the review only after its identity is known.
+    config = config.model_copy(update={"support_review": review})
     report, extras = run(config, RecordedAdapter(config.recording), live=False)
     assert extras["human_citation_reviews"] == 2
     assert extras["human_support_review_rate"] == 0.5

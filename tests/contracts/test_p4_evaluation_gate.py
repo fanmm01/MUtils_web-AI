@@ -34,7 +34,7 @@ def test_example_report_validates_offline() -> None:
     report = EvaluationReport.model_validate(
         json.loads(FIXTURE.read_text(encoding="utf-8"))
     )
-    assert report.report_version == 1
+    assert report.report_version == 2
     assert report.dataset.case_count == len(report.cases) + len(report.skipped)
     assert report.summary.positive_recall[0].value == 1.0
     assert report.environment.live is False

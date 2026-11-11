@@ -25,7 +25,7 @@ test("models page shows backend-host facts only and never auto-probes", async ({
   // verbatim and the tables stay explicitly empty (never invented).
   await expect(page.locator("main")).toContainText("PROVIDER_UNAVAILABLE");
   await expect(page.locator("table", { has: page.locator("caption", { hasText: "运行时" }) })).toContainText(
-    "服务端没有提供运行时列表",
+    "未能读取运行时列表",
   );
 
   // Loading the page is read-only: no discovery or install is triggered.

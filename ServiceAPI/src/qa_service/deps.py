@@ -40,7 +40,7 @@ async def scaffold_scope(request: Request) -> AccessScope:
     list comes from the database, so a request body can never widen it.
     """
     container: Container = request.app.state.container
-    kb_ids = await authorized_kb_ids(container)
+    kb_ids, _from_explicit_list = await _granted_kb_ids(container)
     from qa_contracts.models import InferencePolicy
 
     profile_ids: list[str] = []
@@ -64,6 +64,20 @@ async def scaffold_scope(request: Request) -> AccessScope:
     )
 
 
+async def _granted_kb_ids(container: Container) -> tuple[list[str], bool]:
+    """The granted ids plus whether they came from the explicit allow-list.
+
+    An explicit list is already complete (no catalog hydration); only the
+    "every known base" default needs a paged read of the KB table.
+    """
+    if container.settings.mode != "operational":
+        return [], False
+    explicit = list(container.authorized_kb_ids)
+    if explicit:
+        return explicit, True
+    return await _known_kb_ids(container), False
+
+
 async def authorized_kb_ids(container: Container) -> list[str]:
     """The KB ids this server grants the local operator.
 
@@ -72,12 +86,7 @@ async def authorized_kb_ids(container: Container) -> list[str]:
     scaffold build never opens the database, so it grants nothing and lets the
     feature gate answer 501.
     """
-    if container.settings.mode != "operational":
-        return []
-    explicit = list(container.authorized_kb_ids)
-    if explicit:
-        return explicit
-    return await _known_kb_ids(container)
+    return (await _granted_kb_ids(container))[0]
 
 
 async def _known_kb_ids(container: Container) -> list[str]:
