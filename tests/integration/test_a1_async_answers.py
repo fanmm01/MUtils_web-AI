@@ -82,6 +82,7 @@ def async_answer(tmp_path: Path):
     asyncio.run(SQLiteStore(database).migrate("head"))
     settings = Settings(
         mode="operational",
+        organized_answers=False,  # Legacy JSONL transport exercises the pre-selector protocol.
         data_dir=tmp_path / "var",
         runtime_targets=[
             {"target_id": "ollama-local", "kind": "ollama", "display_name": "local"}

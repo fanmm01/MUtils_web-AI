@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import uuid
 from collections.abc import AsyncIterator
 
 from qa_contracts.answers import (
@@ -18,6 +20,7 @@ from qa_contracts.answers import (
     AnswerEventV2,
     AnswerFailedData,
     AnswerFailedV2,
+    AnswerPoint,
     AnswerRefusedData,
     AnswerRefusedV2,
     AnswerTerminal,
@@ -37,6 +40,8 @@ from qa_contracts.answers import (
     SearchResult,
     SelectionResolvedData,
     SelectionResolvedV2,
+    SourceEvidence,
+    ValidationIssue,
     validate_answer_event_sequence_v2,
 )
 from qa_contracts.errors import EvidenceInsufficient, FeatureNotImplemented, ValidationFailed
@@ -51,9 +56,22 @@ from qa_contracts.selection import (
     SelectionStatus,
 )
 
-from .generation import GroundedGenerator
+from .calls import ModelCallRunner, OutputLimitExceeded
+from .generation import (
+    GroundedGenerator,
+    ParseIssue,
+    PointStreamBuffer,
+    parse_selection,
+)
 from .model_binding import InferenceBindingValidator
-from .prompts import build_rewrite_prompt
+from .prompts import (
+    build_organized_prompt,
+    build_repair_prompt,
+    build_rewrite_prompt,
+    build_selection_prompt,
+    points_schema,
+    selection_schema,
+)
 from .selection_retrieval import SelectedRetrieval
 
 
@@ -79,6 +97,11 @@ class QAService:
         generator: object,
         evidence_reader: RevisionEvidenceReader | None = None,
         top_k: int = 10,
+        organized_answers: bool = False,
+        answer_max_points: int = 8,
+        context_tokens: int = 8192,
+        call_runner: ModelCallRunner | None = None,
+        trace: object | None = None,
     ) -> None:
         if top_k < 1:
             raise ValueError("top_k must be positive")
@@ -90,6 +113,11 @@ class QAService:
         self._evidence_reader = evidence_reader
         self._top_k = top_k
         self._binding_validator = InferenceBindingValidator()
+        self.organized_answers = organized_answers
+        self._answer_max_points = answer_max_points
+        self._context_tokens = context_tokens
+        self._trace = trace
+        self._call_runner = call_runner or ModelCallRunner(generator, trace=trace)
 
     async def prepare_selection(
         self,
@@ -122,12 +150,17 @@ class QAService:
             return question
         role_binding = binding.require_role(ModelRole.REWRITER)
         prompt = build_rewrite_prompt(question, turns)
-        request = generation.model_copy(
-            update={"question": question, "prompt": prompt}
-        )
+        request = generation.model_copy(update={"question": question, "prompt": prompt})
         fragments = []
-        async for fragment in rewriter.stream(request, role_binding):
-            fragments.append(fragment.text)
+        if self.organized_answers:
+            request = request.model_copy(update={"stage": "rewrite"})
+            async for fragment in self._call_runner.stream(
+                request, role_binding, stream=rewriter.stream
+            ):
+                fragments.append(fragment.text)
+        else:
+            async for fragment in rewriter.stream(request, role_binding):
+                fragments.append(fragment.text)
         rewritten = "".join(fragments).strip()
         # An empty rewrite falls back to the original question rather than
         # failing an otherwise answerable turn.
@@ -147,9 +180,7 @@ class QAService:
         method = getattr(self._context_builder, "rewrite_pinned", None)
         if method is None:
             return call.generation.question
-        rewritten = await method(
-            call.generation.question, turns, call.binding, call
-        )
+        rewritten = await method(call.generation.question, turns, call.binding, call)
         if not isinstance(rewritten, str) or not rewritten.strip():
             raise ValueError("query rewriter returned an empty query")
         if rewritten.strip() == call.generation.question.strip():
@@ -203,10 +234,7 @@ class QAService:
             # job so scores are one comparable text metric and the global top_k
             # is honoured. Concatenating per-KB lists would leak KB order and
             # return up to ``len(targets) * top_k`` hits.
-            per_kb = {
-                target.kb_id: list(candidate_hits[target.kb_id])
-                for target in result.targets
-            }
+            per_kb = {target.kb_id: list(candidate_hits[target.kb_id]) for target in result.targets}
             scope = ResolvedScope(
                 scope_id=prepared.prepared_id,
                 targets=result.targets,
@@ -394,6 +422,579 @@ class QAService:
             call, selected_hits=selected.hits, retrieval_question=retrieval_question
         )
 
+    async def _organized_answer_call(
+        self,
+        call: PinnedAnswerCall,
+        *,
+        selected_hits: tuple[Hit, ...] | None,
+        retrieval_question: str | None,
+    ) -> AsyncIterator[AnswerEventV2]:
+        """Select sources, organize, and repair failed targets once per stage.
+
+        Only verified points become deltas. Provider interruptions remain execution
+        failures, not extra generation attempts. State belongs to this invocation.
+        """
+        events: list[AnswerEventV2] = []
+        sources: list[SourceEvidence] = []
+        accepted: list[AnswerPoint] = []
+        citations: dict = {}
+        binding_id = None
+        scope_id = None
+        selection = SelectionResult(
+            status=SelectionStatus.RESOLVED,
+            mode=call.request.effective_selection.selection.mode,
+            targets=call.resolved_scope.targets,
+            reason="authorized candidate scope pinned before evidence selection",
+            policy_version=call.resolved_scope.policy_version,
+        )
+
+        def emit(kind, data):
+            event = kind(
+                answer_id=call.generation.answer_id,
+                session_id=call.generation.session_id,
+                seq=len(events) + 1,
+                scope_revision=call.request.scope_revision,
+                inference_revision=call.request.inference_revision,
+                binding_id=binding_id,
+                scope_id=scope_id,
+                data=data,
+            )
+            events.append(event)
+            return event
+
+        def snapshot(status=AnswerTerminal.COMPLETED, **updates):
+            values = dict(
+                answer_id=call.generation.answer_id,
+                session_id=call.generation.session_id,
+                question=call.generation.question,
+                status=status,
+                text="".join(point.text for point in accepted),
+                requested_selection=call.request.effective_selection.selection,
+                selection_result=selection,
+                resolved_scope=call.resolved_scope,
+                effective_selection=call.request.effective_selection,
+                effective_inference=call.request.effective_inference,
+                binding=call.binding,
+                used_kb_ids=sorted({source.citation.kb_id for source in sources}),
+                citations=list(citations.values()),
+                answer_points=list(accepted),
+                source_evidence=list(sources),
+                trace_id=call.generation.answer_id,
+            )
+            values.update(updates)
+            return Answer(**values)
+
+        async def record(stage, **kwargs):
+            await self._call_runner.record(call.generation.answer_id, stage, **kwargs)
+
+        def request_for(stage, prompt, schema, attempt=0, max_tokens=1024):
+            context_tokens = min(
+                self._context_tokens,
+                call.binding.require_role(ModelRole.GENERATOR).budget_tokens
+                or self._context_tokens,
+            )
+            return call.generation.model_copy(
+                update={
+                    "generation_id": f"generation_{uuid.uuid4().hex}",
+                    "stage": stage,
+                    "attempt": attempt,
+                    "prompt": prompt,
+                    "response_schema": schema,
+                    "temperature": 0.0,
+                    "max_tokens": min(max_tokens, max(64, context_tokens // 4)),
+                    "context_tokens": context_tokens,
+                }
+            )
+
+        async def fits(request):
+            return await self._context_builder.prompt_fits(
+                call, request, request.context_tokens or self._context_tokens
+            )
+
+        async def collect(request, role_binding):
+            raw = []
+            try:
+                async for fragment in self._call_runner.stream(request, role_binding):
+                    raw.append(fragment.text)
+            except OutputLimitExceeded:
+                return "".join(raw), True
+            return "".join(raw), False
+
+        def repeat_of_accepted(text, *, similar=False):
+            # A repair may only fill failed targets. Suppress repeated sentences,
+            # including small rewrites, rather than appending a second copy.
+            from difflib import SequenceMatcher
+
+            def normalize(value):
+                return re.sub(r"[\W_]+", "", value.casefold())
+
+            normalized = normalize(text)
+            return any(
+                normalized == normalize(point.text)
+                or (
+                    similar
+                    and SequenceMatcher(None, normalized, normalize(point.text)).ratio() > 0.86
+                )
+                for point in accepted
+            )
+
+        try:
+            yield emit(AnswerAcceptedV2, {})
+            self._binding_validator.validate(call.binding)
+            if self._evidence_reader is None:
+                raise FeatureNotImplemented("authorized revision evidence reader")
+            support_binding = call.binding.require_role(ModelRole.SUPPORT_CHECKER)
+            generator_binding = call.binding.require_role(ModelRole.GENERATOR)
+            binding_id = call.binding.binding_id
+            yield emit(InferenceBoundV2, InferenceBoundData(binding=call.binding))
+            scope_id = call.resolved_scope.scope_id
+            yield emit(
+                SelectionResolvedV2,
+                SelectionResolvedData(result=selection, resolved_scope=call.resolved_scope),
+            )
+            if selected_hits is None:
+                hits = await self._retriever.retrieve(
+                    retrieval_question or call.generation.question,
+                    call.resolved_scope,
+                    call.binding,
+                    self._top_k,
+                    access=call.request.access,
+                    evidence_reader=self._evidence_reader,
+                )
+            else:
+                hits = list(selected_hits)
+            if not hasattr(self._evidence_guard, "prepare_sources"):
+                raise FeatureNotImplemented("organized evidence preparation")
+            quarantined: list[dict[str, str]] = []
+            sources = await self._evidence_guard.prepare_sources(
+                hits,
+                call,
+                self._evidence_reader,
+                on_quarantined=lambda hit, reason: quarantined.append(
+                    {
+                        "chunk_id": hit.chunk_id,
+                        "reason_code": reason,
+                    }
+                ),
+            )
+            await record(
+                "retrieval.candidates",
+                details={
+                    "hit_count": len(hits),
+                    "safe_count": len(sources),
+                    "quarantined_count": len(hits) - len(sources),
+                },
+                payload={
+                    "question": call.generation.question,
+                    "sources": [source.model_dump(mode="json") for source in sources],
+                    "retrieved_hits": [hit.model_dump(mode="json") for hit in hits],
+                    "quarantined": quarantined,
+                },
+            )
+            yield emit(
+                RetrievalCompletedV2,
+                RetrievalCompletedData(hit_count=len(sources), source_evidence=sources),
+            )
+            if not sources:
+                await record(
+                    "terminal", outcome="refused", message="当前固定范围没有可信候选原文。"
+                )
+                yield emit(AnswerRefusedV2, AnswerRefusedData(reason="no_evidence"))
+                validate_answer_event_sequence_v2(events, require_terminal=True)
+                return
+
+            # Keep full originals in the result, but bound model context explicitly.
+            candidates = list(sources)
+            while candidates:
+                selector_request = request_for(
+                    "selection",
+                    build_selection_prompt(call.generation.question, candidates),
+                    selection_schema([source.ref for source in candidates]),
+                    max_tokens=256,
+                )
+                if await fits(selector_request):
+                    break
+                removed = candidates.pop()
+                sources = [
+                    source.model_copy(update={"selection_reason": "context_budget_excluded"})
+                    if source.ref == removed.ref
+                    else source
+                    for source in sources
+                ]
+            chosen: list[int] = []
+            selection_issues: list[ValidationIssue] = []
+            if not candidates:
+                await record(
+                    "prompt.budget", outcome="limited", message="问题与单条资料超过上下文预算。"
+                )
+            else:
+                for attempt in range(2):
+                    selector_request = request_for(
+                        "selection" if attempt == 0 else "selection_repair",
+                        build_selection_prompt(
+                            call.generation.question, candidates, selection_issues or None
+                        ),
+                        selection_schema([source.ref for source in candidates]),
+                        attempt=attempt,
+                        max_tokens=256,
+                    )
+                    if not await fits(selector_request):
+                        await record(
+                            "repair.exhausted",
+                            outcome="limited",
+                            message="选择纠错提示词超出预算，不增加额外调用。",
+                        )
+                        break
+                    raw, limited = await collect(selector_request, generator_binding)
+                    chosen, selection_issues = parse_selection(
+                        raw, {source.ref for source in candidates}
+                    )
+                    if limited and not selection_issues:
+                        selection_issues = [
+                            ValidationIssue(
+                                reason_code="output_truncated", message="选择输出超过本轮长度限制。"
+                            )
+                        ]
+                    await record(
+                        "evidence.selection",
+                        attempt=attempt,
+                        outcome="invalid" if selection_issues else "ok",
+                        payload={
+                            "selected": chosen,
+                            "issues": [issue.model_dump(mode="json") for issue in selection_issues],
+                        },
+                    )
+                    if not selection_issues:
+                        break
+                if selection_issues:
+                    chosen = [source.ref for source in candidates[:3]]
+                    await record(
+                        "repair.exhausted",
+                        outcome="fallback",
+                        message="选择纠错后仍不合格，采用有界候选继续校验。",
+                    )
+            chosen_set = set(chosen)
+            sources = [
+                source.model_copy(
+                    update={
+                        "selected": source.ref in chosen_set,
+                        "selection_reason": (
+                            "selector_fallback" if selection_issues else "selected_by_model"
+                        )
+                        if source.ref in chosen_set
+                        else source.selection_reason,
+                    }
+                )
+                for source in sources
+            ]
+            selected = [source for source in sources if source.selected]
+            budget_limited = len(candidates) < len(sources)
+            pending: dict[str, list[ValidationIssue]] = {}
+            seen_targets: set[str] = set()
+            issue_counter = 0
+
+            async def check_row(row, target):
+                """Return a checked point/citations or diagnostic facts only."""
+                nonlocal issue_counter
+                if isinstance(row, ParseIssue):
+                    issues = [row]
+                    checked = None
+                else:
+                    by_ref = {str(source.ref): source for source in selected}
+                    unknown = [ref for ref in row.citation_ids if ref not in by_ref]
+                    if unknown:
+                        issues = [
+                            ValidationIssue(
+                                reason_code="citation_not_in_selected_evidence",
+                                field_path="citation_ids",
+                                offending_text=row.text,
+                                actual=",".join(unknown),
+                                required=",".join(by_ref),
+                                message="引用编号不属于本轮选中资料；只能使用允许的编号重新引用。",
+                            )
+                        ]
+                        checked = None
+                    else:
+                        mapped = row.model_copy(
+                            update={
+                                "sentence_id": target,
+                                "citation_ids": [
+                                    by_ref[ref].citation.chunk_id for ref in row.citation_ids
+                                ],
+                            }
+                        )
+                        checked = await self._evidence_guard.validate_organized(
+                            mapped, call, support_binding, self._evidence_reader
+                        )
+                        issues = list(checked.issues)
+                        if not checked.supported and not issues:
+                            issues = [
+                                ValidationIssue(
+                                    reason_code=checked.reason or "claim_not_supported",
+                                    message="所引资料不能支持该断言，请据同一资料改写或明确放弃。",
+                                    offending_text=row.text,
+                                    evidence_refs=mapped.citation_ids,
+                                )
+                            ]
+                        if checked.supported:
+                            # Only verified text enters the answer stream.
+                            return (
+                                AnswerPoint(
+                                    point_id=target,
+                                    text=row.text + "\n",
+                                    citation_ids=mapped.citation_ids,
+                                ),
+                                checked.verified_citations,
+                                [],
+                            )
+                fixed = []
+                reverse = {source.citation.chunk_id: str(source.ref) for source in selected}
+                for issue in issues[:8]:
+                    issue_counter += 1
+                    fixed.append(
+                        ValidationIssue(
+                            **{
+                                **issue.model_dump(),
+                                "issue_id": f"issue-{issue_counter}",
+                                "point_id": target,
+                                "offending_text": issue.offending_text[:600],
+                                "evidence_quote": issue.evidence_quote[:1200],
+                                "evidence_refs": [
+                                    reverse.get(ref, ref) for ref in issue.evidence_refs
+                                ],
+                            }
+                        )
+                    )
+                return None, [], fixed
+
+            def point_events(point, checked_citations):
+                new_citations = []
+                for citation in checked_citations:
+                    previous = citations.get(citation.citation_id)
+                    if previous is not None and previous != citation:
+                        raise ValueError("citation identity changed during one answer")
+                    if previous is None:
+                        new_citations.append(citation)
+                        yield emit(CitationReadyV2, CitationReadyData(citation=citation))
+                # Promote the point and citations together immediately before its
+                # delta; cancellation after citation.ready cannot create a snapshot
+                # containing a point/text that was never sent.
+                for citation in new_citations:
+                    citations[citation.citation_id] = citation
+                accepted.append(point)
+                yield emit(
+                    AnswerDeltaV2,
+                    AnswerDeltaData(
+                        sentence_id=point.point_id,
+                        point_id=point.point_id,
+                        text=point.text,
+                        citation_ids=point.citation_ids,
+                    ),
+                )
+
+            async def streamed_rows(request, *, repair=False, abandoned=None):
+                buffer = PointStreamBuffer(
+                    repair=repair, max_points=self._answer_max_points + int(repair)
+                )
+                limited = False
+                try:
+                    async for fragment in self._call_runner.stream(request, generator_binding):
+                        for row in buffer.feed(fragment):
+                            yield row
+                except OutputLimitExceeded:
+                    limited = True
+                tail, dropped = buffer.finish()
+                if abandoned is not None:
+                    abandoned.extend(dropped)
+                for row in tail:
+                    yield row
+                if limited and not tail:
+                    yield ParseIssue(
+                        reason_code="output_truncated",
+                        field_path="output",
+                        message="模型输出达到长度限制，请修正剩余目标或明确放弃。",
+                    )
+
+            if selected:
+                generation_request = request_for(
+                    "organization",
+                    build_organized_prompt(call, selected, max_points=self._answer_max_points),
+                    points_schema([str(source.ref) for source in selected]),
+                )
+                if await fits(generation_request):
+                    position = 0
+                    async for row in streamed_rows(generation_request):
+                        position += 1
+                        target = f"p{position}"
+                        point, ready, issues = await check_row(row, target)
+                        if point is not None and len(accepted) < self._answer_max_points:
+                            if not repeat_of_accepted(point.text):
+                                for event in point_events(point, ready):
+                                    yield event
+                        else:
+                            pending[target] = issues
+                    await record(
+                        "claim.validation",
+                        outcome="needs_repair" if pending else "ok",
+                        details={"accepted_count": len(accepted), "pending_count": len(pending)},
+                        payload={
+                            "issues": [
+                                issue.model_dump(mode="json")
+                                for issues in pending.values()
+                                for issue in issues
+                            ]
+                        },
+                    )
+                else:
+                    budget_limited = True
+                    await record(
+                        "prompt.budget",
+                        outcome="limited",
+                        message="选中资料与整理提示词超过预算，保留原文。",
+                    )
+            if pending:
+                # All first-pass failures share ONE repair, including formatting.
+                repair_issues = [issue for issues in pending.values() for issue in issues][:64]
+                repair_request = request_for(
+                    "organization_repair",
+                    build_repair_prompt(
+                        call,
+                        selected,
+                        repair_issues,
+                        [
+                            {
+                                **point.model_dump(mode="json"),
+                                "citation_ids": [
+                                    str(source.ref)
+                                    for source in selected
+                                    if source.citation.chunk_id in point.citation_ids
+                                ],
+                            }
+                            for point in accepted
+                        ],
+                    ),
+                    points_schema([str(source.ref) for source in selected], repair=True),
+                    attempt=1,
+                )
+                if await fits(repair_request):
+                    await record(
+                        "repair.requested",
+                        attempt=1,
+                        message="已汇总失败要点及具体诊断，统一修正一次。",
+                        details={"target_count": len(pending)},
+                    )
+                    abandoned: list[str] = []
+                    async for row in streamed_rows(
+                        repair_request, repair=True, abandoned=abandoned
+                    ):
+                        target = row.point_id if isinstance(row, ParseIssue) else row.sentence_id
+                        if target not in pending or target in seen_targets or target in abandoned:
+                            await record(
+                                "repair.validated",
+                                outcome="rejected",
+                                message="修正返回未知、已完成或重复目标，不追加输出。",
+                            )
+                            continue
+                        seen_targets.add(target)
+                        point, ready, issues = await check_row(row, target)
+                        if point is not None and not repeat_of_accepted(point.text, similar=True):
+                            for event in point_events(point, ready):
+                                yield event
+                            del pending[target]
+                            await record(
+                                "repair.validated",
+                                attempt=1,
+                                outcome="ok",
+                                message="失败目标修正后通过完整校验。",
+                            )
+                        else:
+                            await record(
+                                "repair.validated",
+                                attempt=1,
+                                outcome="invalid",
+                                message="修正后仍不受支持或重复已通过内容，不再重试。",
+                                payload={
+                                    "issues": [issue.model_dump(mode="json") for issue in issues]
+                                },
+                            )
+                    if pending:
+                        await record(
+                            "repair.exhausted",
+                            outcome="invalid",
+                            message="本轮纠错后仍有未通过或已放弃目标，不增加第三次调用。",
+                        )
+                else:
+                    await record(
+                        "repair.exhausted",
+                        outcome="limited",
+                        message="纠错提示词超过预算，保留有效结果，不拆成多次调用。",
+                    )
+            mode = (
+                "organized"
+                if accepted and not pending and not budget_limited
+                else ("partial" if accepted else "source_only")
+            )
+            note = {
+                "organized": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+                "partial": "仅保留已验证要点；部分输出经一次纠错仍未通过，或上下文受限。",
+                "source_only": "已找到可信来源；本轮未形成通过校验的AI整理，以下仅供原文参考。",
+            }[mode]
+            if not chosen:
+                note = "模型未采纳候选资料；以下为检索原文，不作为已回答问题的证明。"
+            final = snapshot(answer_mode=mode, coverage_note=note)
+            await record(
+                "terminal",
+                outcome=mode,
+                message=note,
+                details={"accepted_count": len(accepted), "unresolved_count": len(pending)},
+            )
+            yield emit(AnswerCompletedV2, AnswerCompletedData(answer=final))
+            validate_answer_event_sequence_v2(events, require_terminal=True)
+        except asyncio.CancelledError:
+            if events and events[-1].event not in {
+                "answer.completed",
+                "answer.failed",
+                "answer.refused",
+                "answer.cancelled",
+            }:
+                final = snapshot(
+                    AnswerTerminal.CANCELLED,
+                    incomplete=bool(accepted),
+                    coverage_note="执行已取消，保留此前通过校验的内容。",
+                )
+                yield emit(
+                    AnswerCancelledV2,
+                    AnswerCancelledData(
+                        reason="cancelled", incomplete=bool(accepted), answer=final
+                    ),
+                )
+            raise
+        except Exception as error:
+            if events and events[-1].event in {
+                "answer.completed",
+                "answer.failed",
+                "answer.refused",
+                "answer.cancelled",
+            }:
+                raise
+            code = getattr(getattr(error, "code", None), "value", "answer_execution_failed")
+            await record(
+                "terminal",
+                outcome="failed",
+                message="问答执行异常，未进入额外模型纠错。",
+                details={"reason_code": code, "exception_class": type(error).__name__},
+            )
+            final = snapshot(
+                AnswerTerminal.FAILED,
+                error_code=code,
+                incomplete=bool(accepted),
+                coverage_note="执行失败，保留此前通过校验的内容及原文。",
+            )
+            yield emit(
+                AnswerFailedV2,
+                AnswerFailedData(reason=code, incomplete=bool(accepted), answer=final),
+            )
+
     async def _answer_call(
         self,
         call: PinnedAnswerCall,
@@ -408,6 +1009,12 @@ class QAService:
         evidence-sufficiency check may use the rewritten string. Otherwise a
         pure anaphoric question ("它呢?") could never find its evidence.
         """
+        if self.organized_answers:
+            async for event in self._organized_answer_call(
+                call, selected_hits=selected_hits, retrieval_question=retrieval_question
+            ):
+                yield event
+            return
         evidence_question = retrieval_question or call.generation.question
         seq = 0
         events: list[AnswerEventV2] = []
@@ -468,9 +1075,7 @@ class QAService:
 
             if selected_hits is None:
                 # The rewriter may expand the query for retrieval only.
-                retrieval_query = await self.rewrite_for_retrieval(
-                    call, list(call.context.turns)
-                )
+                retrieval_query = await self.rewrite_for_retrieval(call, list(call.context.turns))
                 hits = await self._retriever.retrieve(
                     retrieval_query,
                     call.resolved_scope,
@@ -485,9 +1090,7 @@ class QAService:
             retrieved_chunk_ids = {hit.chunk_id for hit in hits}
             if len(retrieved_chunk_ids) != len(hits):
                 raise ValueError("retrieval returned duplicate chunk IDs")
-            search_context = call.request.model_copy(
-                update={"session_id": None, "answer_id": None}
-            )
+            search_context = call.request.model_copy(update={"session_id": None, "answer_id": None})
             search_call = PinnedSearchCall(
                 request=SearchRequest(
                     question=call.generation.question,
@@ -614,7 +1217,10 @@ class QAService:
             raise
         except asyncio.CancelledError:
             if events and events[-1].event not in {
-                "answer.refused", "answer.failed", "answer.cancelled", "answer.completed"
+                "answer.refused",
+                "answer.failed",
+                "answer.cancelled",
+                "answer.completed",
             }:
                 incomplete = any(event.event == "answer.delta" for event in events)
                 yield emit(
@@ -627,7 +1233,10 @@ class QAService:
             raise
         except Exception as error:
             if events and events[-1].event in {
-                "answer.refused", "answer.failed", "answer.cancelled", "answer.completed"
+                "answer.refused",
+                "answer.failed",
+                "answer.cancelled",
+                "answer.completed",
             }:
                 raise
             if (

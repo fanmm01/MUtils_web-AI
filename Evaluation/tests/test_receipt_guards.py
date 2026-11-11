@@ -14,6 +14,7 @@ from Evaluation.report import (
     build_report,
     compare_ablations,
     load_support_review,
+    write_report,
 )
 
 from qa_contracts.answers import RetrievalConfig, RetrievalReceipt
@@ -239,6 +240,43 @@ def test_two_arms_may_not_reuse_one_receipt() -> None:
                 _prov(keyword, "run_b", keyword_copy),
             ],
         )
+
+
+def test_multiple_request_receipts_are_compared_and_any_cross_run_reuse_is_rejected(
+    tmp_path: Path,
+) -> None:
+    fusion = _report("fusion", fingerprints=[FP])
+    keyword = _report("keyword", chunk="chunk_b")
+    first = _receipt("fusion", receipt_id="receipt_f1", fingerprints=[FP])
+    second = _receipt("fusion", receipt_id="receipt_shared", fingerprints=[FP])
+    keyword_receipt = _receipt("keyword", receipt_id="receipt_k1")
+    fusion_provenance = build_provenance(
+        run_id="run_fusion", source="recorded_fixture", service_build={}, retrieval_config=None,
+        pinned_versions={"kb1": "v1"}, manifest_hash=MANIFEST, cases_hash=CASES,
+        qrels_hash=QRELS, started_at="2026-11-09T00:00:00Z", receipts=[first, second],
+    ).model_copy(update={"report_digest": _report_digest(fusion)})
+    keyword_provenance = _prov(keyword, "run_keyword", keyword_receipt)
+    result = compare_ablations(
+        [fusion, keyword], provenances=[fusion_provenance, keyword_provenance],
+    )
+    assert result["provenance_verified"] is True
+    assert result["receipt_ids"]["fusion"] == ["receipt_f1", "receipt_shared"]
+    assert result["receipt_ids"]["keyword"] == ["receipt_k1"]
+    assert result["retrieval_receipts"]["fusion"] is None
+    write_report(
+        fusion, {"run_provenance": fusion_provenance.model_dump(mode="json")}, tmp_path,
+    )
+    saved = json.loads((tmp_path / "provenance.json").read_text(encoding="utf-8"))
+    assert saved["receipt_ids"] == ["receipt_f1", "receipt_shared"]
+
+    # An id hidden beyond a run's first receipt must still prevent reuse.
+    reused = keyword_provenance.model_copy(update={"receipt_ids": ["receipt_k1", "receipt_shared"]})
+    with pytest.raises(ValueError, match="must not reuse one server receipt"):
+        compare_ablations([fusion, keyword], provenances=[fusion_provenance, reused])
+
+    mismatched = fusion_provenance.model_copy(update={"retrieval_mode": "vector"})
+    with pytest.raises(ValueError, match="mode disagrees"):
+        compare_ablations([fusion, keyword], provenances=[mismatched, keyword_provenance])
 
 
 def test_receipt_mode_must_match_the_report_label() -> None:

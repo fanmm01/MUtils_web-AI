@@ -126,6 +126,31 @@
             "title": "Answer Id",
             "type": "string"
           },
+          "answer_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "organized",
+                  "partial",
+                  "source_only",
+                  "refused"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer Mode"
+          },
+          "answer_points": {
+            "items": {
+              "$ref": "#/$defs/AnswerPoint"
+            },
+            "title": "Answer Points",
+            "type": "array"
+          },
           "binding": {
             "anyOf": [
               {
@@ -156,6 +181,11 @@
             ],
             "default": null,
             "title": "Completed At"
+          },
+          "coverage_note": {
+            "default": "",
+            "title": "Coverage Note",
+            "type": "string"
           },
           "created_at": {
             "format": "date-time",
@@ -195,6 +225,11 @@
             ],
             "default": null,
             "title": "Error Code"
+          },
+          "incomplete": {
+            "default": false,
+            "title": "Incomplete",
+            "type": "boolean"
           },
           "question": {
             "title": "Question",
@@ -277,6 +312,13 @@
             "title": "Session Id",
             "type": "string"
           },
+          "source_evidence": {
+            "items": {
+              "$ref": "#/$defs/SourceEvidence"
+            },
+            "title": "Source Evidence",
+            "type": "array"
+          },
           "status": {
             "$ref": "#/$defs/AnswerTerminal",
             "default": "pending"
@@ -285,6 +327,18 @@
             "default": "",
             "title": "Text",
             "type": "string"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trace Id"
           },
           "used_kb_ids": {
             "items": {
@@ -404,6 +458,17 @@
       "AnswerCancelledData": {
         "additionalProperties": false,
         "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Answer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "incomplete": {
             "default": false,
             "title": "Incomplete",
@@ -627,6 +692,20 @@
             "title": "Citation Ids",
             "type": "array"
           },
+          "point_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Point Id"
+          },
           "sentence_id": {
             "maxLength": 256,
             "minLength": 1,
@@ -740,6 +819,17 @@
       "AnswerFailedData": {
         "additionalProperties": false,
         "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Answer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "incomplete": {
             "default": false,
             "title": "Incomplete",
@@ -845,6 +935,45 @@
           "data"
         ],
         "title": "AnswerFailedV2",
+        "type": "object"
+      },
+      "AnswerPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "citation_ids": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Citation Ids",
+            "type": "array"
+          },
+          "point_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Point Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "verified",
+            "default": "verified",
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "point_id",
+          "text",
+          "citation_ids"
+        ],
+        "title": "AnswerPoint",
         "type": "object"
       },
       "AnswerRefusedData": {
@@ -1800,6 +1929,13 @@
             "minimum": 0,
             "title": "Hit Count",
             "type": "integer"
+          },
+          "source_evidence": {
+            "items": {
+              "$ref": "#/$defs/SourceEvidence"
+            },
+            "title": "Source Evidence",
+            "type": "array"
           }
         },
         "required": [
@@ -1936,6 +2072,20 @@
             ],
             "default": null,
             "title": "Rerank Model Digest"
+          },
+          "retrieval_fetch_k": {
+            "anyOf": [
+              {
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retrieval Fetch K"
           },
           "top_k": {
             "minimum": 1,
@@ -2220,6 +2370,53 @@
         ],
         "title": "SelectionStatus",
         "type": "string"
+      },
+      "SourceEvidence": {
+        "additionalProperties": false,
+        "description": "Server-read source, including candidates the model did not adopt.",
+        "properties": {
+          "citation": {
+            "$ref": "#/$defs/Citation"
+          },
+          "document_title": {
+            "default": "",
+            "title": "Document Title",
+            "type": "string"
+          },
+          "evidence_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "kb_name": {
+            "default": "",
+            "title": "Kb Name",
+            "type": "string"
+          },
+          "ref": {
+            "minimum": 1,
+            "title": "Ref",
+            "type": "integer"
+          },
+          "selected": {
+            "default": false,
+            "title": "Selected",
+            "type": "boolean"
+          },
+          "selection_reason": {
+            "default": "candidate",
+            "title": "Selection Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "ref",
+          "citation"
+        ],
+        "title": "SourceEvidence",
+        "type": "object"
       }
     },
     "discriminator": {

@@ -73,7 +73,13 @@ class KnowledgeRouter:
         snapshots: SnapshotReader,
         retriever: object,
         reranker: Reranker | None = None,
+        broaden_candidates: bool = False,
+        candidate_kb_cap: int = 50,
     ) -> None:
+        if type(candidate_kb_cap) is not int or not 1 <= candidate_kb_cap <= 50:
+            raise ValueError("candidate_kb_cap must be between 1 and 50")
+        self._broaden_candidates = broaden_candidates
+        self._candidate_kb_cap = candidate_kb_cap
         self._catalog = catalog
         self._snapshots = snapshots
         self._retriever = retriever
@@ -130,7 +136,22 @@ class KnowledgeRouter:
             if any(item.kb_id not in access.kb_ids or not item.version_id for item in descriptors):
                 raise PermissionDenied("retrieve knowledge base")
             ranked = await self.rank_candidates(query, descriptors, context)
-            if not ranked and descriptors:
+            if self._broaden_candidates:
+                matched = {item.kb_id: item for item in ranked}
+                ranked = [
+                    matched.get(item.kb_id) or RankedKB(
+                        kb_id=item.kb_id, score=0.0, reason="bounded authorized catalog candidate"
+                    )
+                    for item in descriptors
+                ]
+                ranked.sort(key=lambda item: (-item.score, item.kb_id))
+                ranked = ranked[: self._candidate_kb_cap]
+                selected_ids = {item.kb_id for item in ranked}
+                descriptors = sorted(
+                    (item for item in descriptors if item.kb_id in selected_ids),
+                    key=lambda item: item.kb_id,
+                )
+            elif not ranked and descriptors:
                 # Metadata can be empty even when the authorized immutable
                 # snapshot has relevant body evidence. Probe a deterministic,
                 # bounded subset; never expand beyond the authorized catalog.
@@ -259,7 +280,7 @@ class KnowledgeRouter:
             item.kb_id for item in prepared.pinned_targets
         }:
             raise ValueError("unresolved ranked candidate")
-        maximum = prepared.requested.max_kbs or 1
+        maximum = prepared.requested.max_kbs or (20 if self._broaden_candidates else 1)
         candidate_hits: dict[str, list[Hit]] | None = None
         if full_retrieval_top_k is not None:
             candidate_hits = await self._retrieve_candidates(
@@ -268,19 +289,21 @@ class KnowledgeRouter:
             probes = []
             for target in prepared.pinned_targets:
                 hits = candidate_hits[target.kb_id]
-                # A semantically relevant hit can share no query words, so the
-                # probe score is the binding's public reranker relevance, never
-                # per-KB lexical coverage or per-KB cosine.
-                search_scope = await self._snapshots.search_scope(target, access)
+                # Legacy vector routing requires the common bound scorer.
+                # Expanded routing keeps zero-overlap hits as candidates and
+                # leaves reranking to the one merged pool.
+                vector_backed = False
+                if not self._broaden_candidates:
+                    search_scope = await self._snapshots.search_scope(target, access)
+                    vector_backed = search_scope.vector_index_ref is not None
                 score = await self._relevance(
-                    search_query, hits, binding,
-                    vector_backed=search_scope.vector_index_ref is not None,
+                    search_query, hits, binding, vector_backed=vector_backed,
                 )
                 probes.append(
                     ProbeResult(
                         kb_id=target.kb_id,
                         version_id=target.version_id,
-                        has_evidence=bool(hits) and score > 0,
+                        has_evidence=bool(hits) and (self._broaden_candidates or score > 0),
                         score=score,
                     )
                 )
@@ -306,6 +329,8 @@ class KnowledgeRouter:
         top_k: int,
     ) -> dict[str, list[Hit]]:
         results: dict[str, list[Hit]] = {}
+        fetch = getattr(self._retriever, "fetch_k", None)
+        candidate_k = fetch(top_k) if callable(fetch) else top_k
 
         async def _one(target: PinnedKBTarget) -> None:
             search_scope = await self._snapshots.search_scope(target, access)
@@ -322,13 +347,13 @@ class KnowledgeRouter:
                 query,
                 search_scope,
                 binding,
-                top_k,
+                candidate_k,
                 rerank=False,
                 access=access,
                 resolved_scope=pinned_scope,
                 evidence_reader=_PinnedChunkReader(self._snapshots, pinned_scope),
             )
-            if len(hits) > top_k or any(
+            if len(hits) > candidate_k or any(
                 (hit.kb_id, hit.version_id) != (target.kb_id, target.version_id)
                 for hit in hits
             ):
@@ -404,11 +429,13 @@ class KnowledgeRouter:
                 resolved_at=scope.resolved_at,
             )
             probe_reader = _PinnedChunkReader(self._snapshots, pinned_scope)
+            probe_options = {"rerank": False} if self._broaden_candidates else {}
             hits = await self._retriever.retrieve(
                 query,
                 search_scope,
                 binding,
                 budget.max_chunks_per_kb,
+                **probe_options,
                 access=access,
                 resolved_scope=pinned_scope,
                 evidence_reader=probe_reader,
@@ -426,7 +453,7 @@ class KnowledgeRouter:
             return ProbeResult(
                 kb_id=target.kb_id,
                 version_id=target.version_id,
-                has_evidence=bool(hits) and score > 0,
+                has_evidence=bool(hits) and (self._broaden_candidates or score > 0),
                 score=score,
             )
 
@@ -445,8 +472,8 @@ class KnowledgeRouter:
         self, query: str, hits: list[Hit], binding: InferenceBinding,
         *, vector_backed: bool = False,
     ) -> float:
-        """Keep keyword-only routing model-free; require a bound semantic scorer."""
-        if vector_backed:
+        """Preserve common scores; expanded routing passes candidates to selection."""
+        if vector_backed and not self._broaden_candidates:
             # The capability gate cannot depend on the query text or hit count:
             # missing the common scorer is an error, never a business no_match.
             binding.require_role(ModelRole.RERANKER)
@@ -475,6 +502,26 @@ class KnowledgeRouter:
         scores = {item.kb_id: item.score for item in ranked}
         if len(scores) != len(ranked) or set(scores) != {item.kb_id for item in probes}:
             raise ValueError("probe set differs from the prepared candidates")
+        if self._broaden_candidates:
+            relevant = sorted(
+                (item for item in probes if item.has_evidence),
+                key=lambda item: (-item.score, -scores[item.kb_id], item.kb_id),
+            )[:max_kbs]
+            if not relevant:
+                return SelectionResult(
+                    status=SelectionStatus.NO_MATCH,
+                    mode="auto",
+                    reason="no retrieved evidence in authorized candidates",
+                )
+            return SelectionResult(
+                status=SelectionStatus.RESOLVED,
+                mode="auto",
+                targets=[
+                    PinnedKBTarget(kb_id=item.kb_id, version_id=item.version_id)
+                    for item in relevant
+                ],
+                reason="bounded authorized evidence candidates selected for common ranking",
+            )
         relevant = sorted(
             (item for item in probes if item.has_evidence and item.score > 0),
             key=lambda item: (-item.score, -scores[item.kb_id], item.kb_id),

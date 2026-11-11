@@ -228,6 +228,31 @@
   overflow-wrap: anywhere;
 }
 
+.qa-answer-points {
+  padding-inline-start: 20px;
+}
+
+.qa-answer-points > li + li {
+  margin-block-start: 16px;
+}
+
+.qa-point-source {
+  margin-block-start: 8px;
+  min-width: 0;
+}
+
+.qa-point-source-quote {
+  margin: 4px 0;
+  padding: 8px 10px;
+  border-inline-start: 3px solid var(--qa-border);
+  background: var(--qa-surface);
+  overflow-wrap: anywhere;
+}
+
+.qa-point-source .qa-citation-meta {
+  margin-block: 4px 0;
+}
+
 .qa-citation-detail {
   display: grid;
   grid-template-columns: minmax(90px, auto) minmax(0, 1fr);

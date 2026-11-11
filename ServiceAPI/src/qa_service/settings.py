@@ -92,6 +92,17 @@ class Settings(ContractModel):
     chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)
     vector: VectorSettings = Field(default_factory=VectorSettings)
     upload: UploadSettings = Field(default_factory=UploadSettings)
+    organized_answers: bool = True
+    retrieval_fetch_k: int = Field(default=30, ge=1)
+    candidate_pool_k: int = Field(default=10, ge=1)
+    answer_max_points: int = Field(default=8, ge=1)
+    generation_context_tokens: int = Field(default=8192, ge=1)
+    max_model_output_chars: int = Field(default=64000, ge=1)
+    #: Local payloads are opt-in and never part of an HTTP response.
+    debug_trace: Literal["off", "local"] = "off"
+    trace_launch_id: str = ""
+    trace_max_bytes: int = Field(default=2 * 1024 * 1024, ge=1)
+    trace_retention_days: int = Field(default=7, ge=1)
     #: Server-level retrieval arm selection, for controlled ablations.
     #: ``auto`` keeps the existing behaviour byte-for-byte; an explicit mode
     #: forces exactly one arm and fails loudly when the snapshot cannot serve it.
@@ -181,7 +192,26 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
             max_bytes=int(env.get("QA_UPLOAD_MAX_BYTES", str(200 * 1024 * 1024)))
         ),
         retrieval_mode=_retrieval_mode(env.get("QA_RETRIEVAL_MODE")),
+        organized_answers=_bool_env(env.get("QA_ORGANIZED_ANSWERS", "true")),
+        retrieval_fetch_k=int(env.get("QA_RETRIEVAL_FETCH_K", "30")),
+        candidate_pool_k=int(env.get("QA_CANDIDATE_POOL_K", "10")),
+        answer_max_points=int(env.get("QA_ANSWER_MAX_POINTS", "8")),
+        generation_context_tokens=int(env.get("QA_GENERATION_CONTEXT_TOKENS", "8192")),
+        max_model_output_chars=int(env.get("QA_MAX_MODEL_OUTPUT_CHARS", "64000")),
+        debug_trace=env.get("QA_DEBUG_TRACE", "off").strip().lower(),
+        trace_launch_id=env.get("QA_TRACE_LAUNCH_ID", "").strip(),
+        trace_max_bytes=int(env.get("QA_TRACE_MAX_BYTES", str(2 * 1024 * 1024))),
+        trace_retention_days=int(env.get("QA_TRACE_RETENTION_DAYS", "7")),
     )
+
+
+def _bool_env(raw: str) -> bool:
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError("QA_ORGANIZED_ANSWERS must be a boolean")
 
 
 RETRIEVAL_MODES = ("auto", "keyword", "vector", "fusion", "fusion_rerank")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -57,6 +58,127 @@ def _emit(ctx: typer.Context, payload: object) -> None:
         typer.echo("ok")
         return
     typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _emit_answer(ctx: typer.Context, payload: dict[str, Any]) -> None:
+    """Format only ask; machine output and other commands keep their full DTOs."""
+    if ctx.obj["json"]:
+        _emit(ctx, payload)
+        return
+    answer = payload.get("answer")
+    if not isinstance(answer, dict) and "answer_id" in payload and "status" in payload:
+        answer = payload
+    if not isinstance(answer, dict):
+        handle = payload.get("handle")
+        if isinstance(handle, dict):
+            typer.echo(f"回答仍在处理中：{handle.get('answer_id', '')}")
+            typer.echo(f"会话：{handle.get('session_id', '')}")
+            typer.echo(f"查询：{handle.get('poll_url', '')}")
+            typer.echo(f"事件：{handle.get('events_url', '')}")
+            typer.echo("已达到本次等待上限，可稍后通过查询地址读取结果。")
+            return
+        _emit(ctx, payload)
+        return
+
+    sources = answer.get("source_evidence") or []
+    points = answer.get("answer_points") or []
+    mode = answer.get("answer_mode")
+    refs = {source["citation"]["chunk_id"]: source["ref"] for source in sources}
+    typer.echo("AI 整理")
+    if mode == "source_only":
+        typer.echo("  仅提供检索原文，未形成通过核验的 AI 整理。")
+    else:
+        if mode == "partial":
+            typer.echo("  部分整理：仅展示已核验的要点。")
+        if points:
+            for point in {point["point_id"]: point for point in points}.values():
+                markers = " ".join(
+                    f"[{refs.get(chunk_id, chunk_id)}]"
+                    for chunk_id in dict.fromkeys(point["citation_ids"])
+                )
+                typer.echo(f"  - {point['text']} {markers}")
+        elif answer.get("text"):
+            typer.echo(f"  {answer['text']}")
+        elif answer.get("status") == "refused":
+            typer.echo(f"  无法回答：{answer.get('refusal_reason') or '证据不足'}")
+        else:
+            typer.echo("  暂无整理内容。")
+    if answer.get("coverage_note"):
+        typer.echo(f"  覆盖说明：{answer['coverage_note']}")
+    if answer.get("status") in {"failed", "cancelled"}:
+        status = "回答失败" if answer["status"] == "failed" else "回答已取消"
+        detail = f"：{answer['error_code']}" if answer.get("error_code") else ""
+        typer.echo(f"  {status}{'（输出不完整）' if answer.get('incomplete') else ''}{detail}")
+
+    typer.echo("\n检索原文")
+    if not sources:
+        sources = [
+            {"evidence_id": citation["citation_id"], "ref": index, "citation": citation}
+            for index, citation in enumerate(answer.get("citations") or [], 1)
+        ]
+    if not sources:
+        typer.echo("  暂无原文。")
+    for source in {source["evidence_id"]: source for source in sources}.values():
+        citation = source["citation"]
+        title = source.get("document_title") or citation.get("revision_id", "文档")
+        kb_name = source.get("kb_name") or citation.get("kb_id", "")
+        typer.echo(f"  [{source['ref']}] {title} · {kb_name}")
+        typer.echo(f"    定位：{_describe_locator(citation.get('locator'))}")
+        typer.echo(
+            f"    版本 / 修订：{citation.get('version_id', '')} / "
+            f"{citation.get('revision_id', '')}"
+        )
+        if "selected" in source:
+            adopted = mode != "source_only" and any(
+                citation.get("chunk_id") in point["citation_ids"] for point in points
+            )
+            adoption = "检索候选（未采用）"
+            if source["selected"]:
+                adoption = "已被整理采用" if adopted else "已选资料（尚无通过的整理引用）"
+            reason = source.get("selection_reason")
+            typer.echo(f"    采纳：{adoption}{f' · {reason}' if reason else ''}")
+        else:
+            typer.echo("    采纳：回答引用")
+        for line in citation.get("quote", "").splitlines():
+            typer.echo(f"    {line}")
+
+
+def _describe_locator(locator: dict[str, Any] | None) -> str:
+    if not locator:
+        return "未提供"
+    labels = {
+        "page": "页", "heading": "标题", "paragraph": "段落", "start_line": "起始行",
+        "end_line": "结束行", "sheet": "工作表", "cell_range": "单元格",
+        "table": "表格", "row": "行", "column": "列", "qa_id": "问答条目",
+    }
+    return " · ".join(
+        f"{label} {locator[field]}"
+        for field, label in labels.items() if locator.get(field) is not None
+    ) or str(locator.get("kind", "原文位置"))
+
+
+def _follow_answer(
+    client: Client, payload: dict[str, Any], follow_seconds: float
+) -> dict[str, Any]:
+    """Poll a durable handle within an explicit additional wait budget."""
+    handle = payload.get("handle")
+    answer = payload.get("answer")
+    if (not isinstance(handle, dict) or follow_seconds <= 0
+            or (isinstance(answer, dict) and answer.get("status") != "pending")):
+        return payload
+    answer_id = handle.get("answer_id")
+    if not answer_id:
+        return payload
+    deadline = time.monotonic() + follow_seconds
+    interval = min(5.0, max(0.1, float(handle.get("retry_after_ms", 500)) / 1000))
+    while time.monotonic() < deadline:
+        current = client.get_answer(answer_id)
+        if current.get("status") in {"completed", "refused", "failed", "cancelled"}:
+            return {**payload, "answer": current, "handle": None}
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(interval, remaining))
+    return payload
 
 
 def _selection(
@@ -325,10 +447,19 @@ def ask(
     inference_policy: Annotated[str, typer.Option("--inference-policy")] = "local_only",
     session_id: Annotated[str | None, typer.Option("--session")] = None,
     key: Annotated[str | None, typer.Option("--idempotency-key")] = None,
+    wait_seconds: Annotated[
+        float, typer.Option("--wait-seconds", min=0, max=120, help="initial server wait")
+    ] = 30.0,
+    follow_seconds: Annotated[
+        float, typer.Option("--follow-seconds", min=0, max=600,
+                            help="additional bounded polling; 0 returns the handle immediately")
+    ] = 120.0,
 ) -> None:
     selection = _selection(kb, auto, candidate_kb, max_kbs)
     inference = {"profile_id": inference_profile, "policy": inference_policy}
-    _emit(ctx, _client(ctx).ask(question, selection, inference, session_id, key))
+    client = _client(ctx)
+    payload = client.ask(question, selection, inference, session_id, key, wait_seconds=wait_seconds)
+    _emit_answer(ctx, _follow_answer(client, payload, follow_seconds))
 
 
 @app.command("history")

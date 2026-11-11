@@ -121,8 +121,36 @@ def test_build_provenance_rejects_inconsistent_receipts() -> None:
     with pytest.raises(ValueError, match="config_hash"):
         build_provenance(**kwargs, receipts=[tampered])
     second = base.model_copy(update={"receipt_id": "receipt_2"})
-    with pytest.raises(ValueError, match="exactly one receipt"):
-        build_provenance(**kwargs, receipts=[base, second])
+    combined = build_provenance(**kwargs, receipts=[second, base, second])
+    assert combined.receipt_ids == ["receipt_1", "receipt_2"]
+    assert combined.retrieval_receipt_id is None
+    assert combined.retrieval_config_hash == config.fingerprint()
+    assert combined.mode_verification == "server_reported"
+    same_orderless = build_provenance(**kwargs, receipts=[base, second])
+    assert combined.fingerprint() == same_orderless.fingerprint()
+    replaced = base.model_copy(update={"receipt_id": "receipt_3"})
+    assert combined.fingerprint() != build_provenance(
+        **kwargs, receipts=[base, replaced],
+    ).fingerprint()
+    single = build_provenance(**kwargs, receipts=[base])
+    legacy = RunProvenance.model_validate(single.model_dump(exclude={"receipt_ids"}))
+    assert single.fingerprint() == legacy.fingerprint()
+    assert legacy.observed_receipt_ids() == ["receipt_1"]
+
+    changed = config.model_copy(update={"top_k": 10})
+    different_config = second.model_copy(update={
+        "config": changed, "config_hash": changed.fingerprint(),
+    })
+    with pytest.raises(ValueError, match="identical retrieval configs and modes"):
+        build_provenance(**kwargs, receipts=[base, different_config])
+    different_mode = second.model_copy(update={"effective_mode": "vector"})
+    with pytest.raises(ValueError, match="identical retrieval configs and modes"):
+        build_provenance(**kwargs, receipts=[base, different_mode])
+    # Reusing an id with another valid configuration cannot hide inconsistency.
+    with pytest.raises(ValueError, match="identical retrieval configs and modes"):
+        build_provenance(**kwargs, receipts=[
+            base, different_config.model_copy(update={"receipt_id": base.receipt_id}),
+        ])
 
 
 def test_build_provenance_rejects_an_unknown_mode_name() -> None:

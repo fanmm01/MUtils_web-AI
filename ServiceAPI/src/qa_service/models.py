@@ -492,12 +492,10 @@ class ModelRuntimeService:
                     runtime_target_id=runtime_target_id,
                 )
             )
-        # The QA core requires support_checker and token_counter, but both are
-        # served by deterministic local adapters (LOCALLY_ADAPTED_ROLES) and a
-        # profile need not list them. Binding them to the generator's identity
-        # keeps the immutable binding role-complete; no model call is made for
-        # these roles, and reporting them as missing used to fail every answer
-        # from a minimal profile.
+        # Supplement auxiliary roles from the generator identity when absent.
+        # Token counting stays local. Legacy support uses deterministic checking;
+        # organized paraphrases may call this same pinned support identity, which
+        # is a consistency check rather than independent fact verification.
         from qa_contracts.models import ModelRole as _Role
 
         present = {bound.role for bound in roles}

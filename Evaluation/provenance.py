@@ -40,8 +40,10 @@ class RunProvenance(BaseModel):
     retrieval_config_hash: str | None = None
     #: Only the server's effective mode, never the requested report label.
     retrieval_mode: str | None = None
-    #: Identity and canonical config of the server receipt that proved the mode.
+    #: Legacy single-request identity; omitted for a multi-request run.
     retrieval_receipt_id: str | None = None
+    #: All distinct request receipts observed in this run, in canonical order.
+    receipt_ids: list[str] = Field(default_factory=list)
     retrieval_config: dict[str, Any] = Field(default_factory=dict)
     #: SHA-256 of the immutable report.json payload. Set when the report is written.
     report_digest: str | None = None
@@ -58,14 +60,24 @@ class RunProvenance(BaseModel):
     started_at: str = Field(min_length=1)
     finished_at: str | None = None
 
+    def observed_receipt_ids(self) -> list[str]:
+        """Canonical identities, including legacy sidecars with only one id."""
+        identities = [*self.receipt_ids]
+        if self.retrieval_receipt_id is not None:
+            identities.append(self.retrieval_receipt_id)
+        if any(not isinstance(item, str) or not item.strip() for item in identities):
+            raise ValueError("receipt identities must be nonempty strings")
+        return sorted(set(identities))
+
     def fingerprint(self) -> str:
         """Stable hash of the run's *inputs and origin*, not its results."""
+        identities = self.observed_receipt_ids()
         payload = {
             "source": self.source,
             "service_build": self.service_build,
             "retrieval_config_hash": self.retrieval_config_hash,
             "retrieval_mode": self.retrieval_mode,
-            "retrieval_receipt_id": self.retrieval_receipt_id,
+            "retrieval_receipt_id": identities[0] if len(identities) == 1 else None,
             "retrieval_config": self.retrieval_config,
             "mode_verification": self.mode_verification,
             "pinned_versions": self.pinned_versions,
@@ -73,6 +85,8 @@ class RunProvenance(BaseModel):
             "dataset_cases_hash": self.dataset_cases_hash,
             "dataset_qrels_hash": self.dataset_qrels_hash,
         }
+        if len(identities) > 1:
+            payload["receipt_ids"] = identities
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
@@ -99,31 +113,40 @@ def build_provenance(
 
     A receipt is stronger evidence than a caller-supplied dict: it must
     round-trip through the frozen contract validator (so ``config_hash`` matches
-    its own config and the mode agrees with the declared vectors/reranking), and
-    every observed case must carry the *same* receipt. ``receipt_id`` values are
-    recorded so two runs cannot reuse one server call.
+    its own config and the mode agrees with the declared vectors/reranking).
+    Requests may have different receipt ids, but every receipt must declare the
+    same effective mode and pinned retrieval configuration. All observed ids
+    are retained so a second run cannot reuse any of those server calls.
 
     Without receipts the run stays ``unverified``: the config dict alone is not
     accepted any more, because it was never server-authenticated.
     """
     if receipts:
         validated = [_validated_receipt(item) for item in receipts]
-        unique = {item.receipt_id: item for item in validated}
-        if len(unique) != 1:
-            raise ValueError("one evaluation run must observe exactly one receipt")
-        receipt = next(iter(unique.values()))
+        receipt = validated[0]
+        config_payload: dict[str, Any] = receipt.config.model_dump(mode="json")
+        if any(
+            item.config_hash != receipt.config_hash
+            or item.effective_mode != receipt.effective_mode
+            or item.config.model_dump(mode="json") != config_payload
+            for item in validated[1:]
+        ):
+            raise ValueError(
+                "one evaluation run must observe identical retrieval configs and modes"
+            )
+        receipt_ids = sorted({item.receipt_id for item in validated})
         mode_status = "server_reported"
         note = ""
         config_hash = receipt.config_hash
         mode = receipt.effective_mode
-        receipt_id = receipt.receipt_id
-        config_payload: dict[str, Any] = receipt.config.model_dump(mode="json")
+        receipt_id = receipt_ids[0] if len(receipt_ids) == 1 else None
     else:
         mode_status = "unverified"
         note = "no server-issued retrieval receipt was observed for this run"
         config_hash = None
         mode = None
         receipt_id = None
+        receipt_ids = []
         config_payload = dict(retrieval_config or {})
     return RunProvenance(
         run_id=run_id,
@@ -132,6 +155,7 @@ def build_provenance(
         retrieval_config_hash=config_hash,
         retrieval_mode=mode,
         retrieval_receipt_id=receipt_id,
+        receipt_ids=receipt_ids,
         retrieval_config=config_payload,
         mode_verification=mode_status,
         mode_verification_note=note,

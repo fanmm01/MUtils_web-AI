@@ -86,6 +86,46 @@ def test_answer_digest_is_none_for_empty_text() -> None:
     assert _answer_digest("x").startswith("sha256:")
 
 
+def test_result_modes_survive_reports_and_only_complete_answers_count(tmp_path: Path) -> None:
+    modes = ["organized", "partial", "source_only", "refused"]
+    observations = [
+        Observation(
+            case=_case(f"c{index}"), predicted_kbs=["kb1"], selection_status="resolved",
+            retrieved=[_evidence()], answer_mode=mode, answer_status="completed",
+            source_evidence=(_evidence("source"),), source_valid=(True,),
+        )
+        for index, mode in enumerate(modes)
+    ]
+    report, extras = _report(observations)
+    assert extras["completed_answers"] == 1
+    assert extras["refused_answerable_cases"] == 2
+    assert extras["partial_answers"] == 1 and extras["source_only_answers"] == 1
+    assert extras["false_refusal_rate"] == 0.5
+    assert extras["source_mechanical_validity"] == 1.0
+    assert extras["answer_mode_counts"] == dict.fromkeys(modes, 1)
+    assert extras["answer_modes"] == {f"c{i}": mode for i, mode in enumerate(modes)}
+    assert [row.refused for row in report.cases] == [False, False, True, True]
+    assert all(
+        f"answer_mode={mode}" in row.notes for row, mode in zip(report.cases, modes, strict=True)
+    )
+    assert all({row.chunk_id for row in case.retrieved} == {"chunk1", "source"}
+               for case in report.cases)
+    json_path, md_path = write_report(report, extras, tmp_path)
+    saved = json.loads(json_path.read_text(encoding="utf-8"))
+    assert "answer_mode=partial" in saved["cases"][1]["notes"]
+    assert "source_only" in md_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled", "pending"])
+def test_incomplete_execution_never_counts_as_a_completed_answer(status) -> None:
+    report, extras = _report([Observation(
+        case=_case(), predicted_kbs=["kb1"], selection_status="resolved", retrieved=[_evidence()],
+        answer_mode="organized", answer_status=status, failure=FailureCategory.RUNTIME,
+    )])
+    assert extras["completed_answers"] == 0
+    assert report.cases[0].failure_category == FailureCategory.RUNTIME
+
+
 def test_all_strings_flattens_nested_values() -> None:
     assert "deep" in _all_strings({"a": [{"b": "deep"}, ("c", "more")]})
     assert _all_strings(42) == ""

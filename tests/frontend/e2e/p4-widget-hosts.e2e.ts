@@ -69,8 +69,17 @@ for (const [label, url] of [["site A", SITE_A], ["site B", SITE_B]] as const) {
     await waitForRequest(ctx, /^POST \/v1\/sessions$/);
     await waitForRequest(ctx, /^POST \/v1\/sessions\/[^/]+\/answers$/);
 
-    // Citation detail: a real GET through the public API. The citation list is
-    // collapsed by default, so the operator opens it first.
+    // Each point shows the cited original directly below its numeric marker;
+    // reading it does not expand the full retrieval overview.
+    const original = page.locator("qa-widget .qa-point-source-quote").first();
+    await expect(original).toBeVisible({ timeout: 30_000 });
+    const overview = page.locator("qa-widget .qa-citation-box").first();
+    await expect(overview).not.toHaveAttribute("open", "");
+    expect(await original.innerText()).toContain("verifying the release manifest");
+    await page.screenshot({ path: test.info().outputPath("inline-cited-original.png") });
+
+    // Details still have a real GET through the public API when the reader opens
+    // the optional overview explicitly.
     await page.locator("qa-widget .qa-citation-box summary").first().click();
     const citationButton = page.locator('qa-widget [data-control="citation"]').first();
     await expect(citationButton).toBeVisible();

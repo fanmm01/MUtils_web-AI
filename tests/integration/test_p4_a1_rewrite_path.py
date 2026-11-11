@@ -93,6 +93,7 @@ def rewrite_api(tmp_path: Path):
     app = create_app(
         Settings(
             mode="operational",
+            organized_answers=False,  # Isolate rewrite behavior using the legacy evidence prompt.
             data_dir=tmp_path / "var",
             runtime_targets=[
                 {"target_id": "ollama-local", "kind": "ollama", "display_name": "local"}

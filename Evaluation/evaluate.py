@@ -9,6 +9,7 @@ and independently recorded adapter; no run is relabelled as another mode.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -283,8 +284,11 @@ def _observe(
     *,
     live: bool = False,
     expected_profile_revision: str | None = None,
+    receipt_sink: list[Any] | None = None,
 ) -> Observation:
     search, search_ms = adapter.search(case, config)
+    if receipt_sink is not None and search.retrieval_receipt is not None:
+        receipt_sink.append(search.retrieval_receipt)
     selected = search.selection_result.targets
     predicted = [t.kb_id for t in selected]
     if search.selection_result.status == SelectionStatus.RESOLVED:
@@ -374,8 +378,26 @@ def _observe(
             notes="retrieved revision is not part of the pinned snapshot",
         )
     answer, answer_ms = adapter.answer(case, config)
+    if receipt_sink is not None and answer.retrieval_receipt is not None:
+        receipt_sink.append(answer.retrieval_receipt)
+    answer_mode = answer.answer_mode
+    quality_refused = answer.status == AnswerTerminal.REFUSED or answer_mode in {
+        "source_only", "refused",
+    }
+
+    source_rows: tuple[RetrievedEvidence, ...] = ()
+    source_validity: list[bool] = []
+
+    def answer_observation(*args: Any, **kwargs: Any) -> Observation:
+        kwargs.setdefault("answer_mode", answer_mode)
+        kwargs.setdefault("answer_status", answer.status.value)
+        kwargs.setdefault("refused", quality_refused)
+        kwargs.setdefault("source_evidence", source_rows)
+        kwargs.setdefault("source_valid", tuple(source_validity))
+        return Observation(*args, **kwargs)
+
     if answer.question != case.question:
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
@@ -383,8 +405,12 @@ def _observe(
             failure=FailureCategory.RUNTIME,
             notes="answer question mismatch",
         )
-    if answer.status == AnswerTerminal.COMPLETED and not answer.text.strip():
-        return Observation(
+    if (
+        answer.status == AnswerTerminal.COMPLETED
+        and not answer.text.strip()
+        and answer_mode != "source_only"
+    ):
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
@@ -393,7 +419,7 @@ def _observe(
             notes="completed answer has empty text",
         )
     if answer.status == AnswerTerminal.COMPLETED and answer.resolved_scope is None:
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
@@ -405,13 +431,113 @@ def _observe(
         not _pinned(answer.resolved_scope.targets, config.published_versions, case.candidate_kbs)
         or (search.resolved_scope is not None and answer.resolved_scope.targets != selected)
     ):
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
             evidence,
             failure=FailureCategory.AUTHORIZATION,
             notes="answer scope differs from observed pinned selection",
+        )
+    source_rows = tuple(
+        RetrievedEvidence(
+            kb_id=source.citation.kb_id,
+            version_id=source.citation.version_id,
+            revision_id=source.citation.revision_id,
+            chunk_id=source.citation.chunk_id,
+            locator=source.citation.locator.model_dump_json() if source.citation.locator else None,
+        )
+        for source in answer.source_evidence
+    )
+    if answer.source_evidence:
+        source_scope = {
+            (target.kb_id, target.version_id)
+            for target in (answer.resolved_scope.targets if answer.resolved_scope else [])
+        }
+        if any(
+            (source.citation.kb_id, source.citation.version_id) not in source_scope
+            or source.citation.kb_id not in case.candidate_kbs
+            or config.published_versions.get(source.citation.kb_id) != source.citation.version_id
+            for source in answer.source_evidence
+        ):
+            return answer_observation(
+                case, predicted, search.selection_result.status.value, evidence,
+                source_evidence=source_rows,
+                failure=FailureCategory.AUTHORIZATION,
+                notes="source evidence escaped the authorized pinned answer scope",
+            )
+        identities = [
+            (source.citation.kb_id, source.citation.version_id,
+             source.citation.revision_id, source.citation.chunk_id)
+            for source in answer.source_evidence
+        ]
+        if any(len(set(values)) != len(values) for values in (
+            identities,
+            [source.ref for source in answer.source_evidence],
+            [source.evidence_id for source in answer.source_evidence],
+            [source.citation.citation_id for source in answer.source_evidence],
+        )):
+            return answer_observation(
+                case, predicted, search.selection_result.status.value, evidence,
+                source_evidence=source_rows,
+                failure=FailureCategory.CITATION,
+                notes="source evidence identities or candidate references duplicated",
+            )
+        hit_identities = {
+            (hit.kb_id, hit.version_id, hit.revision_id, hit.chunk_id): hit for hit in hits
+        }
+        for source, identity in zip(answer.source_evidence, identities, strict=True):
+            citation = source.citation
+            source_hit = hit_identities.get(identity)
+            ok = (
+                bool(citation.quote.strip())
+                and citation.locator is not None
+                and citation.detail_path
+                == f"/v1/answers/{answer.answer_id}/citations/{citation.citation_id}"
+                and hashlib.sha256(citation.quote.encode("utf-8")).hexdigest()
+                == citation.content_hash.removeprefix("sha256:")
+            )
+            if source_hit is not None:
+                ok = ok and (
+                    citation.content_hash == source_hit.content_hash
+                    and citation.quote == source_hit.text
+                    and citation.locator == source_hit.locator
+                )
+            if pinned_snapshots is not None:
+                snapshot = pinned_snapshots.get(citation.kb_id)
+                ok = ok and (
+                    snapshot is not None
+                    and snapshot.version_id == citation.version_id
+                    and citation.revision_id in snapshot.document_revisions.values()
+                )
+            try:
+                detail = adapter.citation(answer.answer_id, citation.citation_id)
+                ok = (
+                    ok and detail.citation == citation
+                    and (not source.kb_name or source.kb_name == detail.kb_name)
+                    and (
+                        not source.document_title or source.document_title == detail.document_title
+                    )
+                )
+            except (httpx.HTTPError, ValueError, KeyError):
+                ok = False
+            source_validity.append(ok)
+        if not all(source_validity):
+            return answer_observation(
+                case, predicted, search.selection_result.status.value, evidence,
+                source_evidence=source_rows, source_valid=tuple(source_validity),
+                failure=FailureCategory.CITATION,
+                notes="source evidence detail, hash or pinned revision invalid",
+            )
+    if answer_mode == "source_only" and (
+        answer.status != AnswerTerminal.COMPLETED
+        or answer.text != "" or answer.answer_points or not source_rows
+    ):
+        return answer_observation(
+            case, predicted, search.selection_result.status.value, evidence,
+            source_evidence=source_rows, source_valid=tuple(source_validity),
+            failure=FailureCategory.GENERATION,
+            notes="source_only requires verified sources without organized text or points",
         )
     if answer.binding is None:
         # A selection that never resolved is refused before any model call; that
@@ -423,21 +549,21 @@ def _observe(
             and unresolved
             and not answer.citations
             and not answer.used_kb_ids
+            and not answer.source_evidence
         )
         if not refused_without_model:
-            return Observation(
+            return answer_observation(
                 case,
                 predicted,
                 search.selection_result.status.value,
                 evidence,
-                refused=answer.status == AnswerTerminal.REFUSED,
                 failure=FailureCategory.RUNTIME,
                 notes="answer omitted immutable inference binding",
             )
         expected_refusal = (
             not case.answerable and answer_selection.status.value == case.expected_selection
         )
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             answer_selection.status.value,
@@ -458,7 +584,7 @@ def _observe(
     if answer.status == AnswerTerminal.COMPLETED:
         required_roles.add(ModelRole.SUPPORT_CHECKER)
     if not required_roles <= {role.role for role in answer.binding.roles}:
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
@@ -470,7 +596,7 @@ def _observe(
         sorted({role.identity.digest for role in answer.binding.roles if role.identity.digest})
     )
     if any(role.location.value != "local" for role in answer.binding.roles):
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
@@ -481,7 +607,7 @@ def _observe(
     if any(role.identity.identity_status != "resolved" for role in answer.binding.roles) or (
         required_roles and any(not role_digests[role] for role in required_roles)
     ):
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
@@ -490,7 +616,7 @@ def _observe(
             notes="answer model identity is unresolved",
         )
     if answer.binding.policy.value != config.policy:
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
@@ -503,7 +629,7 @@ def _observe(
         and expected_profile_revision is not None
         and (answer.binding.profile_revision != expected_profile_revision)
     ):
-        return Observation(
+        return answer_observation(
             case,
             predicted,
             search.selection_result.status.value,
@@ -511,6 +637,30 @@ def _observe(
             failure=FailureCategory.RUNTIME,
             notes="answer binding differs from pinned profile revision",
         )
+    organized_issue = ""
+    if answer_mode in {"organized", "partial"}:
+        citations_by_id = {citation.citation_id: citation for citation in answer.citations}
+        sources_by_id = {source.citation.citation_id: source for source in answer.source_evidence}
+        points = answer.answer_points
+        if (
+            answer.status != AnswerTerminal.COMPLETED
+            or not points or not source_rows
+            or "".join(point.text for point in points) != answer.text
+            or len({point.point_id for point in points}) != len(points)
+        ):
+            organized_issue = "organized answer text, verified points or source evidence missing"
+        elif any(
+            point.status != "verified"
+            or not point.citation_ids
+            or any(
+                ref not in sources_by_id
+                or not sources_by_id[ref].selected
+                or citations_by_id.get(ref) != sources_by_id[ref].citation
+                for ref in point.citation_ids
+            )
+            for point in points
+        ):
+            organized_issue = "organized point cites evidence outside the verified selected sources"
     validity: list[bool] = []
     cited_evidence: list[RetrievedEvidence] = []
     qrel_by_identity = {rel.identity: rel for rel in qrels if rel.case_id == case.case_id}
@@ -518,6 +668,10 @@ def _observe(
         (hit.kb_id, hit.version_id, hit.revision_id, hit.chunk_id): hit for hit in hits
     }
     for citation in answer.citations:
+        if answer_mode is not None and not any(
+            citation.citation_id in point.citation_ids for point in answer.answer_points
+        ):
+            continue
         identity = (citation.kb_id, citation.version_id, citation.revision_id, citation.chunk_id)
         expected_qrel = qrel_by_identity.get(identity)
         source_hit = hit_by_identity.get(identity)
@@ -564,8 +718,10 @@ def _observe(
     notes = ""
     if answer.status in {AnswerTerminal.FAILED, AnswerTerminal.CANCELLED, AnswerTerminal.PENDING}:
         failure, notes = FailureCategory.RUNTIME, "answer incomplete"
-    elif not case.answerable and answer.status != AnswerTerminal.REFUSED:
+    elif not case.answerable and not quality_refused:
         failure, notes = FailureCategory.REFUSAL, "unanswerable case not refused"
+    elif organized_issue:
+        failure, notes = FailureCategory.SUPPORT, organized_issue
     elif any(not v for v in validity):
         failure, notes = FailureCategory.CITATION, "citation detail/identity/locator invalid"
     elif status != case.expected_selection or (
@@ -582,19 +738,28 @@ def _observe(
             FailureCategory.FUSION: "no relevant evidence in top 10 (keyword+dense fusion)",
             FailureCategory.RERANK: "no relevant evidence after reranking",
         }[failure]
-    elif case.answerable and answer.status == AnswerTerminal.REFUSED:
-        failure, notes = FailureCategory.REFUSAL, "answerable case refused"
-    elif answer.status == AnswerTerminal.COMPLETED and not answer.citations:
+    elif case.answerable and quality_refused:
+        failure, notes = FailureCategory.REFUSAL, (
+            "answerable case returned source_only" if answer_mode == "source_only"
+            else "answerable case refused"
+        )
+    elif (
+        answer.status == AnswerTerminal.COMPLETED and not quality_refused and not cited_evidence
+    ):
         failure, notes = FailureCategory.SUPPORT, "completed answer has no citations"
-    result = Observation(
+    elif answer_mode == "partial":
+        failure, notes = FailureCategory.SUPPORT, "partial answer does not complete the question"
+    result = answer_observation(
         case,
         predicted,
         status,
         evidence,
         answer_digest=_answer_digest(answer.text),
         answer_chars=len(answer.text),
-        citation_ids=tuple(c.citation_id for c in answer.citations),
-        refused=answer.status == AnswerTerminal.REFUSED,
+        citation_ids=tuple(c.citation_id for c in answer.citations if any(
+            item.chunk_id == c.chunk_id and item.kb_id == c.kb_id for item in cited_evidence
+        )),
+        refused=quality_refused,
         latency_ms=answer_ms,
         search_latency_ms=search_ms,
         answer_latency_ms=answer_ms,
@@ -690,6 +855,7 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
     if live and config.profile_id is not None and expected_profile_revision is None:
         raise ValueError("the configured inference profile has no resolvable revision")
     observed = []
+    receipts: list[Any] = []
     skipped = []
     started = datetime.now(UTC)
     run_id = new_run_id()
@@ -713,6 +879,7 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
                     pinned_snapshots,
                     live=live,
                     expected_profile_revision=expected_profile_revision,
+                    receipt_sink=receipts,
                 )
             )
         except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
@@ -787,7 +954,7 @@ def evaluate(config: Config, adapter: Adapter, *, live: bool) -> tuple[Any, dict
         qrels_hash=dataset.qrels_hash,
         started_at=started.isoformat(),
         finished_at=environment.finished_at.isoformat() if environment.finished_at else None,
-        receipts=[row.retrieval_receipt for row in observed if row.retrieval_receipt],
+        receipts=receipts,
     ).model_dump(mode="json")
     if live:
         # A refusal decided before any model call has no binding by design; it

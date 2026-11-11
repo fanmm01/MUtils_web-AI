@@ -30,5 +30,13 @@ if (!entry) {
   process.exit(1);
 }
 
-const result = spawnSync(process.execPath, [join(dir, entry), ...args], { stdio: "inherit" });
+// Vite's module URLs use a canonical drive letter. A lower-case cwd can load
+// Vitest twice on Windows (d:/ vs D:/), leaving tests without the active suite.
+if (process.platform === "win32") {
+  process.chdir(process.cwd().replace(/^[a-z](?=:)/, (drive) => drive.toUpperCase()));
+}
+const cliPath = process.platform === "win32"
+  ? join(dir, entry).replace(/^[a-z](?=:)/, (drive) => drive.toUpperCase())
+  : join(dir, entry);
+const result = spawnSync(process.execPath, [cliPath, ...args], { stdio: "inherit" });
 process.exit(result.status ?? 1);

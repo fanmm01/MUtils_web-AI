@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -196,3 +197,114 @@ def test_an_explicit_config_skips_the_probe(monkeypatch, tmp_path) -> None:
     )
     env = launcher.service_env(args)
     assert json.loads(env["QA_RUNTIME_TARGETS"])[0]["target_id"] == "remote"
+
+
+@pytest.mark.parametrize("command", ["up", "api", "worker"])
+@pytest.mark.parametrize("position", ["before", "after", "both", "absent"])
+def test_launcher_debug_is_supported_on_either_side(command: str, position: str) -> None:
+    from scripts.run import build_parser
+
+    argv = [command]
+    if position in {"before", "both"}:
+        argv.insert(0, "--debug")
+    if position in {"after", "both"}:
+        argv.append("--debug")
+    args = build_parser().parse_args(argv)
+    assert args.command == command
+    assert args.debug is (position != "absent")
+
+
+@pytest.mark.parametrize("command", ["setup", "web", "migrate", "status", "doctor", "qa", "test"])
+def test_launcher_rejects_global_debug_for_non_backend(command: str, capsys) -> None:
+    from scripts.run import build_parser
+
+    with pytest.raises(SystemExit) as caught:
+        build_parser().parse_args(["--debug", command])
+    assert caught.value.code == 2
+    assert "--debug only applies to backend launches" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_launcher_trace_env_is_launch_scoped(monkeypatch, tmp_path, enabled, capsys) -> None:
+    from scripts import run as launcher
+
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("QA_DEBUG_TRACE=local\nQA_TRACE_LAUNCH_ID=stale\n", encoding="utf-8")
+    original = dotenv.read_bytes()
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    monkeypatch.setenv("QA_DEBUG_TRACE", "local")
+    monkeypatch.setenv("QA_TRACE_LAUNCH_ID", "inherited")
+    monkeypatch.setenv("QA_TRACE_MAX_BYTES", "2345")
+    monkeypatch.setenv("QA_DATA_DIR", "relative-data")
+    args = launcher.build_parser().parse_args(
+        ["api", "--scaffold", *(["--debug"] if enabled else [])]
+    )
+    first = launcher.service_env(args)
+    second = launcher.service_env(args)
+    assert first["QA_DEBUG_TRACE"] == ("local" if enabled else "off")
+    assert first["QA_TRACE_LAUNCH_ID"] != second["QA_TRACE_LAUNCH_ID"]
+    assert first["QA_TRACE_LAUNCH_ID"] not in {"inherited", "stale"}
+    assert first["QA_TRACE_MAX_BYTES"] == "2345"
+    assert launcher.service_log_dir(first) == (
+        tmp_path / "relative-data" / "logs" / "launches" / first["QA_TRACE_LAUNCH_ID"]
+    )
+    assert dotenv.read_bytes() == original
+    assert os.environ["QA_TRACE_LAUNCH_ID"] == "inherited"
+    printed = capsys.readouterr().out
+    assert f"mode={first['QA_DEBUG_TRACE']}" in printed
+    assert first["QA_TRACE_LAUNCH_ID"] in printed
+    if enabled:
+        assert str(tmp_path / "relative-data" / "logs" / "traces") in printed
+        assert "saves redacted prompts and raw model output" in printed
+
+
+def test_launcher_does_not_pass_trace_configuration_to_web(monkeypatch) -> None:
+    from scripts import run as launcher
+
+    monkeypatch.setattr(launcher, "base_environ", lambda: {
+        "QA_DEBUG_TRACE": "local", "QA_TRACE_LAUNCH_ID": "launch",
+        "QA_TRACE_MAX_BYTES": "1234", "QA_TRACE_RETENTION_DAYS": "7", "PATH": "bin",
+    })
+    assert launcher.web_env(8765) == {"PATH": "bin", "QA_API_TARGET": "http://127.0.0.1:8765"}
+
+
+@pytest.mark.parametrize("command", ["up", "api", "worker"])
+def test_launcher_passes_trace_env_to_started_backends(monkeypatch, tmp_path, command) -> None:
+    from types import SimpleNamespace
+
+    from scripts import run as launcher
+
+    spawns: list[tuple[str, dict[str, str]]] = []
+    log_directories: list[Path] = []
+
+    class FakeSupervisor:
+        def __init__(self, log_dir: Path) -> None:
+            self.log_dir = log_dir
+            log_directories.append(log_dir)
+
+        def spawn(self, name, cmd, cwd, env):
+            spawns.append((name, dict(env)))
+            return SimpleNamespace(process=SimpleNamespace(poll=lambda: None))
+
+        def watch(self, deadline=None) -> int:
+            return 0
+
+        def terminate_all(self) -> None:
+            pass
+
+    monkeypatch.setattr(launcher, "base_environ", lambda: {})
+    monkeypatch.setattr(launcher, "Supervisor", FakeSupervisor)
+    monkeypatch.setattr(launcher, "require_venv", lambda: "python")
+    monkeypatch.setattr(launcher, "_free_port", lambda *args: True)
+    monkeypatch.setattr(launcher, "_wait_for_api", lambda *args: True)
+    monkeypatch.setattr(launcher, "http_get", lambda *args: (200, {"mode": "scaffold"}))
+    args = launcher.build_parser().parse_args([
+        command, "--debug", "--scaffold", "--data-dir", str(tmp_path),
+        *(["--no-web"] if command == "up" else []),
+    ])
+    assert args.func(args) == 0
+    assert {name for name, _ in spawns} == ({"api", "worker"} if command == "up" else {command})
+    assert len({env["QA_TRACE_LAUNCH_ID"] for _, env in spawns}) == 1
+    for _, env in spawns:
+        assert env["QA_DEBUG_TRACE"] == "local"
+        assert log_directories == [launcher.service_log_dir(env)]

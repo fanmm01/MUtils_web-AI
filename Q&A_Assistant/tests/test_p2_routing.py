@@ -28,6 +28,8 @@ from qa_contracts.selection import (
     KBTarget,
     PinnedKBTarget,
     ProbeBudget,
+    ProbeResult,
+    RankedKB,
     ResolvedScope,
     RoutingContext,
     SelectionStatus,
@@ -727,3 +729,127 @@ async def test_keyword_only_probe_remains_model_free() -> None:
         "安装", prepared, RoutingContext(), binding, full_retrieval_top_k=3
     )
     assert result.status == SelectionStatus.RESOLVED
+
+
+class ExpandedCandidates:
+    retrieval_mode = "auto"
+
+    def __init__(self):
+        self.calls = []
+
+    def fetch_k(self, k):
+        return max(k, 30)
+
+    async def semantic_relevance(self, *args):
+        raise AssertionError("expanded routing must leave reranking to the global merge")
+
+    async def retrieve(self, query, scope, binding, k, **kwargs):
+        self.calls.append((scope.kb_id, k, kwargs))
+        return [Hit(
+            kb_id=scope.kb_id, version_id=scope.version_id,
+            revision_id="revision", chunk_id=f"{scope.kb_id}-{index}", content_hash="hash",
+            text="setup guidance" if scope.kb_id == "ops" else "安装说明", score=0.1,
+            retrieval_sources=["dense"], channel_ranks={"dense": index},
+        ) for index in range(1, k + 1)]
+
+
+@pytest.mark.asyncio
+async def test_broadened_routing_keeps_nonmatching_metadata_and_zero_overlap_candidates() -> None:
+    catalog, snapshots, retriever = Catalog(), Snapshots(), ExpandedCandidates()
+    router = KnowledgeRouter(
+        catalog=catalog, snapshots=snapshots, retriever=retriever, broaden_candidates=True,
+    )
+    access = AccessScope(principal_id="p", kb_ids=["ops", "product"])
+    binding = InferenceBinding(binding_id="keyword", policy=InferencePolicy.LOCAL_ONLY)
+    prepared = await router.prepare("安装", AutoSelection(), RoutingContext(), access)
+    assert {row.kb_id for row in prepared.ranked} == {"product", "ops"}
+    assert next(row.score for row in prepared.ranked if row.kb_id == "ops") == 0.0
+    result, candidates = await router.select_with_candidates(
+        "安装", prepared, RoutingContext(), binding, full_retrieval_top_k=3,
+    )
+    assert result.status == SelectionStatus.RESOLVED
+    assert {row.kb_id for row in result.targets} == {"product", "ops"}
+    assert candidates is not None and all(len(hits) == 30 for hits in candidates.values())
+    assert sorted((kb, k) for kb, k, _ in retriever.calls) == [("ops", 30), ("product", 30)]
+    for kb, _, kwargs in retriever.calls:
+        assert kwargs["rerank"] is False
+        assert kwargs["access"] == access
+        assert [target.kb_id for target in kwargs["resolved_scope"].targets] == [kb]
+
+    # A client-supplied maximum is a hard cap, even when both KBs have evidence.
+    retriever.calls.clear()
+    prepared = await router.prepare(
+        "安装", AutoSelection(max_kbs=1), RoutingContext(), access,
+    )
+    result, _ = await router.select_with_candidates(
+        "安装", prepared, RoutingContext(), binding, full_retrieval_top_k=3,
+    )
+    assert [row.kb_id for row in result.targets] == ["product"]
+    assert len(retriever.calls) == 2
+
+    # Restricting candidates never expands to the rest of the authorized catalog.
+    prepared = await router.prepare(
+        "安装", AutoSelection(candidate_kb_ids=["ops"]), RoutingContext(), access,
+    )
+    result, _ = await router.select_with_candidates(
+        "安装", prepared, RoutingContext(), binding, full_retrieval_top_k=3,
+    )
+    assert [row.kb_id for row in result.targets] == ["ops"]
+    with pytest.raises(PermissionDenied):
+        await router.prepare(
+            "安装", AutoSelection(candidate_kb_ids=["private"]), RoutingContext(), access,
+        )
+
+
+def test_broadened_decision_keeps_true_zero_scores_ties_and_hard_maximum() -> None:
+    router = KnowledgeRouter(
+        catalog=Catalog(), snapshots=Snapshots(), retriever=object(), broaden_candidates=True,
+    )
+    ranked = [RankedKB(kb_id=kb, score=0.0) for kb in ("b", "a", "empty")]
+    probes = [
+        ProbeResult(kb_id=kb, version_id="v1", has_evidence=kb != "empty", score=0.0)
+        for kb in ("b", "a", "empty")
+    ]
+    result = router.decide(ranked, probes, 2)
+    assert result.status == SelectionStatus.RESOLVED
+    assert [row.kb_id for row in result.targets] == ["a", "b"]
+    assert [row.score for row in probes] == [0.0, 0.0, 0.0]
+    assert len(router.decide(ranked, probes, 1).targets) == 1
+    assert router.decide([], [], 2).status == SelectionStatus.NO_MATCH
+
+
+@pytest.mark.asyncio
+async def test_broadened_catalog_is_deterministic_and_bounded_before_snapshot_reads() -> None:
+    catalog, snapshots, retriever = Catalog(), Snapshots(), ExpandedCandidates()
+    catalog.rows = [
+        KBDescriptor(kb_id=f"kb-{index:03}", name="misc", version_id=f"v{index}")
+        for index in reversed(range(65))
+    ]
+    access = AccessScope(principal_id="p", kb_ids=[row.kb_id for row in catalog.rows])
+    router = KnowledgeRouter(
+        catalog=catalog, snapshots=snapshots, retriever=retriever,
+        broaden_candidates=True, candidate_kb_cap=50,
+    )
+    first = await router.prepare("setup", AutoSelection(), RoutingContext(), access)
+    assert len(first.candidates) == len(first.pinned_targets) == len(first.ranked) == 50
+    assert [row.kb_id for row in first.pinned_targets] == [f"kb-{i:03}" for i in range(50)]
+    catalog.rows.reverse()
+    second = await router.prepare("setup", AutoSelection(), RoutingContext(), access)
+    assert first.pinned_targets == second.pinned_targets
+    result, _ = await router.select_with_candidates(
+        "setup", second, RoutingContext(),
+        InferenceBinding(binding_id="keyword", policy=InferencePolicy.LOCAL_ONLY),
+        full_retrieval_top_k=3,
+    )
+    assert len(result.targets) == 20
+    assert len(retriever.calls) == 50
+    assert all(call[0] in access.kb_ids for call in retriever.calls)
+
+
+@pytest.mark.parametrize("cap", [0, 51, True])
+def test_broadened_catalog_cap_is_bounded(cap) -> None:
+    with pytest.raises(ValueError, match="candidate_kb_cap"):
+        KnowledgeRouter(
+            catalog=Catalog(), snapshots=Snapshots(), retriever=object(),
+            broaden_candidates=True, candidate_kb_cap=cap,
+        )

@@ -256,6 +256,7 @@ export function createWidgetView(
       const active = root.activeElement;
       const answerId = active?.closest<HTMLElement>("[data-answer-id]")?.dataset.answerId;
       const citationId = active?.closest<HTMLElement>("[data-citation-id]")?.dataset.citationId;
+      const pointId = active?.closest<HTMLElement>("[data-point-id]")?.dataset.pointId;
       const control = active instanceof HTMLElement ? active.dataset.control : undefined;
       // A streamed answer appends one render per delta; rebuild only the turn
       // that changed and leave the finished history alone.
@@ -288,11 +289,10 @@ export function createWidgetView(
       if (answerId && control) {
         const turn = [...parts.messages.querySelectorAll<HTMLElement>("[data-answer-id]")]
           .find((node) => node.dataset.answerId === answerId);
-        const target = citationId
-          ? [...(turn?.querySelectorAll<HTMLElement>("[data-citation-id]") ?? [])].find((node) => node.dataset.citationId === citationId)
-          : turn;
-        [...(target?.querySelectorAll<HTMLElement>("[data-control]") ?? [])]
-          .find((node) => node.dataset.control === control)?.focus();
+        [...(turn?.querySelectorAll<HTMLElement>("[data-control]") ?? [])]
+          .find((node) => node.dataset.control === control
+            && (!citationId || node.closest<HTMLElement>("[data-citation-id]")?.dataset.citationId === citationId)
+            && (!pointId || node.closest<HTMLElement>("[data-point-id]")?.dataset.pointId === pointId))?.focus();
       }
       if (keep || current) scrollToLatest();
     },
@@ -331,18 +331,70 @@ function renderTurn(answer: AnswerState): HTMLElement {
     // while streaming, so finished history is never re-announced.
     ...(answer.status === "pending" ? { role: "status", "aria-live": "polite", "aria-label": "正在生成回答" } : {}),
   });
-  if (answer.sentences.length === 0 && answer.status === "pending") {
+  const points = answer.points ?? [];
+  const sources = answer.sources ?? [];
+  const structured = Boolean(answer.answerMode || points.length || sources.length);
+  if (structured) body.append(h("h3", { class: "qa-section-title" }, "AI 整理"));
+  if (answer.answerMode === "partial") {
+    body.append(h("p", { class: "qa-note", role: "note" }, "部分整理：仅展示已核验的要点。"));
+  } else if (answer.answerMode === "source_only") {
+    body.append(h("p", { class: "qa-note", role: "note" }, "仅提供检索原文，未形成通过核验的 AI 整理。"));
+  }
+  if (answer.sentences.length === 0 && points.length === 0 && answer.status === "pending") {
     body.append(h("p", { class: "qa-typing" }, "正在检索并生成…"));
-  } else {
+  } else if (points.length && answer.answerMode !== "source_only") {
+    const list = h("ul", { class: "qa-answer-points" });
+    for (const point of points) {
+      const item = h("li", { "data-point-id": point.point_id },
+        h("div", { class: "qa-answer-point-text" }, renderSafeText(point.text)));
+      for (const chunkId of [...new Set(point.citation_ids)]) {
+        const citationIndex = answer.citations.findIndex((citation) => (citation.chunk_id ?? citation.citation_id) === chunkId);
+        const citation = answer.citations[citationIndex];
+        if (!citation) continue;
+        const source = sources.find((entry) => entry.citationId === citation.citation_id);
+        const ref = source?.ref ?? citationIndex + 1;
+        const original = h("div", {
+          class: "qa-point-source", "data-citation-id": citation.citation_id,
+          tabindex: "-1", role: "group", "aria-label": `引用 ${ref} 原文`,
+        }, h("button", {
+          type: "button", class: "qa-link", "data-control": "citation-jump",
+          "data-citation-id": citation.citation_id,
+          "data-point-id": point.point_id,
+          "aria-label": `查看原文 ${ref}`,
+        }, `[${ref}]`),
+        h("blockquote", { class: "qa-point-source-quote" }, renderSafeText(citation.quote)),
+        h("p", { class: "qa-citation-meta" },
+          source?.documentTitle || citation.detail?.document_title || "原文片段",
+          citation.locator ? ` · ${citation.locator}` : ""));
+        item.append(original);
+      }
+      list.append(item);
+    }
+    body.append(list);
+  } else if (answer.answerMode !== "source_only") {
     body.append(renderSafeText(answer.sentences.join("")));
   }
+  if (answer.coverageNote) body.append(h("p", { class: "qa-coverage-note", role: "note" }, renderSafeText(answer.coverageNote)));
   if (answer.citations.length > 0) {
     const list = h("ol", { class: "qa-citations" });
-    for (const citation of answer.citations) {
+    const ordered = [...sources.map((source) => answer.citations.find((citation) => citation.citation_id === source.citationId)),
+      ...answer.citations.filter((citation) => !sources.some((source) => source.citationId === citation.citation_id))]
+      .filter((citation): citation is AnswerState["citations"][number] => Boolean(citation));
+    for (const citation of ordered) {
+      const source = sources.find((entry) => entry.citationId === citation.citation_id);
+      const adopted = answer.answerMode !== "source_only"
+        && points.some((point) => point.citation_ids.includes(citation.chunk_id ?? citation.citation_id));
       const detailsButton = h("button", {
         type: "button", class: "qa-link", "data-control": "citation", disabled: citation.detailLoading,
       }, citation.detailLoading ? "正在读取引用…" : citation.detail ? "刷新引用详情" : "查看引用详情");
-      const item = h("li", { "data-citation-id": citation.citation_id },
+      const item = h("li", { "data-citation-id": citation.citation_id, tabindex: "-1" },
+        ...(source ? [
+          h("p", { class: "qa-citation-meta" },
+            `[${source.ref}] ${source.documentTitle || citation.detail?.document_title || "文档（未提供标题）"} · ${source.kbName || citation.detail?.kb_name || citation.kb_id}`),
+          h("p", { class: "qa-citation-meta" },
+            source.selected ? adopted ? "已被整理采用" : "已选资料（尚无通过的整理引用）" : "检索候选（未采用）",
+            source.selectionReason ? ` · ${source.selectionReason}` : ""),
+        ] : []),
         h("blockquote", {}, renderSafeText(citation.quote)),
         h("p", { class: "qa-citation-meta" }, `${citation.kb_id} · ${citation.version_id} · ${citation.revision_id}`,
           citation.locator ? ` · ${citation.locator}` : ""),
@@ -360,7 +412,8 @@ function renderTurn(answer: AnswerState): HTMLElement {
       if (citation.detailError) item.append(h("p", { class: "qa-detail-error", role: "alert" }, citation.detailError));
       list.append(item);
     }
-    body.append(h("details", { class: "qa-citation-box" }, h("summary", {}, `引用（${answer.citations.length}）`), list));
+    body.append(h("details", { class: "qa-citation-box" },
+      h("summary", {}, `${structured ? "检索原文" : "引用"}（${ordered.length}）`), list));
   }
   const nodes: HTMLElement[] = [renderMessage("user", answer.question)];
   if (answer.scope.length) nodes.push(h("p", { class: "qa-answer-meta" },
@@ -370,7 +423,7 @@ function renderTurn(answer: AnswerState): HTMLElement {
   nodes.push(body);
   if (answer.status === "refused") nodes.push(renderMessage("refusal", `无法回答：${answer.refusalReason ?? "证据不足"}`));
   else if (answer.status === "failed") nodes.push(renderMessage("notice", `回答失败${answer.incomplete ? "（输出不完整）" : ""}：${answer.errorCode ?? "未知错误"}`));
-  else if (answer.status === "cancelled") nodes.push(renderMessage("notice", "回答已取消。"));
+  else if (answer.status === "cancelled") nodes.push(renderMessage("notice", answer.incomplete ? "回答已取消（输出不完整）。" : "回答已取消。"));
   if (answer.answerId && ["completed", "refused"].includes(answer.status)) {
     const actions = h("div", { class: "qa-feedback" },
       h("button", { type: "button", "data-control": "like", disabled: answer.feedbackPending || Boolean(answer.feedback) }, "有帮助"),

@@ -108,9 +108,7 @@ class FeedbackService:
     ) -> Issue:
         self._require_operator(principal)
         issue = await self._repository.get_issue(issue_id)
-        if request.expected_revision is not None and (
-            request.expected_revision != issue.revision
-        ):
+        if request.expected_revision is not None and (request.expected_revision != issue.revision):
             raise Conflict(
                 f"issue revision {request.expected_revision}",
                 f"issue revision {issue.revision}",
@@ -118,9 +116,7 @@ class FeedbackService:
         try:
             assert_issue_transition(issue.status, IssueStatus.RESOLVED)
         except ValueError as error:
-            raise ValidationFailed(
-                [{"field": "status", "reason": str(error)}]
-            ) from error
+            raise ValidationFailed([{"field": "status", "reason": str(error)}]) from error
         await self._validate_linked_revision(issue, request, principal, access)
         retest_answer_id = self._retest_answer_for(issue, request)
         # A resolution must carry evidence: a linked supplemental revision, a
@@ -128,11 +124,7 @@ class FeedbackService:
         # alone is not proof: pending/failed/cancelled/refused answers describe
         # attempts, not verification.
         proven_retest = await self._retest_is_completed(retest_answer_id, principal, access)
-        if not (
-            request.linked_revision_id
-            or proven_retest
-            or request.note.strip()
-        ):
+        if not (request.linked_revision_id or proven_retest or request.note.strip()):
             raise ValidationFailed(
                 [
                     {
@@ -192,14 +184,16 @@ class FeedbackService:
         if retest_answer_id is None or self._conversations is None:
             return False
         try:
-            answer = await self._conversations.get_answer(
-                retest_answer_id, principal, access
-            )
+            answer = await self._conversations.get_answer(retest_answer_id, principal, access)
         except NotFound:
             # A recorded id whose answer no longer exists is audit only; it
             # cannot prove the fix. Permission errors still propagate.
             return False
-        return answer.status.value == "completed"
+        return answer.status.value == "completed" and getattr(answer, "answer_mode", None) not in {
+            "source_only",
+            "partial",
+            "refused",
+        }
 
     async def _validate_linked_revision(
         self,
@@ -229,9 +223,7 @@ class FeedbackService:
             kb_ids = {target.kb_id for target in selected.targets}
         else:
             selection = answer.requested_selection
-            kb_ids = {
-                target.kb_id for target in getattr(selection, "targets", [])
-            }
+            kb_ids = {target.kb_id for target in getattr(selection, "targets", [])}
             if not kb_ids:
                 # An auto-selection answer constrains the candidates it may use;
                 # those are the only KBs the operator could have been searching.
@@ -337,7 +329,10 @@ class FeedbackService:
             )
             if idempotency_key:
                 await self._record_retest_key(
-                    principal, issue_id, idempotency_key, request_hash,
+                    principal,
+                    issue_id,
+                    idempotency_key,
+                    request_hash,
                     retested.answer_id,
                 )
         except BaseException:

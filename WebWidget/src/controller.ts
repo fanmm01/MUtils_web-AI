@@ -275,7 +275,9 @@ export class WidgetController {
     if (!citation || citation.detailLoading) return;
     this.dispatch({ type: "citation/loading", answerId, citationId });
     try {
-      const detail = await this.client.getCitation(answerId, citationId, { signal: this.lifetime.signal });
+      const lookupId = answer?.sources?.some((source) => source.citationId === citationId)
+        ? citation.chunk_id ?? citationId : citationId;
+      const detail = await this.client.getCitation(answerId, lookupId, { signal: this.lifetime.signal });
       this.dispatch({ type: "citation/loaded", answerId, citationId, detail });
     } catch (error) {
       if (!this.state.destroyed) this.dispatch({ type: "citation/failed", answerId, citationId, message: describeError(error).message });
@@ -532,7 +534,15 @@ export class WidgetController {
       const answerId = turn?.dataset.answerId;
       const citationId = target?.closest<HTMLElement>("[data-citation-id]")?.dataset.citationId;
       if (!target || !answerId) return;
-      if (target.dataset.control === "like" || target.dataset.control === "dislike") {
+      if (target.dataset.control === "citation-jump" && citationId) {
+        const source = target.closest<HTMLElement>(".qa-point-source")
+          ?? [...(turn?.querySelectorAll<HTMLElement>(".qa-citations > li[data-citation-id]") ?? [])]
+            .find((item) => item.dataset.citationId === citationId);
+        const box = source?.closest<HTMLDetailsElement>("details");
+        if (box) box.open = true;
+        source?.focus();
+        source?.scrollIntoView?.({ block: "nearest" });
+      } else if (target.dataset.control === "like" || target.dataset.control === "dislike") {
         void this.sendFeedback(answerId, target.dataset.control === "like" ? "like" : "dislike");
       } else if (target.dataset.control === "citation" && citationId) {
         void this.loadCitation(answerId, citationId);

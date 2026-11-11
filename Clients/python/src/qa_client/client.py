@@ -85,9 +85,12 @@ class Client:
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
         content: bytes | None = None,
+        timeout: httpx.Timeout | float | None = None,
     ) -> Any:
+        request_options = {"timeout": timeout} if timeout is not None else {}
         response = self._http.request(
-            method, path, json=json, params=params, headers=headers, content=content
+            method, path, json=json, params=params, headers=headers, content=content,
+            **request_options,
         )
         request_id = response.headers.get("X-Request-ID")
         if response.status_code >= 400:
@@ -252,6 +255,11 @@ class Client:
         wait_seconds: float = 30.0,
     ) -> dict[str, Any]:
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        # A server wait equal to the default read timeout can expire in transit.
+        # Preserve connect/write/pool settings and leave a bounded read margin.
+        timeout = httpx.Timeout(self._http.timeout)
+        if timeout.read is not None:
+            timeout.read = max(timeout.read, wait_seconds + 5.0)
         return self._post(
             "/v1/ask",
             json={
@@ -262,6 +270,7 @@ class Client:
                 "wait_seconds": wait_seconds,
             },
             headers=headers,
+            timeout=timeout,
         )
 
     def create_session(

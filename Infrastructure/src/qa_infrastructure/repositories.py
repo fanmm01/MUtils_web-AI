@@ -2305,12 +2305,19 @@ class SQLiteConversationRepository:
                 answer_id=row["answer_id"],
                 question=row["question"],
                 answer_text=answer.text,
+                answer_points=answer.answer_points,
+                source_evidence=answer.source_evidence,
+                answer_mode=answer.answer_mode,
+                coverage_note=answer.coverage_note,
+                trace_id=answer.trace_id,
+                incomplete=answer.incomplete,
                 terminal=terminal,
                 created_at=row["created_at"],
             )
             segment_id = row["segment_id"] if "segment_id" in row.keys() else None
             if (
                 terminal != AnswerTerminal.COMPLETED
+                or answer.answer_mode in {"source_only", "partial"}
                 or answer.resolved_scope is None
                 or answer.effective_inference is None
                 or not segment_id

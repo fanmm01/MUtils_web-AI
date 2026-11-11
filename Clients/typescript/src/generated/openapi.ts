@@ -1079,11 +1079,20 @@ export interface components {
         Answer: {
             /** Answer Id */
             answer_id: string;
+            /** Answer Mode */
+            answer_mode?: ("organized" | "partial" | "source_only" | "refused") | null;
+            /** Answer Points */
+            answer_points?: components["schemas"]["AnswerPoint"][];
             binding?: components["schemas"]["InferenceBinding"] | null;
             /** Citations */
             citations?: components["schemas"]["Citation"][];
             /** Completed At */
             completed_at?: string | null;
+            /**
+             * Coverage Note
+             * @default
+             */
+            coverage_note?: string;
             /**
              * Created At
              * Format: date-time
@@ -1093,6 +1102,11 @@ export interface components {
             effective_selection?: components["schemas"]["EffectiveSelection"] | null;
             /** Error Code */
             error_code?: string | null;
+            /**
+             * Incomplete
+             * @default false
+             */
+            incomplete?: boolean;
             /** Question */
             question: string;
             /** Refusal Reason */
@@ -1104,6 +1118,8 @@ export interface components {
             selection_result?: components["schemas"]["SelectionResult"] | null;
             /** Session Id */
             session_id: string;
+            /** Source Evidence */
+            source_evidence?: components["schemas"]["SourceEvidence"][];
             /** @default pending */
             status?: components["schemas"]["AnswerTerminal"];
             /**
@@ -1111,6 +1127,8 @@ export interface components {
              * @default
              */
             text?: string;
+            /** Trace Id */
+            trace_id?: string | null;
             /** Used Kb Ids */
             used_kb_ids?: string[];
         };
@@ -1131,6 +1149,21 @@ export interface components {
             session_id: string;
             /** @default pending */
             status?: components["schemas"]["AnswerTerminal"];
+        };
+        /** AnswerPoint */
+        AnswerPoint: {
+            /** Citation Ids */
+            citation_ids: string[];
+            /** Point Id */
+            point_id: string;
+            /**
+             * Status
+             * @default verified
+             * @constant
+             */
+            status?: "verified";
+            /** Text */
+            text: string;
         };
         /**
          * AnswerTerminal
@@ -1538,6 +1571,10 @@ export interface components {
          * @description One retrieved chunk; identity hashes bind evidence to an immutable revision.
          */
         Hit: {
+            /** Channel Ranks */
+            channel_ranks?: {
+                [key: string]: number;
+            };
             /** Chunk Id */
             chunk_id: string;
             /** Content Hash */
@@ -1545,6 +1582,8 @@ export interface components {
             /** Kb Id */
             kb_id: string;
             locator?: components["schemas"]["Locator"] | null;
+            /** Retrieval Sources */
+            retrieval_sources?: string[];
             /** Revision Id */
             revision_id: string;
             /** Score */
@@ -2422,6 +2461,8 @@ export interface components {
             rerank_enabled?: boolean;
             /** Rerank Model Digest */
             rerank_model_digest?: string | null;
+            /** Retrieval Fetch K */
+            retrieval_fetch_k?: number | null;
             /** Top K */
             top_k: number;
         };
@@ -2725,6 +2766,37 @@ export interface components {
             source_id: string;
         };
         /**
+         * SourceEvidence
+         * @description Server-read source, including candidates the model did not adopt.
+         */
+        SourceEvidence: {
+            citation: components["schemas"]["Citation"];
+            /**
+             * Document Title
+             * @default
+             */
+            document_title?: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /**
+             * Kb Name
+             * @default
+             */
+            kb_name?: string;
+            /** Ref */
+            ref: number;
+            /**
+             * Selected
+             * @default false
+             */
+            selected?: boolean;
+            /**
+             * Selection Reason
+             * @default candidate
+             */
+            selection_reason?: string;
+        };
+        /**
          * SourceManifest
          * @description Server-verified scan result; only a successful full scan can be complete.
          */
@@ -2764,20 +2836,38 @@ export interface components {
         Turn: {
             /** Answer Id */
             answer_id: string;
+            /** Answer Mode */
+            answer_mode?: ("organized" | "partial" | "source_only" | "refused") | null;
+            /** Answer Points */
+            answer_points?: components["schemas"]["AnswerPoint"][];
             /**
              * Answer Text
              * @default
              */
             answer_text?: string;
             /**
+             * Coverage Note
+             * @default
+             */
+            coverage_note?: string;
+            /**
              * Created At
              * Format: date-time
              */
             created_at?: string;
+            /**
+             * Incomplete
+             * @default false
+             */
+            incomplete?: boolean;
             /** Question */
             question: string;
+            /** Source Evidence */
+            source_evidence?: components["schemas"]["SourceEvidence"][];
             /** @default completed */
             terminal?: components["schemas"]["AnswerTerminal"];
+            /** Trace Id */
+            trace_id?: string | null;
             /** Turn Id */
             turn_id: string;
         };
@@ -2907,6 +2997,7 @@ export interface components {
 export type APIErrorResponse = components['schemas']['APIErrorResponse'];
 export type Answer = components['schemas']['Answer'];
 export type AnswerHandle = components['schemas']['AnswerHandle'];
+export type AnswerPoint = components['schemas']['AnswerPoint'];
 export type AnswerTerminal = components['schemas']['AnswerTerminal'];
 export type AskRequest = components['schemas']['AskRequest'];
 export type AskResponse = components['schemas']['AskResponse'];
@@ -3013,6 +3104,7 @@ export type SessionSelection = components['schemas']['SessionSelection'];
 export type Snapshot = components['schemas']['Snapshot'];
 export type SnapshotState = components['schemas']['SnapshotState'];
 export type Source = components['schemas']['Source'];
+export type SourceEvidence = components['schemas']['SourceEvidence'];
 export type SourceManifest = components['schemas']['SourceManifest'];
 export type SubmitAnswer = components['schemas']['SubmitAnswer'];
 export type Turn = components['schemas']['Turn'];

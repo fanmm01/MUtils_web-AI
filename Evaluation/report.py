@@ -57,10 +57,29 @@ class Observation:
     cited_evidence: tuple[RetrievedEvidence, ...] = ()
     #: Server-issued receipt observed for this case, if the server provides one.
     retrieval_receipt: Any | None = None
+    answer_mode: str | None = None
+    answer_status: str | None = None
+    source_evidence: tuple[RetrievedEvidence, ...] = ()
+    source_valid: tuple[bool, ...] = ()
 
 
 def _identity(item: RetrievedEvidence) -> tuple[str, str, str, str]:
     return (item.kb_id, item.version_id, item.revision_id, item.chunk_id)
+
+
+def _quality_refused(observation: Observation) -> bool:
+    """No organized answer is a quality abstention even if processing completed."""
+    return observation.refused or observation.answer_mode in {"source_only", "refused"}
+
+
+def _complete_answer(observation: Observation) -> bool:
+    return (
+        observation.case.answerable
+        and not _quality_refused(observation)
+        and observation.answer_mode in {None, "organized"}
+        and observation.answer_status in {None, "completed"}
+        and observation.failure is FailureCategory.NONE
+    )
 
 
 def _strata(observations: list[Observation], qrels: list[Qrel]) -> dict[str, dict[str, Any]]:
@@ -94,7 +113,8 @@ def _strata(observations: list[Observation], qrels: list[Qrel]) -> dict[str, dic
             "answerable": len(positives),
             "recall_at_10": sum(recalls) / len(recalls) if recalls else None,
             "refusal_accuracy": (
-                sum(row.refused for row in negatives) / len(negatives) if negatives else None
+                sum(_quality_refused(row) for row in negatives) / len(negatives)
+                if negatives else None
             ),
             "failed_cases": sum(row.failure is not FailureCategory.NONE for row in rows),
         }
@@ -118,7 +138,7 @@ def summarize(
     citations_reviewed = sum(o.human_reviewed_citations for o in observations)
     supported_sentences = sum(o.human_supported_citations for o in observations)
     refusal = refusal_metrics(
-        [o.case.answerable for o in observations], [o.refused for o in observations]
+        [o.case.answerable for o in observations], [_quality_refused(o) for o in observations]
     )
     p50, p95 = latency_quantiles([o.latency_ms for o in observations if o.latency_ms is not None])
     search_p50, search_p95 = latency_quantiles(
@@ -177,8 +197,23 @@ def summarize(
         if observations
         else None,
         "citation_count": len(all_citation_valid),
-        "completed_answers": sum(1 for o in observations if o.case.answerable and not o.refused),
-        "refused_answerable_cases": sum(1 for o in observations if o.case.answerable and o.refused),
+        "completed_answers": sum(_complete_answer(o) for o in observations),
+        "refused_answerable_cases": sum(
+            o.case.answerable and _quality_refused(o) for o in observations
+        ),
+        "answer_modes": {o.case.case_id: o.answer_mode for o in observations},
+        "answer_mode_counts": {
+            mode: sum(o.answer_mode == mode for o in observations)
+            for mode in ("organized", "partial", "source_only", "refused")
+        },
+        "source_only_answers": sum(o.answer_mode == "source_only" for o in observations),
+        "partial_answers": sum(o.answer_mode == "partial" for o in observations),
+        "completed_definition": "complete organized or legacy answer without evaluation failure",
+        "source_mechanical_validity": (
+            sum(valid for o in observations for valid in o.source_valid)
+            / sum(len(o.source_valid) for o in observations)
+            if any(o.source_valid for o in observations) else None
+        ),
         "answered_cases_definition": (
             "label partition (answerable cases); see completed_answers for outcomes"
         ),
@@ -434,17 +469,18 @@ def compare_ablations(
     # exist, round-trip the contract, agree with the report's own label, and be
     # consistent with the observable facts of the run (scope vector refs,
     # binding roles). A bare "server_reported" string proves nothing.
+    per_run_receipts = [prov.observed_receipt_ids() for prov in provenances]
     verified = all(
-        prov.mode_verification == "server_reported"
-        and prov.retrieval_receipt_id
-        and prov.retrieval_receipt_id != "unused"
-        for prov in provenances
+        prov.mode_verification == "server_reported" and identities and "unused" not in identities
+        for prov, identities in zip(provenances, per_run_receipts, strict=True)
     )
-    receipt_ids = [prov.retrieval_receipt_id for prov in provenances if prov.retrieval_receipt_id]
-    if len(set(receipt_ids)) != len(receipt_ids):
-        raise ValueError("ablation arms must not reuse one server receipt")
-    for report, prov in zip(reports, provenances, strict=True):
-        if prov.retrieval_receipt_id is None:
+    seen_receipts: set[str] = set()
+    for identities in per_run_receipts:
+        if seen_receipts.intersection(identities):
+            raise ValueError("ablation arms must not reuse one server receipt")
+        seen_receipts.update(identities)
+    for report, prov, identities in zip(reports, provenances, per_run_receipts, strict=True):
+        if not identities:
             # An unverified arm makes no claim, so there is nothing to cross-check.
             # It may still be compared as a layer-1 observation (below).
             continue
@@ -497,6 +533,7 @@ def compare_ablations(
         "retrieval_receipts": {
             mode: prov.retrieval_receipt_id for mode, prov in zip(modes, provenances, strict=True)
         },
+        "receipt_ids": dict(zip(modes, per_run_receipts, strict=True)),
         "zero_gain_observation": zero_gain,
         "runs": {
             report.scope.mode: {
@@ -544,7 +581,7 @@ def build_report(
     summary, extras = summarize(observations, qrels)
     for observation in observations:
         if observation.failure is FailureCategory.CITATION and not (
-            observation.retrieved or observation.cited_evidence
+            observation.retrieved or observation.cited_evidence or observation.source_evidence
         ):
             raise ValueError("citation failure requires an evidence identity")
     rows = [
@@ -554,19 +591,21 @@ def build_report(
             answerable=o.case.answerable,
             required_kb_ids=o.case.required_kbs,
             predicted_kb_ids=o.predicted_kbs,
-            retrieved=o.retrieved
-            + [
-                item
-                for item in o.cited_evidence
+            retrieved=o.retrieved + list({
+                _identity(item): item
+                for item in (*o.cited_evidence, *o.source_evidence)
                 if _identity(item) not in {_identity(hit) for hit in o.retrieved}
-            ],
+            }.values()),
             answer_digest=o.answer_digest,
             answer_chars=o.answer_chars,
             citation_ids=list(o.citation_ids),
-            refused=o.refused,
+            refused=_quality_refused(o),
             failure_category=o.failure,
             latency_ms=o.latency_ms,
-            notes=o.notes,
+            notes=(
+                f"answer_mode={o.answer_mode}; {o.notes}".rstrip("; ")
+                if o.answer_mode is not None else o.notes
+            ),
         )
         for o in observations
     ]
@@ -621,6 +660,9 @@ _ENUM_VALUES = frozenset(
         "needs_clarification",
         "pending",
         "completed",
+        "organized",
+        "partial",
+        "source_only",
         "refused",
         "failed",
         "cancelled",

@@ -18,6 +18,7 @@ from kb_management.parsers import ParserRegistry
 from kb_management.service import KBService
 from kb_management.sources import LocalSource, SourceRoot, SourceService, UploadSource
 from kb_management.versions import VersionService
+from qa_assistant.calls import ModelCallRunner
 from qa_assistant.context import ContextBuilder
 from qa_assistant.evidence import EvidenceGuard
 from qa_assistant.retrieval import FederatedRetriever, HybridRetriever
@@ -99,9 +100,7 @@ async def services(
     assert container.blobs is not None
 
     shared_blobs = container.blobs
-    resolver = FileResolver(
-        FileResolver.default_roots(container.settings.source_roots)
-    )
+    resolver = FileResolver(FileResolver.default_roots(container.settings.source_roots))
     parser = ParserRegistry()
     profile = chunk_profile or _profile_from_settings(container)
     model_service = build_model_runtime(container)
@@ -122,9 +121,7 @@ async def services(
             store=container.store,
             qa_pairs=container.qa_pairs,
             resolutions=container.resolutions,
-            citation_metadata_writer=SnapshotCitationMetadataWriter(
-                knowledge=container.knowledge
-            ),
+            citation_metadata_writer=SnapshotCitationMetadataWriter(knowledge=container.knowledge),
             **vector.builder_kwargs,
         )
         if profile is not None
@@ -219,9 +216,7 @@ def _apply_retrieval_mode(retriever: object, mode: str) -> None:
     if setter is None:
         from qa_contracts.errors import FeatureNotImplemented
 
-        raise FeatureNotImplemented(
-            f"retrieval mode {mode} requires a mode-aware retriever"
-        )
+        raise FeatureNotImplemented(f"retrieval mode {mode} requires a mode-aware retriever")
     setter(mode)
 
 
@@ -278,6 +273,18 @@ def _build_qa_services(
     # behaviour; an explicit arm is passed down so the retriever can enforce it
     # and refuse rather than silently degrade when a snapshot cannot serve it.
     retrieval_mode = container.settings.retrieval_mode
+    settings = container.settings
+    organized = settings.organized_answers
+    from qa_infrastructure.tracing import AnswerTraceRecorder
+
+    trace = AnswerTraceRecorder(
+        data_dir=settings.data_dir,
+        mode=settings.debug_trace,
+        launch_id=settings.trace_launch_id,
+        max_bytes=settings.trace_max_bytes,
+        retention_days=settings.trace_retention_days,
+        store=container.store,
+    )
     retriever = HybridRetriever(
         keyword_reader=keyword,
         vector_reader=vector.reader,
@@ -285,6 +292,7 @@ def _build_qa_services(
         evidence_reader=evidence,
         embedder=getattr(provider, "embedder", None),
         reranker=getattr(provider, "reranker", None),
+        retrieval_fetch_k=settings.retrieval_fetch_k if organized else None,
     )
     _apply_retrieval_mode(retriever, retrieval_mode)
     federation = FederatedRetriever(
@@ -300,11 +308,10 @@ def _build_qa_services(
         snapshots=reader,
         retriever=retriever,
         reranker=getattr(provider, "reranker", None),
+        broaden_candidates=organized,
     )
     context = ContextBuilder(
-        token_counter=(
-            getattr(provider, "token_counter", None) or _UnavailableTokenCounter()
-        ),
+        token_counter=(getattr(provider, "token_counter", None) or _UnavailableTokenCounter()),
         # A rewriter is optional: without one the pinned question is used
         # unchanged. It must be an adapter that accepts the REWRITER role, not
         # the generator adapter (whose role check would always fail).
@@ -317,6 +324,46 @@ def _build_qa_services(
         ),
     )
     generator = getattr(provider, "generator", None) or _UnavailableGenerator()
+    runner = ModelCallRunner(
+        generator,
+        repository=container.model_call_repository if organized else None,
+        trace=trace,
+        max_output_chars=settings.max_model_output_chars,
+    )
+    checker = getattr(provider, "support_checker", None)
+    if checker is not None and hasattr(checker, "call_runner"):
+
+        async def checked_support_call(request, binding, role):
+            budget = min(
+                settings.generation_context_tokens,
+                binding.budget_tokens or settings.generation_context_tokens,
+            )
+            request = request.model_copy(update={"context_tokens": budget})
+            counter = getattr(provider, "token_counter", None)
+            if counter is not None:
+                from qa_contracts.models import ModelRole
+
+                count = await counter.count(
+                    request, binding.model_copy(update={"role": ModelRole.TOKEN_COUNTER})
+                )
+                if count + request.max_tokens + max(128, budget // 20) > budget:
+                    await runner.record(
+                        request.answer_id,
+                        "prompt.budget",
+                        outcome="limited",
+                        message="支持检查提示词超过上下文预算。",
+                    )
+                    return '{"supported":false}'
+            runtime = getattr(checker, "_runtime", None)
+            if runtime is None:
+                raise ProviderUnavailable("support checker runtime is not configured")
+            return await runner.collect(
+                request,
+                binding,
+                stream=lambda req, bound: runtime.stream_for_role(req, bound, role),
+            )
+
+        checker.call_runner = checked_support_call
     qa = QAService(
         router=router,
         retriever=federation,
@@ -324,6 +371,12 @@ def _build_qa_services(
         evidence_guard=guard,
         generator=generator,
         evidence_reader=evidence,
+        top_k=settings.candidate_pool_k,
+        organized_answers=organized,
+        answer_max_points=settings.answer_max_points,
+        context_tokens=settings.generation_context_tokens,
+        call_runner=runner,
+        trace=trace,
     )
     conversations = ConversationService(
         repository=container.conversations,
@@ -339,6 +392,9 @@ def _build_qa_services(
         # the real scopes, never from a request field (P4 R4).
         keyword_profile=container.settings.chunking.keyword_profile,
         retrieval_mode=container.settings.retrieval_mode,
+        retrieval_fetch_k=settings.retrieval_fetch_k if organized else None,
+        candidate_pool_k=settings.candidate_pool_k,
+        trace=trace,
     )
     return qa, conversations, evidence
 

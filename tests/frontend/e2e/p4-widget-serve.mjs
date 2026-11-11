@@ -210,8 +210,26 @@ async function start() {
         response.end(`${JSON.stringify({ response: "OK", done: false })}\n${JSON.stringify({ response: "", done: true })}\n`);
         return;
       }
+      const prompt = String(body.prompt);
+      if (body.format?.properties?.selected) {
+        const marker = "DATA_JSON:";
+        const data = JSON.parse(prompt.slice(prompt.lastIndexOf(marker) + marker.length));
+        const selected = (data.candidates ?? []).map((candidate) => candidate.ref);
+        response.writeHead(200, { "content-type": "application/x-ndjson" });
+        response.end(`${JSON.stringify({ response: JSON.stringify({ selected }), done: false })}\n${JSON.stringify({ response: "", done: true })}\n`);
+        return;
+      }
+      if (body.format?.properties?.points) {
+        const marker = "DATA_JSON:";
+        const data = JSON.parse(prompt.slice(prompt.lastIndexOf(marker) + marker.length));
+        const evidence = data.evidence?.[0];
+        const result = { points: evidence ? [{ text: evidence.text, citation_ids: [String(evidence.ref)] }] : [] };
+        response.writeHead(200, { "content-type": "application/x-ndjson" });
+        response.end(`${JSON.stringify({ response: JSON.stringify(result), done: false })}\n${JSON.stringify({ response: "", done: true })}\n`);
+        return;
+      }
       const marker = "PINNED_CONTEXT_JSON:";
-      const offset = String(body.prompt).lastIndexOf(marker);
+      const offset = prompt.lastIndexOf(marker);
       if (offset < 0) {
         response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "expected grounded prompt" }));
         return;

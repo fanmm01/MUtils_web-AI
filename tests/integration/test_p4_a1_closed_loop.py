@@ -104,6 +104,7 @@ def loop_api(tmp_path: Path):
     asyncio.run(SQLiteStore(database).migrate("head"))
     settings = Settings(
         mode="operational",
+        organized_answers=False,  # Recorded transport implements the legacy JSONL protocol.
         data_dir=tmp_path / "var",
         runtime_targets=[
             {"target_id": "ollama-local", "kind": "ollama", "display_name": "local"}

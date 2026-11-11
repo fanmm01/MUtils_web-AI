@@ -88,8 +88,7 @@ def _assert_scope_access(
         requested = {target.kb_id: target.version_id for target in selection.selection.targets}
         for target in scope.targets:
             if target.kb_id not in requested or (
-                requested[target.kb_id] is not None
-                and requested[target.kb_id] != target.version_id
+                requested[target.kb_id] is not None and requested[target.kb_id] != target.version_id
             ):
                 raise ValueError("resolved scope differs from explicitly requested KB versions")
 
@@ -152,7 +151,8 @@ class PinnedAnswerCall(ContractModel):
         ):
             raise ValueError("answer history scope must equal the pinned call scope")
         if (self.context.scope_revision, self.context.inference_revision) != (
-            self.request.scope_revision, self.request.inference_revision
+            self.request.scope_revision,
+            self.request.inference_revision,
         ):
             raise ValueError("answer history revisions must equal the pinned request revisions")
         if self.generation.session_id != self.context.session_id:
@@ -177,6 +177,8 @@ class Hit(ContractModel):
     text: str
     score: float
     locator: Locator | None = None
+    retrieval_sources: list[str] = Field(default_factory=list)
+    channel_ranks: dict[str, int] = Field(default_factory=dict)
 
 
 class SearchResult(ContractModel):
@@ -205,6 +207,7 @@ class RetrievalConfig(ContractModel):
     rerank_model_digest: str | None = Field(default=None, min_length=1)
     top_k: int = Field(ge=1)
     probe_budget: int = Field(ge=0)
+    retrieval_fetch_k: int | None = Field(default=None, ge=1, le=100)
 
     def fingerprint(self) -> str:
         """``sha256`` over a canonical JSON of exactly the declared fields."""
@@ -221,6 +224,8 @@ class RetrievalConfig(ContractModel):
             "top_k": self.top_k,
             "probe_budget": self.probe_budget,
         }
+        if self.retrieval_fetch_k is not None:
+            payload["retrieval_fetch_k"] = self.retrieval_fetch_k
         encoded = json.dumps(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
         ).encode("utf-8")
@@ -271,6 +276,12 @@ class Turn(ContractModel):
     answer_id: ID
     question: str
     answer_text: str = ""
+    answer_points: list[AnswerPoint] = Field(default_factory=list)
+    source_evidence: list[SourceEvidence] = Field(default_factory=list)
+    answer_mode: Literal["organized", "partial", "source_only", "refused"] | None = None
+    coverage_note: str = ""
+    trace_id: str | None = None
+    incomplete: bool = False
     terminal: AnswerTerminal = AnswerTerminal.COMPLETED
     created_at: AwareDatetime = Field(default_factory=utc_now)
 
@@ -428,10 +439,45 @@ class CitationMetadata(ContractModel):
     document_title: str = Field(min_length=1)
 
 
+class ValidationIssue(ContractModel):
+    """Observable validation facts shared by repair prompts and private diagnostics."""
+
+    issue_id: str = ""
+    point_id: str = ""
+    reason_code: str
+    message: str
+    field_path: str = ""
+    offending_text: str = ""
+    actual: str | None = None
+    required: str | None = None
+    evidence_refs: list[str] = Field(default_factory=list)
+    evidence_quote: str = ""
+
+
+class AnswerPoint(ContractModel):
+    point_id: ID
+    text: str = Field(min_length=1)
+    citation_ids: list[ID] = Field(min_length=1)
+    status: Literal["verified"] = "verified"
+
+
+class SourceEvidence(ContractModel):
+    """Server-read source, including candidates the model did not adopt."""
+
+    evidence_id: ID
+    ref: int = Field(ge=1)
+    citation: Citation
+    kb_name: str = ""
+    document_title: str = ""
+    selected: bool = False
+    selection_reason: str = "candidate"
+
+
 class CitationCheckResult(ContractModel):
     supported: bool
     reason: str = ""
     verified_citations: list[Citation] = Field(default_factory=list)
+    issues: list[ValidationIssue] = Field(default_factory=list)
 
 
 class CitationDetail(ContractModel):
@@ -467,6 +513,11 @@ class GenerationRequest(ContractModel):
     question: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
     max_tokens: int = Field(default=1024, ge=1)
+    stage: str = "generation"
+    attempt: int = Field(default=0, ge=0, le=1)
+    response_schema: dict[str, object] | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    context_tokens: int | None = Field(default=None, ge=256)
 
     @model_validator(mode="after")
     def _generation_identity_is_separate(self) -> GenerationRequest:
@@ -499,6 +550,12 @@ class Answer(ContractModel):
     refusal_reason: str | None = None
     # Additive P4 R4: the same server-computed receipt as the search leg.
     retrieval_receipt: RetrievalReceipt | None = None
+    answer_points: list[AnswerPoint] = Field(default_factory=list)
+    source_evidence: list[SourceEvidence] = Field(default_factory=list)
+    answer_mode: Literal["organized", "partial", "source_only", "refused"] | None = None
+    coverage_note: str = ""
+    trace_id: str | None = None
+    incomplete: bool = False
     created_at: AwareDatetime = Field(default_factory=utc_now)
     completed_at: AwareDatetime | None = None
 
@@ -568,6 +625,7 @@ class SelectionResolvedData(ContractModel):
 
 class RetrievalCompletedData(ContractModel):
     hit_count: int = Field(ge=0)
+    source_evidence: list[SourceEvidence] = Field(default_factory=list)
 
 
 class CitationReadyData(ContractModel):
@@ -578,6 +636,7 @@ class AnswerDeltaData(ContractModel):
     sentence_id: ID
     text: str = Field(min_length=1)
     citation_ids: list[ID] = Field(min_length=1)
+    point_id: ID | None = None
 
 
 class AnswerCompletedData(ContractModel):
@@ -597,11 +656,13 @@ class AnswerRefusedData(ContractModel):
 class AnswerFailedData(ContractModel):
     reason: str = Field(min_length=1)
     incomplete: bool = False
+    answer: Answer | None = None
 
 
 class AnswerCancelledData(ContractModel):
     reason: str = Field(min_length=1)
     incomplete: bool = False
+    answer: Answer | None = None
 
 
 class AnswerEventV2(ContractModel):
@@ -702,9 +763,16 @@ class AnswerCancelledV2(AnswerEventV2):
 
 
 AnswerEventV2Wire = Annotated[
-    AnswerAcceptedV2 | InferenceBoundV2 | SelectionResolvedV2 | RetrievalCompletedV2
-    | CitationReadyV2 | AnswerDeltaV2 | AnswerCompletedV2 | AnswerRefusedV2
-    | AnswerFailedV2 | AnswerCancelledV2,
+    AnswerAcceptedV2
+    | InferenceBoundV2
+    | SelectionResolvedV2
+    | RetrievalCompletedV2
+    | CitationReadyV2
+    | AnswerDeltaV2
+    | AnswerCompletedV2
+    | AnswerRefusedV2
+    | AnswerFailedV2
+    | AnswerCancelledV2,
     Field(discriminator="event"),
 ]
 
@@ -739,7 +807,10 @@ def validate_answer_event_sequence_v2(
         if event.schema_version != 2 or last_seq + 1 != event.seq or terminal:
             raise ValueError("non-contiguous sequence, wrong version or event after terminal")
         identity = (
-            event.answer_id, event.session_id, event.scope_revision, event.inference_revision
+            event.answer_id,
+            event.session_id,
+            event.scope_revision,
+            event.inference_revision,
         )
         if owner is None:
             if event.event != "answer.accepted":
@@ -753,7 +824,9 @@ def validate_answer_event_sequence_v2(
                 raise ValueError("inference can be bound only once after acceptance")
             binding_id = event.binding_id
         elif binding_id is None and name not in {
-            "answer.accepted", "answer.failed", "answer.cancelled"
+            "answer.accepted",
+            "answer.failed",
+            "answer.cancelled",
         }:
             raise ValueError("inference binding must precede the event")
         if name == "selection.resolved":
@@ -767,7 +840,10 @@ def validate_answer_event_sequence_v2(
                     for target in event.data.resolved_scope.targets
                 }
         elif name not in {
-            "answer.accepted", "inference.bound", "answer.failed", "answer.cancelled"
+            "answer.accepted",
+            "inference.bound",
+            "answer.failed",
+            "answer.cancelled",
         }:
             if "selection.resolved" not in seen:
                 raise ValueError("selection must precede the event")
@@ -787,9 +863,8 @@ def validate_answer_event_sequence_v2(
                 event.scope_id is None
                 or resolved_targets is None
                 or (citation.kb_id, citation.version_id) not in resolved_targets
-                or citation.detail_path != (
-                    f"/v1/answers/{event.answer_id}/citations/{citation.citation_id}"
-                )
+                or citation.detail_path
+                != (f"/v1/answers/{event.answer_id}/citations/{citation.citation_id}")
             ):
                 raise ValueError("ready citation must match this answer's pinned scope")
             citations[citation.citation_id] = citation
@@ -802,16 +877,28 @@ def validate_answer_event_sequence_v2(
             delta_citation_ids.update(event.data.citation_ids)
             has_delta = True
         elif name == "answer.completed":
-            if not has_delta or scope_id is None:
-                raise ValueError("completion requires verified delta and resolved scope")
             answer = event.data.answer
+            source_only = answer.answer_mode == "source_only"
+            if scope_id is None or (not has_delta and not source_only):
+                raise ValueError(
+                    "completion requires verified delta or verified source-only result"
+                )
+            if source_only and (has_delta or not answer.source_evidence or answer.text):
+                raise ValueError("source-only completion requires sources and no AI text")
+            for source in answer.source_evidence:
+                citation = source.citation
+                if (
+                    resolved_targets is None
+                    or (citation.kb_id, citation.version_id) not in resolved_targets
+                    or citation.detail_path
+                    != (f"/v1/answers/{event.answer_id}/citations/{citation.citation_id}")
+                ):
+                    raise ValueError("source evidence must match the pinned answer scope")
             if answer.text != "".join(delta_text):
                 raise ValueError("the final JSON answer must match verified stream text")
             if {citation.citation_id for citation in answer.citations} != delta_citation_ids:
                 raise ValueError("the final JSON answer must contain referenced citations")
-            if any(
-                citations.get(ready.citation_id) != ready for ready in answer.citations
-            ):
+            if any(citations.get(ready.citation_id) != ready for ready in answer.citations):
                 raise ValueError("final citation details must match previously ready citations")
         elif name == "answer.refused":
             if "selection.resolved" not in seen or has_delta:
@@ -833,6 +920,14 @@ def validate_answer_event_sequence_v2(
 
 from .knowledge import Locator  # noqa: E402
 
+SourceEvidence.model_rebuild()
+Turn.model_rebuild()
+PinnedTurn.model_rebuild()
+HistorySegment.model_rebuild()
+Session.model_rebuild()
+AnswerContext.model_rebuild()
+PinnedAnswerContext.model_rebuild()
+PinnedAnswerCall.model_rebuild()
 Hit.model_rebuild()
 Citation.model_rebuild()
 CitationDetail.model_rebuild()

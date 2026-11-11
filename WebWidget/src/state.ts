@@ -1,17 +1,16 @@
-/**
- * Widget state: UI lifecycle, knowledge catalog, next-turn selection and the
- * submit request. P1 has no answer stream, so no answer events are reduced here;
- * the server rejects session creation with 501 before any event could exist.
- */
+/** Widget state, retained answer snapshots and replay-safe answer events. */
 
 import {
   QAError,
   type Answer,
   type AnswerEventV2,
+  type AnswerPoint,
   type AnswerTerminal,
   type CitationDetail,
   type InferenceSelection,
   type RetrievalSelection,
+  type SourceEvidence,
+  type Turn,
 } from "@qa/client";
 
 export interface ErrorView {
@@ -61,6 +60,8 @@ export interface WidgetState {
 
 export interface AnswerCitation {
   citation_id: string;
+  /** Points carry immutable chunk IDs, which may differ from citation_id. */
+  chunk_id?: string;
   quote: string;
   kb_id: string;
   version_id: string;
@@ -73,12 +74,36 @@ export interface AnswerCitation {
   detailError: string | null;
 }
 
+export interface AnswerSource {
+  evidenceId: string;
+  ref: number;
+  citationId: string;
+  kbName: string;
+  documentTitle: string;
+  selected: boolean;
+  selectionReason: string;
+}
+
+/** Turn's identity fields are optional here for legacy saved conversations. */
+type HistoryTurn = Pick<Turn, "answer_id" | "question"> & Partial<Omit<Turn, "answer_id" | "question">> & {
+  session_id?: string;
+};
+
 export interface AnswerState {
   answerId: string;
   sessionId: string;
   question: string;
   sentences: string[];
   citations: AnswerCitation[];
+  /** Optional only so hosts with retained legacy UI state remain readable. */
+  points?: AnswerPoint[];
+  sources?: AnswerSource[];
+  answerMode?: Answer["answer_mode"];
+  coverageNote?: string;
+  traceId?: string | null;
+  /** Replay identities, scoped to this answer; never deduplicate by text. */
+  seenEventSeqs?: number[];
+  seenSentenceIds?: string[];
   status: AnswerTerminal;
   refusalReason: string | null;
   errorCode: string | null;
@@ -123,7 +148,7 @@ export type WidgetEvent =
   | { type: "feedback/sent"; answerId: string; rating: "like" | "dislike"; feedbackId: string }
   /** The key is released only when the rating changed; a same-rating retry replays it. */
   | { type: "feedback/failed"; answerId: string; key: string; rating: "like" | "dislike" }
-  | { type: "history/loaded"; turns: Array<{ answer_id: string; session_id?: string; question: string; answer_text?: string; terminal?: AnswerTerminal }> }
+  | { type: "history/loaded"; turns: HistoryTurn[] }
   | { type: "submit/failed"; error: ErrorView };
 
 export function createState(options: { initialSelection?: RetrievalSelection | null }): WidgetState {
@@ -201,6 +226,13 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
           question: event.question,
           sentences: [],
           citations: [],
+          points: [],
+          sources: [],
+          answerMode: null,
+          coverageNote: "",
+          traceId: null,
+          seenEventSeqs: [],
+          seenSentenceIds: [],
           status: "pending",
           refusalReason: null,
           errorCode: null,
@@ -251,7 +283,10 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
         ? state.answer
         : state.history.find((answer) => answer.answerId === event.answerId);
       if (!current || current.status !== "pending") return state;
-      const ended: AnswerState = { ...current, status: "failed", errorCode: "STREAM_DISCONNECTED" };
+      const ended: AnswerState = {
+        ...current, status: "failed", errorCode: "STREAM_DISCONNECTED",
+        incomplete: current.incomplete || current.sentences.length > 0 || Boolean(current.points?.length),
+      };
       return {
         ...state,
         history: [...state.history.filter((answer) => answer.answerId !== event.answerId), ended],
@@ -262,23 +297,13 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
     case "answer/received": {
       const answer = state.answer;
       if (!answer || answer.answerId !== event.answer.answer_id || event.answer.status === "pending") return state;
-      const final: AnswerState = {
-        ...answer,
-        status: event.answer.status ?? "failed",
-        sentences: event.answer.text ? [event.answer.text] : answer.sentences,
-        citations: (event.answer.citations ?? []).map((citation) => {
-          const prior = answer.citations.find((item) => item.citation_id === citation.citation_id);
-          return { ...toCitation(citation), detail: prior?.detail ?? null, detailError: prior?.detailError ?? null, detailLoading: prior?.detailLoading ?? false };
-        }),
-        scope: (event.answer.resolved_scope?.targets ?? []).map(({ kb_id, version_id }) => ({ kb_id, version_id })),
-        inference: event.answer.binding ? {
-          profileRevision: event.answer.binding.profile_revision ?? null,
-          roles: (event.answer.binding.roles ?? []).map((role) => `${role.role}: ${role.identity.exact_tag}`),
-        } : answer.inference,
-        refusalReason: event.answer.refusal_reason ?? answer.refusalReason,
-        errorCode: event.answer.error_code ?? answer.errorCode,
+      const final = applySnapshot(answer, event.answer);
+      return {
+        ...state,
+        history: [...state.history.filter((turn) => turn.answerId !== final.answerId), final],
+        answer: null,
+        submitting: false,
       };
-      return { ...state, history: [...state.history, final], answer: null, submitting: false };
     }
     case "citation/loading":
     case "citation/loaded":
@@ -322,24 +347,20 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
       for (const turn of event.turns) {
         if (turn.answer_id === state.answer?.answerId) continue;
         const prior = byId.get(turn.answer_id);
-        if (prior) continue;
-        byId.set(turn.answer_id, {
-          answerId: turn.answer_id,
-          sessionId: turn.session_id ?? state.sessionId ?? "",
-          question: turn.question,
-          sentences: turn.answer_text ? [turn.answer_text] : [],
-          citations: [],
-          status: turn.terminal ?? "completed",
-          refusalReason: null,
-          errorCode: null,
-          incomplete: false,
-          scope: [],
-          inference: null,
-          feedback: null,
-          feedbackPending: false,
-          feedbackKey: null,
-          feedbackRating: null,
-        } satisfies AnswerState);
+        if (prior) {
+          // A late history response can be older than a locally finished turn.
+          // Enrich missing display fields without replacing newer verified data.
+          const enriched = applySnapshot(prior, {
+            ...(!prior.points?.length && turn.answer_points?.length ? { answer_points: turn.answer_points } : {}),
+            ...(!prior.sources?.length && turn.source_evidence?.length ? { source_evidence: turn.source_evidence } : {}),
+            ...(!prior.answerMode && turn.answer_mode ? { answer_mode: turn.answer_mode } : {}),
+            ...(!prior.coverageNote && turn.coverage_note ? { coverage_note: turn.coverage_note } : {}),
+            ...(!prior.traceId && turn.trace_id ? { trace_id: turn.trace_id } : {}),
+          });
+          byId.set(turn.answer_id, enriched);
+          continue;
+        }
+        byId.set(turn.answer_id, fromHistory(turn, state.sessionId ?? ""));
       }
       const history = [...byId.values()].filter((answer) => answer.answerId !== state.answer?.answerId);
       return { ...state, history };
@@ -362,8 +383,17 @@ function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState
   if (!current && !previous) return state;
   const base = current?.answerId === event.answer_id ? current : previous;
   if (!base) return state;
-  const next: AnswerState = { ...base, answerId: event.answer_id, sessionId: event.session_id };
+  // A terminal snapshot is authoritative; a replayed prefix cannot append to it.
+  if (event.event === "answer.delta" && base.status !== "pending") return state;
+  let next: AnswerState = { ...base, answerId: event.answer_id, sessionId: event.session_id };
   switch (event.event) {
+    case "retrieval.completed":
+      // Candidates are already verified server originals. Retain them before
+      // generation so a legacy cancellation without a final snapshot has them.
+      // A replayed retrieval must never revert a final answer's selected flags.
+      if (base.status !== "pending" || !event.data.source_evidence?.length) return state;
+      next = applySnapshot(next, { source_evidence: event.data.source_evidence });
+      break;
     case "citation.ready": {
       const citation = event.data.citation;
       if (!base.citations.some((item) => item.citation_id === citation.citation_id)) {
@@ -384,36 +414,45 @@ function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState
       break;
     }
     case "answer.delta": {
-      const { text } = event.data;
-      if (text) next.sentences = [...base.sentences, text];
-      break;
-    }
-    case "answer.completed": {
-      const answer = event.data.answer;
-      next.status = "completed";
-      next.sentences = answer?.text ? [answer.text] : base.sentences;
-      if (answer?.citations) {
-        next.citations = answer.citations.map((citation) => {
-          const existing = base.citations.find((item) => item.citation_id === citation.citation_id);
-          return existing
-            ? { ...toCitation(citation), detail: existing.detail, detailLoading: existing.detailLoading, detailError: existing.detailError }
-            : toCitation(citation);
-        });
+      const { text, sentence_id: sentenceId, point_id: pointId, citation_ids: citationIds } = event.data;
+      if (!text || base.seenEventSeqs?.includes(event.seq)
+        || (sentenceId && base.seenSentenceIds?.includes(sentenceId))) return state;
+      next.seenEventSeqs = [...(base.seenEventSeqs ?? []), event.seq];
+      next.seenSentenceIds = [...(base.seenSentenceIds ?? []), ...(sentenceId ? [sentenceId] : [])];
+      next.sentences = [...base.sentences, text];
+      if (citationIds?.length) {
+        const id = pointId ?? sentenceId ?? `event-${event.seq}`;
+        const prior = base.points?.find((point) => point.point_id === id);
+        next.points = uniquePoints([
+          ...(base.points ?? []),
+          {
+            point_id: id,
+            text: `${prior?.text ?? ""}${text}`,
+            citation_ids: [...new Set([...(prior?.citation_ids ?? []), ...citationIds])],
+            status: "verified",
+          },
+        ]);
       }
       break;
     }
+    case "answer.completed":
+      next = event.data.answer ? applySnapshot(next, event.data.answer) : next;
+      next.status = "completed";
+      break;
     case "answer.refused":
       next.status = "refused";
       next.refusalReason = event.data.reason;
       break;
     case "answer.failed":
+      if (event.data.answer) next = applySnapshot(next, event.data.answer);
       next.status = "failed";
       next.errorCode = event.data.reason;
-      next.incomplete = event.data.incomplete ?? false;
+      next.incomplete = event.data.incomplete ?? next.incomplete;
       break;
     case "answer.cancelled":
+      if (event.data.answer) next = applySnapshot(next, event.data.answer);
       next.status = "cancelled";
-      next.incomplete = event.data.incomplete ?? false;
+      next.incomplete = event.data.incomplete ?? next.incomplete;
       break;
     default:
       break;
@@ -431,8 +470,109 @@ function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState
   };
 }
 
+function fromHistory(turn: HistoryTurn, sessionId: string): AnswerState {
+  return applySnapshot({
+    answerId: turn.answer_id,
+    sessionId: turn.session_id ?? sessionId,
+    question: turn.question,
+    sentences: turn.answer_text ? [turn.answer_text] : [],
+    citations: [],
+    points: [],
+    sources: [],
+    status: turn.terminal ?? "completed",
+    refusalReason: null,
+    errorCode: null,
+    incomplete: turn.incomplete ?? false,
+    scope: [],
+    inference: null,
+    feedback: null,
+    feedbackPending: false,
+    feedbackKey: null,
+    feedbackRating: null,
+  }, {
+    answer_points: turn.answer_points,
+    source_evidence: turn.source_evidence,
+    answer_mode: turn.answer_mode,
+    coverage_note: turn.coverage_note,
+    trace_id: turn.trace_id,
+  });
+}
+
+/** One mapper for GET, terminal SSE snapshots and durable history display. */
+function applySnapshot(base: AnswerState, snapshot: Partial<Answer>): AnswerState {
+  const mode = snapshot.answer_mode ?? base.answerMode ?? null;
+  const sources = snapshot.source_evidence === undefined
+    ? base.sources ?? []
+    : [...new Map(snapshot.source_evidence.map((source) => [source.evidence_id, source])).values()]
+      .map((source: SourceEvidence) => ({
+        evidenceId: source.evidence_id,
+        ref: source.ref,
+        citationId: source.citation.citation_id,
+        kbName: source.kb_name ?? "",
+        documentTitle: source.document_title ?? "",
+        selected: source.selected ?? false,
+        selectionReason: source.selection_reason ?? "",
+      }));
+  const rawCitations = [...(snapshot.citations ?? []),
+    ...(snapshot.source_evidence ?? []).map((source) => source.citation)];
+  let citations = base.citations;
+  if (snapshot.citations !== undefined || snapshot.source_evidence !== undefined) {
+    const byId = new Map<string, AnswerCitation>();
+    for (const citation of rawCitations) {
+      const prior = base.citations.find((item) => item.citation_id === citation.citation_id);
+      byId.set(citation.citation_id, {
+        ...toCitation(citation),
+        detail: prior?.detail ?? null,
+        detailLoading: prior?.detailLoading ?? false,
+        detailError: prior?.detailError ?? null,
+      });
+    }
+    // When enriching a legacy history row, keep existing citation controls too.
+    if (snapshot.citations === undefined) {
+      for (const citation of base.citations) if (!byId.has(citation.citation_id)) byId.set(citation.citation_id, citation);
+    }
+    citations = [...byId.values()];
+  }
+  const points = mode === "source_only" ? []
+    : snapshot.answer_points?.length || (mode && snapshot.answer_points !== undefined)
+      ? uniquePoints(snapshot.answer_points ?? [])
+      : base.points ?? [];
+  return {
+    ...base,
+    status: snapshot.status ?? base.status,
+    // Legacy empty text may omit an already streamed prefix. A structured
+    // result, in particular source_only, owns even an explicitly empty body.
+    sentences: mode === "source_only" ? []
+      : snapshot.text ? [snapshot.text]
+        : mode && snapshot.text !== undefined ? [] : base.sentences,
+    citations,
+    points,
+    sources,
+    answerMode: mode,
+    coverageNote: snapshot.coverage_note ?? base.coverageNote ?? "",
+    traceId: snapshot.trace_id ?? base.traceId ?? null,
+    incomplete: snapshot.incomplete ?? base.incomplete,
+    scope: snapshot.resolved_scope
+      ? (snapshot.resolved_scope.targets ?? []).map(({ kb_id, version_id }) => ({ kb_id, version_id }))
+      : base.scope,
+    inference: snapshot.binding ? {
+      profileRevision: snapshot.binding.profile_revision ?? null,
+      roles: (snapshot.binding.roles ?? []).map((role) => `${role.role}: ${role.identity.exact_tag}`),
+    } : base.inference,
+    refusalReason: snapshot.refusal_reason ?? base.refusalReason,
+    errorCode: snapshot.error_code ?? base.errorCode,
+  };
+}
+
+function uniquePoints(points: AnswerPoint[]): AnswerPoint[] {
+  return [...new Map(points.map((point) => [point.point_id, {
+    ...point, citation_ids: [...new Set(point.citation_ids)],
+  }])).values()];
+}
+
 function toCitation(citation: {
   citation_id: string;
+  chunk_id?: string;
   quote: string;
   kb_id: string;
   version_id: string;
@@ -453,6 +593,7 @@ function toCitation(citation: {
   const locator = citation.locator ?? null;
   return {
     citation_id: citation.citation_id,
+    chunk_id: citation.chunk_id ?? citation.citation_id,
     quote: citation.quote,
     kb_id: citation.kb_id,
     version_id: citation.version_id,

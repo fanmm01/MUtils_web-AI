@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 
 from qa_contracts.answers import (
     Citation,
     CitationCheckResult,
     CitationDetail,
+    CitationMetadata,
     DraftSentence,
     EvidenceDecision,
     Hit,
     PinnedAnswerCall,
     PinnedSearchCall,
+    SourceEvidence,
+    ValidationIssue,
 )
 from qa_contracts.errors import FeatureNotImplemented, PermissionDenied
 from qa_contracts.knowledge import Chunk
@@ -21,6 +25,8 @@ from qa_contracts.models import ModelRole, RoleBinding
 from qa_contracts.operations import AccessScope
 from qa_contracts.ports import RevisionEvidenceReader
 from qa_contracts.selection import ResolvedScope
+
+from .facts import FactIssue, critical_fact_issues
 
 _INJECTION_PATTERNS = (
     re.compile(
@@ -396,6 +402,203 @@ class EvidenceGuard:
         return CitationCheckResult(
             supported=True, reason="supported_by_cited_evidence",
             verified_citations=verified,
+        )
+
+    async def prepare_sources(
+        self,
+        hits: list[Hit],
+        call: PinnedAnswerCall,
+        evidence: RevisionEvidenceReader,
+        *,
+        on_quarantined: Callable[[Hit, str], None] | None = None,
+    ) -> list[SourceEvidence]:
+        """Read trusted candidates in input order, isolating only injection text.
+
+        Every supplied hit is checked before any candidate is quarantined. Hash,
+        scope, revision and metadata failures propagate even for unsafe text.
+        The optional synchronous callback records per-call isolation decisions;
+        no mutable quarantine state is shared by concurrent answers.
+        """
+        if not hits:
+            return []
+        call.request.assert_scope_authorized(call.resolved_scope)
+        if any(hit.kb_id not in call.request.access.kb_ids for hit in hits):
+            raise PermissionDenied("read retrieval evidence")
+        ids = [hit.chunk_id for hit in hits]
+        chunks, citations, metadata = await self._organized_provenance(ids, call, evidence)
+        by_id = {chunk.chunk_id: chunk for chunk in chunks}
+        for hit in hits:
+            self._match_hit_to_chunk(hit, by_id[hit.chunk_id], call.resolved_scope)
+        sources = []
+        for hit in hits:
+            if self._contains_prompt_injection(by_id[hit.chunk_id].text):
+                if on_quarantined is not None:
+                    on_quarantined(hit, "prompt_injection_detected")
+                continue
+            labels = metadata[hit.chunk_id]
+            sources.append(
+                SourceEvidence(
+                    evidence_id=hit.chunk_id,
+                    ref=len(sources) + 1,
+                    citation=citations[hit.chunk_id],
+                    kb_name=labels.kb_name,
+                    document_title=labels.document_title,
+                )
+            )
+        return sources
+
+    async def _organized_provenance(
+        self,
+        chunk_ids: list[str],
+        call: PinnedAnswerCall,
+        evidence: RevisionEvidenceReader,
+    ) -> tuple[list[Chunk], dict[str, Citation], dict[str, CitationMetadata]]:
+        """The organized path treats missing/corrupt provenance as execution failure."""
+        self._validate_reader(evidence)
+        if not hasattr(evidence, "load_citation_metadata"):
+            raise FeatureNotImplemented("authorized citation metadata reader")
+        call.request.assert_scope_authorized(call.resolved_scope)
+        if len(chunk_ids) != len(set(chunk_ids)):
+            raise ValueError("organized evidence contains duplicate chunk IDs")
+        loaded = await evidence.load_chunks(chunk_ids, call.resolved_scope, call.request.access)
+        by_id = {chunk.chunk_id: chunk for chunk in loaded}
+        if len(loaded) != len(by_id) or set(by_id) != set(chunk_ids):
+            raise ValueError("evidence reader returned a different chunk set")
+        # Reader storage order must not change model candidate numbering.
+        chunks = [by_id[chunk_id] for chunk_id in chunk_ids]
+        citations: dict[str, Citation] = {}
+        metadata: dict[str, CitationMetadata] = {}
+        for chunk in chunks:
+            if chunk.kb_id not in call.request.access.kb_ids or not any(
+                target.kb_id == chunk.kb_id and target.version_id == chunk.version_id
+                for target in call.resolved_scope.targets
+            ):
+                raise PermissionDenied("read citation evidence")
+            if hashlib.sha256(chunk.text.encode("utf-8")).hexdigest() != chunk.content_hash:
+                raise ValueError("evidence text does not match its immutable content hash")
+            revision = await evidence.load_revision(
+                chunk.revision_id, call.resolved_scope, call.request.access
+            )
+            if revision.revision_id != chunk.revision_id:
+                raise ValueError("evidence reader returned a different revision")
+            labels = await evidence.load_citation_metadata(
+                chunk.revision_id, call.resolved_scope, call.request.access
+            )
+            if labels.revision_id != chunk.revision_id:
+                raise ValueError("citation metadata reader returned a different revision")
+            if labels.revision_digest != revision.digest():
+                raise ValueError("citation metadata digest does not match the pinned revision")
+            metadata[chunk.chunk_id] = labels
+            citations[chunk.chunk_id] = Citation(
+                citation_id=chunk.chunk_id,
+                chunk_id=chunk.chunk_id,
+                kb_id=chunk.kb_id,
+                version_id=chunk.version_id,
+                revision_id=chunk.revision_id,
+                revision_digest=revision.digest(),
+                quote=chunk.text,
+                locator=chunk.locator,
+                content_hash=chunk.content_hash,
+                detail_path=f"/v1/answers/{call.generation.answer_id}/citations/{chunk.chunk_id}",
+            )
+        return chunks, citations, metadata
+
+    async def validate_organized(
+        self,
+        sentence: DraftSentence,
+        call: PinnedAnswerCall,
+        binding: RoleBinding,
+        evidence: RevisionEvidenceReader,
+    ) -> CitationCheckResult:
+        """Validate mapped real chunk IDs and return only observable content facts.
+
+        Short model refs must already have been resolved in the caller's frozen
+        candidate map. This method never guesses a citation identity, repairs
+        provenance errors, or calls a second judge after a content mismatch.
+        """
+        if not sentence.text.strip() or not sentence.citation_ids:
+            return CitationCheckResult(
+                supported=False,
+                reason="missing_citation_ids",
+                issues=[
+                    ValidationIssue(
+                        issue_id=f"{sentence.sentence_id}:evidence",
+                        point_id=sentence.sentence_id,
+                        reason_code="missing_citation_ids",
+                        message="整理要点必须包含非空文本和已选择的来源引用。",
+                        field_path="citation_ids" if not sentence.citation_ids else "text",
+                        offending_text=sentence.text,
+                        evidence_refs=sentence.citation_ids,
+                    )
+                ],
+            )
+        if binding.role != ModelRole.SUPPORT_CHECKER:
+            raise ValueError("claim validation requires the support-checker role")
+        chunks, citations, _ = await self._organized_provenance(
+            sentence.citation_ids, call, evidence
+        )
+        unsafe = next(
+            (chunk for chunk in chunks if self._contains_prompt_injection(chunk.text)), None
+        )
+        if unsafe is not None:
+            facts = [
+                FactIssue(
+                    "prompt_injection_detected",
+                    "所引候选包含提示注入文本，不能作为整理依据。",
+                    sentence.text,
+                    None,
+                    unsafe.chunk_id,
+                    unsafe.text,
+                )
+            ]
+        else:
+            facts = critical_fact_issues(sentence.text, chunks)
+        if facts:
+            issues = [
+                ValidationIssue(
+                    issue_id=f"{sentence.sentence_id}:{index}",
+                    point_id=sentence.sentence_id,
+                    reason_code=fact.reason_code,
+                    message=fact.message,
+                    field_path="text",
+                    offending_text=sentence.text,
+                    actual=fact.actual,
+                    required=fact.required,
+                    evidence_refs=[fact.evidence_ref],
+                    evidence_quote=fact.evidence_quote,
+                )
+                for index, fact in enumerate(facts, start=1)
+            ]
+            return CitationCheckResult(supported=False, reason=issues[0].reason_code, issues=issues)
+        organized = getattr(self._support_checker, "check_organized", None)
+        if callable(organized):
+            supported = await organized(sentence.text, chunks, binding, call)
+        else:
+            # Injectable legacy/test checkers remain usable, but the same hard
+            # fact rules above always precede their result.
+            supported = await self._support_checker.check(sentence.text, chunks, binding)
+        if supported is not True:
+            return CitationCheckResult(
+                supported=False,
+                reason="claim_not_supported",
+                issues=[
+                    ValidationIssue(
+                        issue_id=f"{sentence.sentence_id}:support",
+                        point_id=sentence.sentence_id,
+                        reason_code="claim_not_supported",
+                        message="所引证据不能确认支持该断言，请依原文改写或明确放弃。",
+                        field_path="text",
+                        offending_text=sentence.text,
+                        actual=sentence.text,
+                        evidence_refs=sentence.citation_ids,
+                        evidence_quote="\n\n".join(chunk.text for chunk in chunks),
+                    )
+                ],
+            )
+        return CitationCheckResult(
+            supported=True,
+            reason="supported_by_cited_evidence",
+            verified_citations=[citations[chunk_id] for chunk_id in sentence.citation_ids],
         )
 
     async def resolve(

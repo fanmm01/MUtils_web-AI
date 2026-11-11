@@ -63,6 +63,9 @@ class ConversationService:
         citation_resolver: object | None = None,
         keyword_profile: str | None = None,
         retrieval_mode: str = "auto",
+        retrieval_fetch_k: int | None = None,
+        candidate_pool_k: int = 10,
+        trace: object | None = None,
     ) -> None:
         self._repository = repository
         self._qa = qa_service
@@ -80,6 +83,16 @@ class ConversationService:
         self._keyword_profile = keyword_profile
         #: Deployment-level retrieval arm; credentials-free and never client-set.
         self._retrieval_mode = retrieval_mode
+        self._retrieval_fetch_k = retrieval_fetch_k
+        self._candidate_pool_k = candidate_pool_k
+        self._trace = trace
+
+    async def _record_trace(self, answer_id: str, stage: str, **kwargs) -> None:
+        if self._trace is not None:
+            try:
+                await self._trace.record(answer_id=answer_id, stage=stage, **kwargs)
+            except Exception:
+                pass
 
     async def create(self, request: CreateSession, principal: Principal) -> Session:
         if not isinstance(principal, Principal):
@@ -146,6 +159,7 @@ class ConversationService:
         if scope is not None:
             kb_ids.update(target.kb_id for target in scope.targets)
         kb_ids.update(citation.kb_id for citation in answer.citations)
+        kb_ids.update(source.citation.kb_id for source in answer.source_evidence)
         return kb_ids
 
     def _answer_authorized(self, answer: Answer, access: AccessScope) -> bool:
@@ -159,9 +173,7 @@ class ConversationService:
             # or events, even to the principal who originally asked.
             raise PermissionDenied("read answer")
 
-    async def get_selection(
-        self, session_id: str, principal: Principal
-    ) -> SessionSelection:
+    async def get_selection(self, session_id: str, principal: Principal) -> SessionSelection:
         session = await self.get(session_id, principal)
         return SessionSelection(
             session_id=session.session_id,
@@ -187,9 +199,7 @@ class ConversationService:
             history_policy=updated.history_policy,
         )
 
-    async def get_inference(
-        self, session_id: str, principal: Principal
-    ) -> SessionInference:
+    async def get_inference(self, session_id: str, principal: Principal) -> SessionInference:
         session = await self.get(session_id, principal)
         return SessionInference(
             session_id=session.session_id,
@@ -241,9 +251,7 @@ class ConversationService:
         """
         if not key:
             return None
-        existing = await self._repository.find_idempotent(
-            principal.principal_id, "answer", key
-        )
+        existing = await self._repository.find_idempotent(principal.principal_id, "answer", key)
         if existing is None:
             return None
         session = await self._repository.get_session(existing.session_id)
@@ -292,10 +300,43 @@ class ConversationService:
 
     async def _cancel_without_executor(self, answer: Answer) -> Answer:
         answer_id = answer.answer_id
-        cancelled = await self._repository.cancel_answer(
-            answer_id, AnswerTerminal.PENDING.value
-        )
-        events = await self._repository.read_events(answer_id, 0, 1000)
+        events = await self._repository.read_events(answer_id, 0, 10000)
+        if events:
+            from qa_contracts.answers import AnswerCancelledData, AnswerCancelledV2
+
+            # A lost executor may have persisted verified deltas. Preserve that
+            # exact prefix and commit its cancelled snapshot and event atomically.
+            if events[-1].event in {
+                "answer.completed",
+                "answer.refused",
+                "answer.failed",
+                "answer.cancelled",
+            }:
+                return await self._repository.get_answer(answer_id)
+            execution = await self._repository.answer_execution(answer_id)
+            cancelled = self._with_verified_prefix(answer, events).model_copy(
+                update={
+                    "status": AnswerTerminal.CANCELLED,
+                    "refusal_reason": "cancelled",
+                    "coverage_note": "执行已取消，保留此前通过校验的内容。",
+                }
+            )
+            event = AnswerCancelledV2(
+                answer_id=answer_id,
+                session_id=answer.session_id,
+                seq=events[-1].seq + 1,
+                scope_revision=execution["scope_revision"],
+                inference_revision=execution["inference_revision"],
+                binding_id=events[-1].binding_id,
+                scope_id=events[-1].scope_id,
+                data=AnswerCancelledData(
+                    reason="cancelled", incomplete=cancelled.incomplete, answer=cancelled
+                ),
+            )
+            return await self._repository.finalize_answer_with_event(
+                answer_id, cancelled, AnswerTerminal.PENDING.value, event
+            )
+        cancelled = await self._repository.cancel_answer(answer_id, AnswerTerminal.PENDING.value)
         if not events or events[-1].event not in {
             "answer.completed",
             "answer.refused",
@@ -334,15 +375,18 @@ class ConversationService:
     ):
         answer = await self.get_answer(answer_id, principal, access)
         citation = next(
-            (item for item in answer.citations if item.citation_id == citation_id),
+            (
+                item
+                for item in [
+                    *answer.citations,
+                    *(source.citation for source in answer.source_evidence),
+                ]
+                if item.citation_id == citation_id
+            ),
             None,
         )
         resolver = self._citation_resolver
-        if (
-            citation is None
-            or resolver is None
-            or answer.resolved_scope is None
-        ):
+        if citation is None or resolver is None or answer.resolved_scope is None:
             raise NotFound("citation")
         return await resolver.resolve(citation, answer.resolved_scope, access)
 
@@ -434,9 +478,7 @@ class ConversationService:
         key: str | None = None,
     ) -> Answer:
         """Accept and run one answer synchronously (single-request clients)."""
-        accepted = await self.accept(
-            session_id, request, principal, access, key=key
-        )
+        accepted = await self.accept(session_id, request, principal, access, key=key)
         if accepted.status != AnswerTerminal.PENDING:
             return accepted
         return await self.execute(accepted.answer_id, principal)
@@ -462,9 +504,7 @@ class ConversationService:
             raise PermissionDenied("submit answer")
         request_hash = _request_hash(request)
         if key:
-            existing = await self._repository.find_idempotent(
-                principal.principal_id, "answer", key
-            )
+            existing = await self._repository.find_idempotent(principal.principal_id, "answer", key)
             if existing is not None:
                 session = await self._repository.get_session(existing.session_id)
                 self._authorize(session, principal)
@@ -479,9 +519,7 @@ class ConversationService:
                     )
                 # The same key with a different body is a conflict, never a
                 # silent replay of the first answer.
-                stored_hash = await self._repository.request_hash_for(
-                    existing.answer_id
-                )
+                stored_hash = await self._repository.request_hash_for(existing.answer_id)
                 if stored_hash and stored_hash != request_hash:
                     raise Conflict(
                         f"idempotency key {key} for a different request",
@@ -582,9 +620,7 @@ class ConversationService:
         self._answer_access[answer.answer_id] = access
         return answer
 
-    async def _active_scopes(
-        self, access: AccessScope, selection: object | None = None
-    ) -> list:
+    async def _active_scopes(self, access: AccessScope, selection: object | None = None) -> list:
         """Search scopes this request may resolve to, for embedder binding.
 
         An explicit selection may pin an older published version, so those
@@ -635,9 +671,7 @@ class ConversationService:
             )
         # Keyword-only snapshots need no roles; a vector-backed scope will fail
         # closed with MODEL_CAPABILITY_MISSING if no profile was configured.
-        return InferenceBinding(
-            binding_id=f"binding_{uuid.uuid4().hex}", policy=inference.policy
-        )
+        return InferenceBinding(binding_id=f"binding_{uuid.uuid4().hex}", policy=inference.policy)
 
     @staticmethod
     def _preflight_binding(
@@ -675,9 +709,7 @@ class ConversationService:
             if inference.policy == InferencePolicy.LOCAL_ONLY and any(
                 bound.location != ExecutionLocation.LOCAL for bound in binding.roles
             ):
-                raise PermissionDenied(
-                    "a local_only request cannot bind a remote model"
-                )
+                raise PermissionDenied("a local_only request cannot bind a remote model")
             binding = binding.model_copy(
                 update={
                     "roles": [
@@ -750,10 +782,14 @@ class ConversationService:
         except Exception as error:
             return await self._fail_before_loop(answer, error)
 
-    async def _execute_pending(
-        self, answer: Answer, *, access: AccessScope | None
-    ) -> Answer:
+    async def _execute_pending(self, answer: Answer, *, access: AccessScope | None) -> Answer:
         answer_id = answer.answer_id
+        await self._record_trace(
+            answer_id,
+            "request.accepted",
+            message="开始执行已接收问题。",
+            payload={"question": answer.question},
+        )
         execution = await self._repository.answer_execution(answer_id)
         binding = await self._binding_for(execution)
         frozen_access = access or execution["access"] or self._answer_access.get(answer_id)
@@ -785,8 +821,7 @@ class ConversationService:
         from qa_contracts.models import ModelRole as _RewriterRole
 
         has_rewriter = any(
-            getattr(bound, "role", None) == _RewriterRole.REWRITER
-            for bound in binding.roles
+            getattr(bound, "role", None) == _RewriterRole.REWRITER for bound in binding.roles
         )
         retrieval_question: str | None = None
         selection_question = answer.question
@@ -802,9 +837,7 @@ class ConversationService:
                 prompt="pending",
             )
             try:
-                candidate = await rewrite(
-                    answer.question, history_turns, binding, stub
-                )
+                candidate = await rewrite(answer.question, history_turns, binding, stub)
             except ValueError as error:
                 # A blank/garbled rewrite is an optional-enhancement failure;
                 # real model/protocol errors still propagate.
@@ -814,6 +847,15 @@ class ConversationService:
             if candidate.strip() and candidate.strip() != answer.question.strip():
                 selection_question = candidate.strip()
                 retrieval_question = selection_question
+        await self._record_trace(
+            answer_id,
+            "query.rewrite",
+            details={"changed": selection_question != answer.question},
+            payload={
+                "original_question": answer.question,
+                "retrieval_question": selection_question,
+            },
+        )
         prepared = await self._qa.prepare_selection(
             selection_question,
             pinned.effective_selection.selection,
@@ -826,7 +868,7 @@ class ConversationService:
             RoutingContext(),
             binding,
             frozen_access,
-            top_k=10,
+            top_k=self._candidate_pool_k,
         )
         if result.status != SelectionStatus.RESOLVED or selected is None:
             # The stream must still end with a terminal event, or every SSE
@@ -893,9 +935,7 @@ class ConversationService:
                 pinned_turns,
                 segment_id,
                 frozen_access,
-                session_history_policy=await self._history_policy(
-                    answer.session_id
-                ),
+                session_history_policy=await self._history_policy(answer.session_id),
             ),
         )
         generation = GenerationRequest(
@@ -909,7 +949,11 @@ class ConversationService:
             prompt="pending",
         )
         events = []
-        call_id = await self._begin_model_call(answer.answer_id)
+        call_id = (
+            None
+            if getattr(self._qa, "organized_answers", False)
+            else await self._begin_model_call(answer.answer_id)
+        )
         call_finished = False
         # Record the resolved scope before execution so a failure path can emit a
         # terminal event with the same revisions as the successful path.
@@ -918,7 +962,7 @@ class ConversationService:
                 "resolved_scope": selected.scope,
                 "binding": binding,
                 "retrieval_receipt": await self._answer_receipt(
-                    selected, binding, top_k=10, access=frozen_access
+                    selected, binding, top_k=self._candidate_pool_k, access=frozen_access
                 ),
             }
         )
@@ -952,7 +996,8 @@ class ConversationService:
                         failed=failed,
                         cancelled=event.event == "answer.cancelled",
                         output_tokens=sum(
-                            len(getattr(item.data, "text", "")) for item in events
+                            len(getattr(item.data, "text", ""))
+                            for item in events
                             if item.event == "answer.delta"
                         ),
                     )
@@ -972,6 +1017,7 @@ class ConversationService:
                     segment = (
                         segment_id
                         if terminal_final.status == AnswerTerminal.COMPLETED
+                        and terminal_final.answer_mode not in {"source_only", "partial"}
                         else None
                     )
                     terminal_final = await self._repository.finalize_answer_with_event(
@@ -994,32 +1040,58 @@ class ConversationService:
             # The generator persisted its own answer.cancelled event before
             # re-raising; make the durable row agree with that event.
             if terminal_final is None:
-                await asyncio.shield(
-                    self._repository.finalize_answer(
-                        answer.answer_id,
-                        scoped.model_copy(
-                            update={
-                                "status": AnswerTerminal.CANCELLED,
-                                "refusal_reason": "cancelled",
-                            }
-                        ),
-                        AnswerTerminal.PENDING.value,
+
+                async def finalize_cancelled():
+                    from qa_contracts.answers import AnswerCancelledData, AnswerCancelledV2
+
+                    persisted = await self._repository.read_events(answer.answer_id, 0, 10000)
+                    current = await self._repository.get_answer(answer.answer_id)
+                    if current.status != AnswerTerminal.PENDING:
+                        return current
+                    prefix = self._with_verified_prefix(scoped, persisted).model_copy(
+                        update={
+                            "status": AnswerTerminal.CANCELLED,
+                            "refusal_reason": "cancelled",
+                            "coverage_note": "执行已取消，保留此前通过校验的内容。",
+                        }
                     )
-                )
+                    terminal = AnswerCancelledV2(
+                        answer_id=answer.answer_id,
+                        session_id=answer.session_id,
+                        seq=(persisted[-1].seq if persisted else 0) + 1,
+                        scope_revision=pinned.scope_revision,
+                        inference_revision=pinned.inference_revision,
+                        binding_id=persisted[-1].binding_id if persisted else None,
+                        scope_id=persisted[-1].scope_id if persisted else None,
+                        data=AnswerCancelledData(
+                            reason="cancelled", incomplete=prefix.incomplete, answer=prefix
+                        ),
+                    )
+                    return await self._repository.finalize_answer_with_event(
+                        answer.answer_id, prefix, AnswerTerminal.PENDING.value, terminal
+                    )
+
+                await asyncio.shield(finalize_cancelled())
             raise
         except Exception as error:
             import logging
 
             logging.getLogger("qa_service.answers").warning(
-                "answer %s failed before a terminal event: %r",
+                "answer %s failed before a terminal event: %s",
                 answer.answer_id,
-                error,
-                exc_info=True,
+                type(error).__name__,
+            )
+            await self._record_trace(
+                answer.answer_id,
+                "terminal",
+                outcome="failed",
+                details={"reason_code": _error_code(error)},
+                payload={"exception_class": type(error).__name__},
             )
             _log_generator_diagnostics(answer.answer_id, error, events)
             # A provider/evidence/binding failure must still end the stream;
             # otherwise the answer row and every SSE client hang forever.
-            interrupted = answer.model_copy(
+            interrupted = self._with_verified_prefix(scoped, events).model_copy(
                 update={
                     "resolved_scope": selected.scope,
                     "binding": binding,
@@ -1059,7 +1131,8 @@ class ConversationService:
                     failed=failed,
                     cancelled=cancelled,
                     output_tokens=sum(
-                        len(getattr(event.data, "text", "")) for event in events
+                        len(getattr(event.data, "text", ""))
+                        for event in events
                         if event.event == "answer.delta"
                     ),
                 )
@@ -1090,7 +1163,11 @@ class ConversationService:
             finalized = await self._repository.finalize_answer(
                 answer.answer_id, final, AnswerTerminal.PENDING.value
             )
-        if finalized.status == AnswerTerminal.COMPLETED and not segment_recorded:
+        if (
+            finalized.status == AnswerTerminal.COMPLETED
+            and not segment_recorded
+            and finalized.answer_mode not in {"source_only", "partial"}
+        ):
             # Record the segment so a later turn in the same scope can load this
             # answer as PinnedTurn history. Keep the scope/binding this run
             # pinned: a generator event's answer payload need not carry them.
@@ -1141,6 +1218,9 @@ class ConversationService:
         data = getattr(event, "data", None)
         if name == "answer.completed" and data is not None:
             return data.answer
+        saved = getattr(data, "answer", None)
+        if isinstance(saved, Answer):
+            return saved
         if name == "answer.refused":
             return answer.model_copy(
                 update={
@@ -1156,7 +1236,74 @@ class ConversationService:
                 }
             )
         return answer.model_copy(
-            update={"status": AnswerTerminal.FAILED, "error_code": "answer_execution_failed"}
+            update={
+                "status": AnswerTerminal.FAILED,
+                "error_code": "answer_execution_failed",
+                "incomplete": getattr(data, "incomplete", False),
+            }
+        )
+
+    @staticmethod
+    def _with_verified_prefix(answer: Answer, events: list) -> Answer:
+        """Rebuild only persisted, verified deltas when the consumer is interrupted."""
+        from qa_contracts.answers import AnswerPoint
+
+        text = []
+        points = []
+        ready = {}
+        sources = list(answer.source_evidence)
+        binding = answer.binding
+        scope = answer.resolved_scope
+        selection = answer.selection_result
+        for event in events:
+            name, data = event.event, event.data
+            if name == "inference.bound":
+                binding = data.binding
+            elif name == "selection.resolved":
+                scope, selection = data.resolved_scope, data.result
+            elif name == "retrieval.completed":
+                sources = list(getattr(data, "source_evidence", [])) or sources
+            elif name == "citation.ready":
+                ready[data.citation.citation_id] = data.citation
+            elif name == "answer.delta":
+                text.append(data.text)
+                points.append(
+                    AnswerPoint(
+                        point_id=getattr(data, "point_id", None) or data.sentence_id,
+                        text=data.text,
+                        citation_ids=data.citation_ids,
+                    )
+                )
+        if not text:
+            return answer.model_copy(
+                update={
+                    "source_evidence": sources,
+                    "binding": binding,
+                    "resolved_scope": scope,
+                    "selection_result": selection,
+                }
+            )
+        used = {citation for point in points for citation in point.citation_ids}
+        sources = [
+            source.model_copy(
+                update={"selected": True, "selection_reason": "verified_before_interruption"}
+            )
+            if source.citation.chunk_id in used
+            else source
+            for source in sources
+        ]
+        return answer.model_copy(
+            update={
+                "text": "".join(text),
+                "answer_points": points,
+                "citations": [ready[citation] for citation in ready if citation in used],
+                "source_evidence": sources,
+                "incomplete": True,
+                "binding": binding,
+                "resolved_scope": scope,
+                "selection_result": selection,
+                "trace_id": answer.trace_id or answer.answer_id,
+            }
         )
 
     async def _append_terminal(
@@ -1217,10 +1364,14 @@ class ConversationService:
         from qa_contracts.errors import APIError
 
         logging.getLogger("qa_service.answers").warning(
-            "answer %s failed before generation: %r",
+            "answer %s failed before generation: %s", answer.answer_id, type(error).__name__
+        )
+        await self._record_trace(
             answer.answer_id,
-            error,
-            exc_info=True,
+            "terminal",
+            outcome="failed",
+            details={"reason_code": _error_code(error)},
+            payload={"exception_class": type(error).__name__},
         )
         interrupted = answer.model_copy(
             update={
@@ -1246,8 +1397,7 @@ class ConversationService:
             scope_id=None,
             data=AnswerFailedData(
                 reason=(
-                    error.message if isinstance(error, APIError)
-                    else "answer_execution_failed"
+                    error.message if isinstance(error, APIError) else "answer_execution_failed"
                 ),
                 incomplete=False,
             ),
@@ -1280,6 +1430,7 @@ class ConversationService:
             binding=binding,
             vector_scopes=await self._vector_scopes_for(scope, access),
             retrieval_mode=self._retrieval_mode,
+            retrieval_fetch_k=self._retrieval_fetch_k,
         )
 
     async def _with_receipt(
@@ -1308,6 +1459,7 @@ class ConversationService:
             binding=binding,
             vector_scopes=await self._vector_scopes_for(scope, access),
             retrieval_mode=self._retrieval_mode,
+            retrieval_fetch_k=self._retrieval_fetch_k,
         )
         return attach_to_search(result, receipt)
 
@@ -1326,9 +1478,7 @@ class ConversationService:
         for target in getattr(scope, "targets", []) or []:
             try:
                 search_scope = await reader.search_scope(
-                    PinnedKBTarget(
-                        kb_id=target.kb_id, version_id=target.version_id
-                    ),
+                    PinnedKBTarget(kb_id=target.kb_id, version_id=target.version_id),
                     access,
                 )
             except Exception:
@@ -1393,22 +1543,16 @@ class ConversationService:
         if result.status != SelectionStatus.RESOLVED or selected is None:
             return SearchResult(selection_result=result, hits=[])
         found = await self._qa.search_selected(request, pinned, selected, binding)
-        return await self._with_receipt(
-            found, selected, binding, request.top_k, access
-        )
+        return await self._with_receipt(found, selected, binding, request.top_k, access)
 
 
 def _log_generator_diagnostics(answer_id: str, error: Exception, events: list) -> None:
-    """Leave a trace when the generator's output is rejected.
+    """Log only structural facts; full content belongs in the local trace recorder.
 
-    By default only a *structural* description is logged (length, JSON-ness,
-    key names, fence/prose framing). A grounded model copies corpus text
-    verbatim, so logging the raw output would make the log a corpus copy; the
-    excerpt is emitted only when an operator sets
-    ``QA_GENERATOR_EXCERPT_LOG=1`` and is clearly marked as such.
+    The historical excerpt environment flag no longer prints raw model output.
+    ``run.py --debug`` is the single launcher entry point for private payloads.
     """
     import logging
-    import os
 
     reason = getattr(error, "reason", None)
     if reason != "generator_format_invalid":
@@ -1422,12 +1566,6 @@ def _log_generator_diagnostics(answer_id: str, error: Exception, events: list) -
         sum(1 for event in events if event.event == "citation.ready"),
         getattr(error, "shape", None),
     )
-    if os.environ.get("QA_GENERATOR_EXCERPT_LOG") == "1":
-        logger.warning(
-            "generator_format_invalid answer=%s excerpt_may_contain_corpus=%r",
-            answer_id,
-            getattr(error, "excerpt", None),
-        )
 
 
 def _error_code(error: Exception) -> str:
@@ -1460,16 +1598,13 @@ def _request_hash(request: SubmitAnswer) -> str:
 
     payload = {
         "question": request.question,
-        "selection": (
-            request.selection.model_dump(mode="json") if request.selection else None
-        ),
-        "inference": (
-            request.inference.model_dump(mode="json") if request.inference else None
-        ),
+        "selection": (request.selection.model_dump(mode="json") if request.selection else None),
+        "inference": (request.inference.model_dump(mode="json") if request.inference else None),
     }
     return hashlib.sha256(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        .encode("utf-8")
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
     ).hexdigest()
 
 
@@ -1520,9 +1655,7 @@ def _segment_id(scope) -> str:
 
     payload = json.dumps(
         {
-            "targets": sorted(
-                [[target.kb_id, target.version_id] for target in scope.targets]
-            ),
+            "targets": sorted([[target.kb_id, target.version_id] for target in scope.targets]),
             "policy_version": scope.policy_version,
         },
         sort_keys=True,

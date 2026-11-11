@@ -321,6 +321,32 @@ async def test_federated_keyword_skips_query_vectors() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fetch_k", [None, 30])
+@pytest.mark.parametrize(
+    ("mode", "keyword_calls", "dense_calls", "rerank_calls"),
+    [("keyword", 1, 0, 0), ("vector", 0, 1, 0), ("fusion", 1, 1, 0),
+     ("fusion_rerank", 1, 1, 1)],
+)
+async def test_forced_arms_keep_channel_boundaries_with_expanded_fetch(
+    fetch_k, mode, keyword_calls, dense_calls, rerank_calls,
+) -> None:
+    keywords, vectors, embedder, reranker = Keywords(), Vectors(), Embedder(), Reranker()
+    retriever = HybridRetriever(
+        keyword_reader=keywords, vector_reader=vectors, embedder=embedder,
+        reranker=reranker, evidence_reader=Reader(), retrieval_fetch_k=fetch_k,
+    )
+    retriever.set_retrieval_mode(mode)
+    result = await retriever.retrieve(
+        "q", _scope(vector=True), _binding(ModelRole.EMBEDDER, ModelRole.RERANKER), 1,
+        access=_access(), resolved_scope=_resolved(),
+    )
+    assert len(result) == 1
+    assert (keywords.calls, vectors.calls, embedder.calls, reranker.calls) == (
+        keyword_calls, dense_calls, dense_calls, rerank_calls,
+    )
+
+
+@pytest.mark.asyncio
 async def test_federated_fusion_skips_global_rerank_but_fusion_rerank_applies_it() -> None:
     reranker = Reranker()
     inner = _retriever(

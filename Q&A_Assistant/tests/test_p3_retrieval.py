@@ -399,6 +399,8 @@ def test_hybrid_fusion_uses_rrf_and_rejects_changed_provenance() -> None:
 
     assert fused[0].chunk_id == "same"
     assert fused[0].score == pytest.approx(2 / 61)
+    assert fused[0].retrieval_sources == ["keyword", "dense"]
+    assert fused[0].channel_ranks == {"keyword": 1, "dense": 1}
     assert {item.chunk_id for item in fused} == {"same", "kw", "vec"}
     with pytest.raises(ValueError, match="immutable chunk provenance"):
         retriever.fuse([shared], [shared.model_copy(update={"revision_id": "other"})])
@@ -749,3 +751,161 @@ async def test_dense_index_caches_immutable_payload_and_still_revalidates_scope(
             access=AccessScope(principal_id="p", kb_ids=["kb-a"]),
             evidence_reader=FakeEvidenceReader({"kb-a": hydrating}),
         )
+
+
+class FetchRecordingKeywords(Keywords):
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.calls = []
+
+    async def search(self, query, scope, k):
+        self.calls.append((scope.kb_id, k))
+        return await super().search(query, scope, k)
+
+
+class FetchRecordingVectors(AuthorizedVectorReader):
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.fetch_sizes = []
+
+    async def search_authorized(self, vector, scope, k, **kwargs):
+        self.fetch_sizes.append((scope.kb_id, k))
+        return await super().search_authorized(vector, scope, k, **kwargs)
+
+
+class LateEvidenceReranker(Reranker):
+    async def rank(self, query, hits, binding):
+        self.calls.append((query, tuple(hit.chunk_id for hit in hits), binding.role))
+        # Rebuild the DTO as an adapter might; the retriever must restore channel
+        # provenance from its input rather than trust the scorer to preserve it.
+        scored = [
+            Hit.model_validate({
+                **hit.model_dump(exclude={"retrieval_sources", "channel_ranks"}),
+                "score": 1.0 if hit.chunk_id.endswith("-9") else 0.0,
+            })
+            for hit in hits
+        ]
+        return sorted(scored, key=lambda hit: (-hit.score, hit.chunk_id))
+
+
+@pytest.mark.asyncio
+async def test_real_channel_overfetch_keeps_late_evidence_until_one_global_rerank() -> None:
+    profiles = {"kb-a": _profile("a", 2), "kb-b": _profile("b", 3)}
+    scopes = {
+        kb: SearchScope(
+            kb_id=kb, version_id="v1", keyword_profile="kw", index_ref=f"kw-{kb}",
+            vector_index_ref=f"vec-{kb}", embedding_fingerprint=profile,
+        )
+        for kb, profile in profiles.items()
+    }
+    rows = {
+        kb: [_hit(kb, "v1", f"{kb}-{index}", "release procedure") for index in range(1, 31)]
+        for kb in profiles
+    }
+    keywords, vectors = FetchRecordingKeywords(rows), FetchRecordingVectors(rows)
+    reranker = LateEvidenceReranker()
+    hybrid = HybridRetriever(
+        keyword_reader=keywords, vector_reader=vectors, embedder=Embedder(),
+        evidence_reader=FakeEvidenceReader(rows), reranker=reranker, retrieval_fetch_k=30,
+    )
+    federated = FederatedRetriever(retriever=hybrid, snapshots=Snapshots(scopes))
+    scope = ResolvedScope(
+        scope_id="scope", targets=[PinnedKBTarget(kb_id=kb, version_id="v1") for kb in profiles]
+    )
+    result = await federated.retrieve(
+        "deploy service", scope,
+        _binding({(kb, "v1"): profile for kb, profile in profiles.items()}, reranker),
+        3, access=AccessScope(principal_id="p", kb_ids=list(profiles)),
+    )
+    assert sorted(keywords.calls) == [("kb-a", 30), ("kb-b", 30)]
+    assert sorted(vectors.fetch_sizes) == [("kb-a", 30), ("kb-b", 30)]
+    assert len(reranker.calls) == 1 and len(reranker.calls[0][1]) == 60
+    assert len(result) == 3
+    assert {hit.chunk_id for hit in result[:2]} == {"kb-a-9", "kb-b-9"}
+    for hit in result[:2]:
+        assert hit.retrieval_sources == ["keyword", "dense"]
+        assert hit.channel_ranks == {"keyword": 9, "dense": 9}
+        assert hit.content_hash == f"hash-{hit.chunk_id}"
+
+
+@pytest.mark.asyncio
+async def test_direct_hybrid_reranks_expanded_keyword_candidates_before_final_k() -> None:
+    rows = {"kb": [_hit("kb", "v1", f"chunk-{index}", "source") for index in range(1, 31)]}
+    keywords, reranker = FetchRecordingKeywords(rows), LateEvidenceReranker()
+    retriever = HybridRetriever(
+        keyword_reader=keywords, reranker=reranker, retrieval_fetch_k=30,
+    )
+    result = await retriever.retrieve(
+        "q", SearchScope(kb_id="kb", version_id="v1", keyword_profile="kw", index_ref="kw"),
+        _binding({}, reranker), 3,
+    )
+    assert keywords.calls == [("kb", 30)]
+    assert len(reranker.calls) == 1 and len(reranker.calls[0][1]) == 30
+    assert len(result) == 3 and result[0].chunk_id == "chunk-9"
+    assert result[0].channel_ranks == {"keyword": 9}
+
+
+@pytest.mark.parametrize("fetch", [0, 101, -1, True, 1.5])
+def test_explicit_fetch_budget_is_bounded(fetch) -> None:
+    with pytest.raises(ValueError, match="retrieval_fetch_k"):
+        HybridRetriever(keyword_reader=Keywords(), retrieval_fetch_k=fetch)
+
+
+def test_fetch_budget_respects_larger_final_k_and_keeps_legacy_limits() -> None:
+    legacy = HybridRetriever(keyword_reader=Keywords())
+    configured = HybridRetriever(keyword_reader=Keywords(), retrieval_fetch_k=30)
+    assert legacy.fetch_k(7) == 7
+    assert configured.fetch_k(7) == 30
+    assert configured.fetch_k(50) == 50
+    assert configured.fetch_k(1000) == 100
+    with pytest.raises(ValueError, match="positive"):
+        configured.fetch_k(0)
+
+
+def test_expanded_merge_keeps_diverse_sources_and_uses_ranks_not_raw_cosines() -> None:
+    retriever = FederatedRetriever(
+        retriever=HybridRetriever(keyword_reader=Keywords(), retrieval_fetch_k=30),
+        snapshots=Snapshots({}),
+    )
+    rows = {
+        "kb-a": [
+            _hit("kb-a", "v1", f"a{rank}", "synonym", 1e9).model_copy(update={
+                "retrieval_sources": ["dense"], "channel_ranks": {"dense": rank},
+            }) for rank in range(1, 5)
+        ],
+        "kb-b": [_hit("kb-b", "v1", "b1", "paraphrase", -0.9).model_copy(update={
+            "retrieval_sources": ["dense"], "channel_ranks": {"dense": 1},
+        })],
+    }
+    first = retriever._merge_all("deployment", rows)
+    second = retriever._merge_all("deployment", dict(reversed(list(rows.items()))))
+    assert first == second
+    assert {hit.kb_id for hit in first[:2]} == {"kb-a", "kb-b"}
+    assert first[0].score == first[1].score
+    assert first[1].channel_ranks == {"dense": 1}
+    assert first[0].score not in {1e9, -0.9}
+
+
+@pytest.mark.asyncio
+async def test_global_rerank_ties_preserve_expanded_pool_diversity_and_ranks() -> None:
+    class EqualReranker:
+        async def rank(self, query, hits, binding):
+            return [
+                hit.model_copy(update={"score": 0.0})
+                for hit in sorted(hits, key=lambda hit: hit.chunk_id)
+            ]
+
+    reranker = EqualReranker()
+    retriever = FederatedRetriever(
+        retriever=HybridRetriever(
+            keyword_reader=Keywords(), reranker=reranker, retrieval_fetch_k=30,
+        ),
+        snapshots=Snapshots({}),
+    )
+    rows = {
+        "kb-a": [_hit("kb-a", "v1", f"a{rank}", "release") for rank in range(4)],
+        "kb-b": [_hit("kb-b", "v1", "z", "release")],
+    }
+    result = await retriever.merge("deployment", rows, 2, _binding({}, reranker))
+    assert {hit.kb_id for hit in result} == {"kb-a", "kb-b"}
+    assert all(hit.score == 0.0 for hit in result)

@@ -115,6 +115,7 @@ def test_hash_payload_carries_no_path_endpoint_or_credential() -> None:
         "rerank_model_digest",
         "top_k",
         "probe_budget",
+        "retrieval_fetch_k",
     }
     for forbidden in ("path", "endpoint", "url", "token", "credential"):
         assert not any(forbidden in key.lower() for key in dumped)

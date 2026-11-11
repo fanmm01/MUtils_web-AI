@@ -110,6 +110,13 @@ export interface components {
         AnswerEventV2_Answer: {
             /** Answer Id */
             answer_id: string;
+            /**
+             * Answer Mode
+             * @default null
+             */
+            answer_mode?: ("organized" | "partial" | "source_only" | "refused") | null;
+            /** Answer Points */
+            answer_points?: components["schemas"]["AnswerEventV2_AnswerPoint"][];
             /** @default null */
             binding?: components["schemas"]["AnswerEventV2_InferenceBinding"] | null;
             /** Citations */
@@ -119,6 +126,11 @@ export interface components {
              * @default null
              */
             completed_at?: string | null;
+            /**
+             * Coverage Note
+             * @default
+             */
+            coverage_note?: string;
             /**
              * Created At
              * Format: date-time
@@ -133,6 +145,11 @@ export interface components {
              * @default null
              */
             error_code?: string | null;
+            /**
+             * Incomplete
+             * @default false
+             */
+            incomplete?: boolean;
             /** Question */
             question: string;
             /**
@@ -153,6 +170,8 @@ export interface components {
             selection_result?: components["schemas"]["AnswerEventV2_SelectionResult"] | null;
             /** Session Id */
             session_id: string;
+            /** Source Evidence */
+            source_evidence?: components["schemas"]["AnswerEventV2_SourceEvidence"][];
             /** @default pending */
             status?: components["schemas"]["AnswerEventV2_AnswerTerminal"];
             /**
@@ -160,6 +179,11 @@ export interface components {
              * @default
              */
             text?: string;
+            /**
+             * Trace Id
+             * @default null
+             */
+            trace_id?: string | null;
             /** Used Kb Ids */
             used_kb_ids?: string[];
         };
@@ -204,6 +228,8 @@ export interface components {
         };
         /** AnswerCancelledData */
         AnswerEventV2_AnswerCancelledData: {
+            /** @default null */
+            answer?: components["schemas"]["AnswerEventV2_Answer"] | null;
             /**
              * Incomplete
              * @default false
@@ -288,6 +314,11 @@ export interface components {
         AnswerEventV2_AnswerDeltaData: {
             /** Citation Ids */
             citation_ids: string[];
+            /**
+             * Point Id
+             * @default null
+             */
+            point_id?: string | null;
             /** Sentence Id */
             sentence_id: string;
             /** Text */
@@ -329,6 +360,8 @@ export interface components {
         };
         /** AnswerFailedData */
         AnswerEventV2_AnswerFailedData: {
+            /** @default null */
+            answer?: components["schemas"]["AnswerEventV2_Answer"] | null;
             /**
              * Incomplete
              * @default false
@@ -370,6 +403,21 @@ export interface components {
              * Format: date-time
              */
             timestamp?: string;
+        };
+        /** AnswerPoint */
+        AnswerEventV2_AnswerPoint: {
+            /** Citation Ids */
+            citation_ids: string[];
+            /** Point Id */
+            point_id: string;
+            /**
+             * Status
+             * @default verified
+             * @constant
+             */
+            status?: "verified";
+            /** Text */
+            text: string;
         };
         /** AnswerRefusedData */
         AnswerEventV2_AnswerRefusedData: {
@@ -746,6 +794,8 @@ export interface components {
         AnswerEventV2_RetrievalCompletedData: {
             /** Hit Count */
             hit_count: number;
+            /** Source Evidence */
+            source_evidence?: components["schemas"]["AnswerEventV2_SourceEvidence"][];
         };
         /** RetrievalCompletedV2 */
         AnswerEventV2_RetrievalCompletedV2: {
@@ -806,6 +856,11 @@ export interface components {
              * @default null
              */
             rerank_model_digest?: string | null;
+            /**
+             * Retrieval Fetch K
+             * @default null
+             */
+            retrieval_fetch_k?: number | null;
             /** Top K */
             top_k: number;
         };
@@ -923,6 +978,37 @@ export interface components {
          * @enum {string}
          */
         AnswerEventV2_SelectionStatus: "resolved" | "no_match" | "needs_clarification";
+        /**
+         * SourceEvidence
+         * @description Server-read source, including candidates the model did not adopt.
+         */
+        AnswerEventV2_SourceEvidence: {
+            citation: components["schemas"]["AnswerEventV2_Citation"];
+            /**
+             * Document Title
+             * @default
+             */
+            document_title?: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /**
+             * Kb Name
+             * @default
+             */
+            kb_name?: string;
+            /** Ref */
+            ref: number;
+            /**
+             * Selected
+             * @default false
+             */
+            selected?: boolean;
+            /**
+             * Selection Reason
+             * @default candidate
+             */
+            selection_reason?: string;
+        };
         AnswerEventV2: components["schemas"]["AnswerEventV2_AnswerAcceptedV2"] | components["schemas"]["AnswerEventV2_InferenceBoundV2"] | components["schemas"]["AnswerEventV2_SelectionResolvedV2"] | components["schemas"]["AnswerEventV2_RetrievalCompletedV2"] | components["schemas"]["AnswerEventV2_CitationReadyV2"] | components["schemas"]["AnswerEventV2_AnswerDeltaV2"] | components["schemas"]["AnswerEventV2_AnswerCompletedV2"] | components["schemas"]["AnswerEventV2_AnswerRefusedV2"] | components["schemas"]["AnswerEventV2_AnswerFailedV2"] | components["schemas"]["AnswerEventV2_AnswerCancelledV2"];
         /**
          * JobEventV2
@@ -996,6 +1082,7 @@ export type AnswerEventV2_AnswerDeltaData = components['schemas']['AnswerEventV2
 export type AnswerEventV2_AnswerDeltaV2 = components['schemas']['AnswerEventV2_AnswerDeltaV2'];
 export type AnswerEventV2_AnswerFailedData = components['schemas']['AnswerEventV2_AnswerFailedData'];
 export type AnswerEventV2_AnswerFailedV2 = components['schemas']['AnswerEventV2_AnswerFailedV2'];
+export type AnswerEventV2_AnswerPoint = components['schemas']['AnswerEventV2_AnswerPoint'];
 export type AnswerEventV2_AnswerRefusedData = components['schemas']['AnswerEventV2_AnswerRefusedData'];
 export type AnswerEventV2_AnswerRefusedV2 = components['schemas']['AnswerEventV2_AnswerRefusedV2'];
 export type AnswerEventV2_AnswerTerminal = components['schemas']['AnswerEventV2_AnswerTerminal'];
@@ -1029,6 +1116,7 @@ export type AnswerEventV2_SelectionResolvedData = components['schemas']['AnswerE
 export type AnswerEventV2_SelectionResolvedV2 = components['schemas']['AnswerEventV2_SelectionResolvedV2'];
 export type AnswerEventV2_SelectionResult = components['schemas']['AnswerEventV2_SelectionResult'];
 export type AnswerEventV2_SelectionStatus = components['schemas']['AnswerEventV2_SelectionStatus'];
+export type AnswerEventV2_SourceEvidence = components['schemas']['AnswerEventV2_SourceEvidence'];
 export type AnswerEventV2 = components['schemas']['AnswerEventV2'];
 export type JobEventV2 = components['schemas']['JobEventV2'];
 export type $defs = Record<string, never>;

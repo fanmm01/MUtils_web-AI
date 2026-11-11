@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -11,11 +12,13 @@ from Evaluation.evaluate import Config, _observe
 
 from qa_contracts.answers import (
     Answer,
+    AnswerPoint,
     AnswerTerminal,
     Citation,
     CitationDetail,
     Hit,
     SearchResult,
+    SourceEvidence,
 )
 from qa_contracts.evaluation import FailureCategory
 from qa_contracts.knowledge import Locator, LocatorKind, Snapshot, SnapshotState
@@ -557,6 +560,114 @@ def test_clean_case_records_digest_chars_and_latencies(tmp_path: Path) -> None:
     assert result.answer_digest and result.answer_digest.startswith("sha256:")
     assert result.answer_chars == 1
     assert result.search_latency_ms == 1.0
+
+
+def _organized_adapter(mode="source_only", *, source_changes=None, selected=True):
+    content_hash = sha256("依据".encode()).hexdigest()
+    citation = _citation(content_hash=content_hash)
+    source = SourceEvidence(
+        evidence_id="chunk1", ref=1, citation=citation, selected=selected,
+        kb_name="K", document_title="D",
+    )
+    if source_changes:
+        source = source.model_copy(update=source_changes)
+    points = [] if mode == "source_only" else [AnswerPoint(
+        point_id="p1", text="答", citation_ids=["cite1"],
+    )]
+    answer = _answer(
+        text="" if mode == "source_only" else "答", answer_mode=mode,
+        source_evidence=[source], answer_points=points,
+        citations=[] if mode == "source_only" else [citation],
+    )
+    return _Adapter(
+        search=_search(hits=[_hit(content_hash=content_hash)]), answer=answer,
+        detail=CitationDetail(citation=citation, kb_name="K", document_title="D"),
+    )
+
+
+def test_source_only_empty_text_is_normal_quality_abstention(tmp_path: Path) -> None:
+    result = _run(tmp_path, _organized_adapter())
+    assert result.failure == FailureCategory.REFUSAL
+    assert result.answer_mode == "source_only" and result.answer_status == "completed"
+    assert result.refused is True
+    assert result.answer_chars == 0 and result.answer_digest is None
+    assert result.source_valid == (True,)
+    assert result.citation_ids == () and result.citation_valid == ()
+    assert len(result.source_evidence) == 1
+
+
+def test_source_only_sources_need_not_be_answer_qrels(tmp_path: Path) -> None:
+    result = _run(tmp_path, _organized_adapter(), qrels=[_qrel(chunk_id="another")])
+    assert result.failure == FailureCategory.KEYWORD_RECALL
+    assert result.source_valid == (True,)
+    assert result.citation_valid == ()
+
+
+def test_unanswerable_source_only_is_a_quality_refusal(tmp_path: Path) -> None:
+    case = _case(
+        answerable=False, required_kbs=[], source_documents=[], expected_selection="resolved",
+    )
+    result = _observe(case, _config(tmp_path), _organized_adapter(), [])
+    assert result.failure == FailureCategory.NONE
+    assert result.refused is True and result.answer_mode == "source_only"
+
+
+@pytest.mark.parametrize("mode", ["organized", "partial"])
+def test_organized_and_partial_keep_distinct_outcomes(tmp_path: Path, mode) -> None:
+    result = _run(tmp_path, _organized_adapter(mode))
+    assert result.answer_mode == mode and result.answer_status == "completed"
+    assert result.refused is False and result.source_valid == (True,)
+    assert result.citation_valid == (True,)
+    expected = FailureCategory.NONE if mode == "organized" else FailureCategory.SUPPORT
+    assert result.failure == expected
+
+
+def test_sources_outside_pinned_scope_are_authorization_failure(tmp_path: Path) -> None:
+    citation = _citation(version_id="other")
+    result = _run(tmp_path, _organized_adapter(source_changes={"citation": citation}))
+    assert result.failure == FailureCategory.AUTHORIZATION
+    assert result.answer_mode == "source_only"
+
+
+@pytest.mark.parametrize("field,value", [("quote", "altered"), ("revision_id", "other")])
+def test_source_hash_and_revision_must_match_pinned_evidence(tmp_path: Path, field, value) -> None:
+    adapter = _organized_adapter()
+    source = adapter._answer.source_evidence[0]
+    changed = source.model_copy(update={
+        "citation": source.citation.model_copy(update={field: value}),
+    })
+    adapter._answer = adapter._answer.model_copy(update={"source_evidence": [changed]})
+    result = _run(tmp_path, adapter, snapshots={"kb1": adapter.snapshot("v1")})
+    assert result.failure == FailureCategory.CITATION
+    assert result.source_valid == (False,)
+
+
+def test_source_without_observed_search_hit_still_needs_snapshot_and_detail(tmp_path: Path) -> None:
+    adapter = _organized_adapter()
+    adapter._search = _search(hits=[])
+    result = _run(tmp_path, adapter, snapshots={"kb1": adapter.snapshot("v1")})
+    assert result.source_valid == (True,)
+    assert result.failure == FailureCategory.KEYWORD_RECALL
+    adapter._detail = CitationDetail(citation=_citation(), kb_name="K", document_title="D")
+    invalid = _run(tmp_path, adapter, snapshots={"kb1": adapter.snapshot("v1")})
+    assert invalid.failure == FailureCategory.CITATION
+    assert invalid.source_valid == (False,)
+
+
+def test_organized_point_must_use_selected_verified_sources(tmp_path: Path) -> None:
+    adapter = _organized_adapter("organized", selected=False)
+    result = _run(tmp_path, adapter)
+    assert result.failure == FailureCategory.SUPPORT
+    assert "selected sources" in result.notes
+
+
+@pytest.mark.parametrize("change", [{"source_evidence": []}, {"text": "unexpected"}])
+def test_source_only_contract_must_be_validated(tmp_path: Path, change) -> None:
+    adapter = _organized_adapter()
+    adapter._answer = adapter._answer.model_copy(update=change)
+    result = _run(tmp_path, adapter)
+    assert result.failure == FailureCategory.GENERATION
+    assert result.answer_mode == "source_only"
 
 
 def test_local_only_answer_policy_mismatch_is_authorization_failure(tmp_path: Path) -> None:

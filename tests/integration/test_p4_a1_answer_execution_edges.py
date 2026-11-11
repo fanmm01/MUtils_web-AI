@@ -642,18 +642,19 @@ def test_generator_format_failure_logs_shape_not_corpus(caplog, monkeypatch) -> 
     assert "excerpt" not in message
 
 
-def test_excerpt_logging_is_explicit_and_labeled(caplog, monkeypatch) -> None:
-    """An operator can opt in, and the log says it may contain corpus text."""
+def test_old_excerpt_flag_cannot_bypass_debug_payload_policy(caplog, monkeypatch) -> None:
+    """Old environments cannot leak raw output into ordinary logs."""
     import logging
 
     from qa_assistant.generation import GeneratorFormatInvalid
     from qa_service.conversations import _log_generator_diagnostics
 
     monkeypatch.setenv("QA_GENERATOR_EXCERPT_LOG", "1")
-    error = GeneratorFormatInvalid("generator_format_invalid", '{"citation": "c1"}')
+    error = GeneratorFormatInvalid("generator_format_invalid", '{"citation": "SECRET_CORPUS"}')
     with caplog.at_level(logging.WARNING, logger="qa_service.answers"):
         _log_generator_diagnostics("answer_1", error, [])
-    assert "excerpt_may_contain_corpus" in caplog.text
+    assert "excerpt_may_contain_corpus" not in caplog.text
+    assert "SECRET_CORPUS" not in caplog.text
     assert "citation" in caplog.text
 
     caplog.clear()

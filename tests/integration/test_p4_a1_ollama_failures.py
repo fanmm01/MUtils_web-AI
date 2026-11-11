@@ -63,6 +63,18 @@ async def _http_transport(handler) -> HttpxOllamaTransport:
     return transport
 
 
+async def test_generation_memory_failure_has_safe_readable_diagnostic():
+    upstream = "model requires more system memory than is available /private/runtime/path"
+    transport = await _http_transport(lambda request: httpx.Response(500, json={"error": upstream}))
+    try:
+        with pytest.raises(ProviderUnavailable, match="model_memory_insufficient") as failure:
+            async for _ in transport.stream_json(f"{_ENDPOINT}/api/generate", {"model": "small"}):
+                pass
+        assert "/private" not in str(failure.value)
+    finally:
+        await transport.close()
+
+
 async def test_missing_model_preview_is_unknown_and_never_pulls() -> None:
     calls = []
 
@@ -143,16 +155,25 @@ async def test_nonfinite_inputs_are_isolated_with_global_offsets(invalid: float)
     class Transport:
         async def post_json(self, url, body):
             calls.append(dict(body))
-            return {"embeddings": [[invalid, 0.0] if text == "bad" else [0.5, 0.5]
-                                   for text in body["input"]]}
+            return {
+                "embeddings": [
+                    [invalid, 0.0] if text == "bad" else [0.5, 0.5] for text in body["input"]
+                ]
+            }
 
     runtime = OllamaRuntime(
         targets=[_target()], endpoints={"isolated": _ENDPOINT}, transport=Transport(), guard=guard
     )
     profile = EmbeddingProfile(
-        profile_key="test", model_id="isolated:embed:1", identity=_binding().identity,
-        digest=_binding().identity.digest, dimension=2, normalized=False,
-        preprocessing="none", truncation_policy="truncate", truncation_tokens=32,
+        profile_key="test",
+        model_id="isolated:embed:1",
+        identity=_binding().identity,
+        digest=_binding().identity.digest,
+        dimension=2,
+        normalized=False,
+        preprocessing="none",
+        truncation_policy="truncate",
+        truncation_tokens=32,
     )
     vectors, failed = await ConfiguredEmbedder(runtime=runtime, batch_size=2).embed_partial(
         ["good", "good", "good", "bad", "good"], profile, _binding()
@@ -160,7 +181,11 @@ async def test_nonfinite_inputs_are_isolated_with_global_offsets(invalid: float)
     assert vectors == [[0.5, 0.5]] * 4
     assert failed == [3]
     assert [call["input"] for call in calls] == [
-        ["good", "good"], ["good", "bad"], ["good"], ["bad"], ["good"]
+        ["good", "good"],
+        ["good", "bad"],
+        ["good"],
+        ["bad"],
+        ["good"],
     ]
     assert all(call["dimensions"] == 2 and call["truncate"] is True for call in calls)
     assert guard.calls == len(calls)
@@ -187,7 +212,8 @@ async def test_nan_http_error_is_isolatable_but_generic_500_is_not() -> None:
             guard=Guard(),
         )
         assert await runtime.embed_isolating("embed:1", ["good", "bad"], _binding()) == [
-            [0.5, 0.5], None
+            [0.5, 0.5],
+            None,
         ]
         assert calls == [["good", "bad"], ["good"], ["bad"]]
     finally:
@@ -225,9 +251,7 @@ async def test_error_classification_works_behind_an_endpoint_path_prefix(prefix:
     def respond(request):
         calls.append((request.method, request.url.path))
         if request.url.path.endswith("/api/show"):
-            return httpx.Response(
-                404, json={"error": "model 'embed:1' not found"}
-            )
+            return httpx.Response(404, json={"error": "model 'embed:1' not found"})
         body = json.loads(request.content)
         if "bad" in body["input"]:
             return httpx.Response(500, json={"error": "json: unsupported value: NaN"})

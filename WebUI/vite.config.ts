@@ -9,7 +9,11 @@ const apiTarget = process.env.QA_API_TARGET ?? "http://127.0.0.1:8000";
 
 export default defineConfig({
   resolve: {
-    alias: { "@qa/client": here("../Clients/typescript/src/index.ts") },
+    alias: {
+      "@qa/client": here("../Clients/typescript/src/index.ts"),
+      // Develop against source: a previously built widget must not mask changes.
+      "@qa/widget": here("../WebWidget/src/index.ts"),
+    },
   },
   server: {
     host: "127.0.0.1",

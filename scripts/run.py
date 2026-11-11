@@ -37,6 +37,7 @@ import urllib.request
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 IS_WINDOWS = os.name == "nt"
@@ -274,6 +275,10 @@ def service_env(args: argparse.Namespace) -> dict[str, str]:
     env["QA_DATA_DIR"] = str(data_dir)
     env["QA_HOST"] = "127.0.0.1"
     env["QA_PORT"] = str(api_port)
+    # Internal trace variables are launch-scoped: inherited/.env values must
+    # never opt an ordinary launch into saving model inputs and outputs.
+    env["QA_DEBUG_TRACE"] = "local" if getattr(args, "debug", False) else "off"
+    env["QA_TRACE_LAUNCH_ID"] = uuid4().hex
     env["PYTHONUTF8"] = "1"
     pythonpath = os.pathsep.join(str(ROOT / path) for path in SOURCE_ROOTS)
     if env.get("PYTHONPATH"):
@@ -281,6 +286,17 @@ def service_env(args: argparse.Namespace) -> dict[str, str]:
     env["PYTHONPATH"] = pythonpath
 
     say(f"[env] QA_MODE={mode} QA_DATA_DIR={env['QA_DATA_DIR']} QA_PORT={api_port}")
+    say(
+        f"[trace] --debug={'on' if env['QA_DEBUG_TRACE'] == 'local' else 'off'} "
+        f"mode={env['QA_DEBUG_TRACE']} launch_id={env['QA_TRACE_LAUNCH_ID']}"
+    )
+    say(f"[trace] service logs: {service_log_dir(env)}")
+    trace_dir = data_dir / "logs" / "traces" / env["QA_TRACE_LAUNCH_ID"]
+    if env["QA_DEBUG_TRACE"] == "local":
+        say(f"[trace] local payloads: {trace_dir}")
+        say("[trace] this launch saves redacted prompts and raw model output locally")
+    else:
+        say("[trace] metadata only; use up/api/worker --debug for local payloads")
     if mode == "scaffold":
         say("[env] scaffold mode: business routes answer 501; no migration is needed")
 
@@ -342,6 +358,11 @@ def service_env(args: argparse.Namespace) -> dict[str, str]:
     return env
 
 
+def service_log_dir(env: dict[str, str]) -> Path:
+    """Keep concurrent/restarted launch logs separate, including ordinary runs."""
+    return Path(env["QA_DATA_DIR"]) / "logs" / "launches" / env["QA_TRACE_LAUNCH_ID"]
+
+
 def _parse_runtime_config(
     targets_raw: str | None, endpoints_raw: str | None
 ) -> tuple[list, dict]:
@@ -391,6 +412,9 @@ def _missing_runtime_endpoints(targets: list, endpoints: dict) -> list[str]:
 
 def web_env(api_port: int) -> dict[str, str]:
     env = base_environ()
+    for key in tuple(env):
+        if key == "QA_DEBUG_TRACE" or key.startswith("QA_TRACE_"):
+            del env[key]
     env["QA_API_TARGET"] = f"http://127.0.0.1:{api_port}"
     return env
 
@@ -636,7 +660,7 @@ def cmd_up(args: argparse.Namespace) -> int:
             say("[up] migration failed; not starting the services")
             return code
 
-    supervisor = Supervisor(Path(env["QA_DATA_DIR"]) / "logs")
+    supervisor = Supervisor(service_log_dir(env))
     try:
         api = supervisor.spawn("api", [python, "-m", "qa_service"], ROOT, env)
         if not args.no_worker:
@@ -701,7 +725,7 @@ def cmd_api(args: argparse.Namespace) -> int:
     if env["QA_MODE"] == "operational" and not database.is_file():
         warn(f"{database} does not exist yet; business routes will answer 503 until migrated")
         say("      run `python scripts/run.py migrate` (or use `run.py up`)")
-    supervisor = Supervisor(Path(env["QA_DATA_DIR"]) / "logs")
+    supervisor = Supervisor(service_log_dir(env))
     try:
         supervisor.spawn("api", [require_venv(), "-m", "qa_service"], ROOT, env)
         say(f"[api] http://127.0.0.1:{env['QA_PORT']}; press Ctrl+C to stop")
@@ -715,7 +739,7 @@ def cmd_api(args: argparse.Namespace) -> int:
 
 def cmd_worker(args: argparse.Namespace) -> int:
     env = service_env(args)
-    supervisor = Supervisor(Path(env["QA_DATA_DIR"]) / "logs")
+    supervisor = Supervisor(service_log_dir(env))
     try:
         supervisor.spawn("worker", [require_venv(), "-m", "qa_service.worker"], ROOT, env)
         say("[worker] polling for jobs; press Ctrl+C to stop")
@@ -1063,8 +1087,31 @@ def add_exit_after(parser: argparse.ArgumentParser) -> None:
     )
 
 
+class LauncherParser(argparse.ArgumentParser):
+    def parse_known_args(self, args=None, namespace=None):  # noqa: ANN001, ANN201
+        parsed, extras = super().parse_known_args(args, namespace)
+        command = getattr(parsed, "command", None)
+        if command is not None:
+            if not hasattr(parsed, "debug"):
+                parsed.debug = False
+            if parsed.debug and command not in {"up", "api", "worker"}:
+                self.error("--debug only applies to backend launches: up, api, worker")
+        return parsed, extras
+
+
+def add_debug_option(parser: argparse.ArgumentParser) -> None:
+    # Both parsers suppress the default so an absent child flag cannot overwrite
+    # a true value parsed before the subcommand (or vice versa).
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="up/api/worker only: save redacted prompts and raw model output for this launch",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = LauncherParser(
         prog="run.py",
         description="One-step launcher for the Q&A workspace (development and verification).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1072,11 +1119,15 @@ def build_parser() -> argparse.ArgumentParser:
             "examples:\n"
             "  python scripts/run.py setup\n"
             "  python scripts/run.py up\n"
+            "  python scripts/run.py up --debug  # local prompt/output traces for this launch\n"
+            "  python scripts/run.py --debug api\n"
+            "  python scripts/run.py worker --debug\n"
             "  python scripts/run.py up --no-web --exit-after 20\n"
             "  python scripts/run.py test gate\n"
             "  python scripts/run.py qa kb list --json\n"
         ),
     )
+    add_debug_option(parser)
     sub = parser.add_subparsers(dest="command", required=True)
 
     setup = sub.add_parser("setup", help="uv sync + npm ci")
@@ -1085,6 +1136,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     up = sub.add_parser("up", help="migrate (if needed) + api + worker + web in one foreground run")
     add_service_options(up)
+    add_debug_option(up)
     add_exit_after(up)
     up.add_argument("--web-port", type=int, default=5173)
     up.add_argument("--no-web", action="store_true", help="backend only")
@@ -1095,11 +1147,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     api = sub.add_parser("api", help="start only qa-api")
     add_service_options(api)
+    add_debug_option(api)
     add_exit_after(api)
     api.set_defaults(func=cmd_api)
 
     worker = sub.add_parser("worker", help="start only qa-worker")
     add_service_options(worker)
+    add_debug_option(worker)
     add_exit_after(worker)
     worker.set_defaults(func=cmd_worker)
 

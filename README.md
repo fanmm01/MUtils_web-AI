@@ -68,12 +68,23 @@ P2 运营模式须先设置 `QA_MODE=operational`、独立的 `QA_DATA_DIR` 和�
 ```bash
 python scripts/run.py setup      # uv sync --all-packages --group dev + npm ci
 python scripts/run.py up         # 迁移(如未建库) + qa-api + qa-worker + Vite，前台单进程监管
+python scripts/run.py up --debug # 本轮启用问题、提示词、原始输出及纠错诊断的本地追踪
 python scripts/run.py up --no-web --exit-after 20   # 只验后端，20 秒后自动清理
 python scripts/run.py test gate  # ruff + 契约 + 分发 + pytest + 跨流 + TS 门禁
 python scripts/run.py status     # 只读：API/readyz、端口归属、Ollama、数据目录
 ```
 
 它会加载 `.env`、在 `QA_RUNTIME_TARGETS`/`QA_RUNTIME_ENDPOINTS` 为空（`.env.example` 的 `[]`/`{}`）时探测 `http://127.0.0.1:11434`，并把解析出的每个值打印出来。**本机 Ollama 的常见场景应优先用这个入口**，否则模型路由会如实返回 `PROVIDER_UNAVAILABLE`。
+
+问答默认使用“候选选择 → 有据整理 → 失败项反馈修正一次”的流程。每个整理要点保留引用，网页在引用数字下方直接显示对应原文；底部的全部检索原文默认折叠。`partial` 表示只保留已验证的部分要点，`source_only` 表示没有通过的 AI 整理、仅提供可信来源，不能视为问题已解决。CLI 的 `ask` 同样输出整理与原文，`--json` 保留完整结构。
+
+详细排查使用 `up --debug`（独立 `api --debug` / `worker --debug` 也可）：日志位置在启动时打印，摘要位于 `<QA_DATA_DIR>/logs/launches/<launch_id>/`，提示词、原始输出和纠错诊断保存在 `logs/traces/<launch_id>/<answer_id>/`。普通启动不保存完整内容；开关仅对本次启动有效，不修改 `.env`。凭据和模型隐藏思维不会记录。
+
+本机按答案查询：`python scripts/answer_trace.py <answer_id> --data-dir var`。默认只输出元数据 JSON；需要本地已保存的脱敏提示词/输出时显式加 `--include-payload`，可用重定向导出。该命令以只读方式打开数据库，不会启动服务、迁移或开启 debug。
+
+资源有限时可设置 `QA_GENERATION_CONTEXT_TOKENS=2048` 限制模型窗口；默认 8192。窗口过小会减少传给模型的候选，未进入模型的原文仍可查看。`QA_RETRIEVAL_FETCH_K=30` 是每库每通道召回量，`QA_CANDIDATE_POOL_K=10` 是最终候选上限，`QA_ANSWER_MAX_POINTS=8` 是整理要点上限；这些是起始配置，需用真实语料评测。需要复现旧逐字摘录路径时设置 `QA_ORGANIZED_ANSWERS=false`。
+
+完整设计和实施记录见[小模型 RAG 调整方案](docs/小模型RAG问答可用性调整方案与实施计划.md)。
 
 ### 高级：分步启动（需自行导出 runtime 配置）
 

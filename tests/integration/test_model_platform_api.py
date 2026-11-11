@@ -68,6 +68,7 @@ def model_api(tmp_path: Path):
     asyncio.run(SQLiteStore(database).migrate("head"))
     settings = Settings(
         mode="operational",
+        organized_answers=False,  # Legacy response/audit fixture; new protocol has separate tests.
         data_dir=tmp_path / "var",
         runtime_targets=[
             {

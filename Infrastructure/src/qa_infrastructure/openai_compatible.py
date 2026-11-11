@@ -131,6 +131,16 @@ class OpenAICompatibleRuntime:
         }
         if request.max_tokens:
             payload["max_tokens"] = request.max_tokens
+        if request.temperature is not None:
+            payload["temperature"] = request.temperature
+        if request.response_schema is not None:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "grounded_answer", "strict": True,
+                    "schema": request.response_schema,
+                },
+            }
         client = self._http()
         async with client.stream(
             "POST", f"{self._endpoint}/v1/chat/completions",

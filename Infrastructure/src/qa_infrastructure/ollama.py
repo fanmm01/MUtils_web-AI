@@ -113,6 +113,27 @@ class HttpxOllamaTransport:
     async def _stream(self, url: str, body: Mapping[str, Any]):
         try:
             async with self._client.stream("POST", url, json=dict(body)) as response:
+                if response.status_code >= 400:
+                    # Error bodies may contain private runtime information. Read
+                    # a bounded excerpt only to classify a few known causes;
+                    # never expose the arbitrary upstream body to HTTP clients.
+                    error_bytes = bytearray()
+                    async for block in response.aiter_bytes():
+                        error_bytes.extend(block[: max(0, 8192 - len(error_bytes))])
+                        if len(error_bytes) >= 8192:
+                            break
+                    error_text = error_bytes.decode("utf-8", errors="replace").casefold()
+                    if any(
+                        phrase in error_text
+                        for phrase in (
+                            "requires more system memory",
+                            "out of memory",
+                            "insufficient memory",
+                            "unable to allocate",
+                            "not enough memory",
+                        )
+                    ):
+                        raise ProviderUnavailable("model_memory_insufficient")
                 _raise_status(response.status_code)
                 async for line in response.aiter_lines():
                     if not line:
@@ -313,11 +334,7 @@ class OllamaRuntime:
         start = 0
         if query.cursor:
             start = next(
-                (
-                    index + 1
-                    for index, item in enumerate(refs)
-                    if item.model_id == query.cursor
-                ),
+                (index + 1 for index, item in enumerate(refs) if item.model_id == query.cursor),
                 len(refs),
             )
         return refs[start : start + query.limit]
@@ -442,9 +459,7 @@ class OllamaRuntime:
         """
         try:
             return list(
-                await self.embed(
-                    model, inputs, binding, dimensions=dimensions, truncate=truncate
-                )
+                await self.embed(model, inputs, binding, dimensions=dimensions, truncate=truncate)
             )
         except _UnembeddableInput:
             if len(inputs) == 1:
@@ -453,9 +468,11 @@ class OllamaRuntime:
         for text in inputs:
             try:
                 isolated.append(
-                    (await self.embed(
-                        model, [text], binding, dimensions=dimensions, truncate=truncate
-                    ))[0]
+                    (
+                        await self.embed(
+                            model, [text], binding, dimensions=dimensions, truncate=truncate
+                        )
+                    )[0]
                 )
             except _UnembeddableInput:
                 isolated.append(None)
@@ -499,6 +516,12 @@ class OllamaRuntime:
             "think": False,
             "options": {"num_predict": request.max_tokens},
         }
+        if request.response_schema is not None:
+            body["format"] = request.response_schema
+        if request.temperature is not None:
+            body["options"]["temperature"] = request.temperature
+        if request.context_tokens is not None:
+            body["options"]["num_ctx"] = request.context_tokens
         async for item in self._transport.stream_json(
             f"{self._endpoint(_binding_target(binding))}/api/generate", body
         ):

@@ -15,6 +15,8 @@ from qa_contracts.answers import (
     Citation,
     CitationDetail,
     Hit,
+    RetrievalConfig,
+    RetrievalReceipt,
     SearchResult,
 )
 from qa_contracts.evaluation import EvaluationReport, FailureCategory
@@ -196,6 +198,73 @@ def test_shipped_smoke_fixture_runs_end_to_end(tmp_path: Path) -> None:
     assert extras["evaluation_source"] == "recorded_fixture_not_quality_evidence"
     # The fixture proves protocol wiring only; it must never claim thresholds.
     assert extras["threshold_status"].startswith("not accepted")
+
+
+def _recorded_receipt(receipt_id: str, top_k: int = 10) -> RetrievalReceipt:
+    config = RetrievalConfig(keyword_profile="bm25", top_k=top_k, probe_budget=0)
+    return RetrievalReceipt(
+        receipt_id=receipt_id, effective_mode="keyword", config=config,
+        config_hash=config.fingerprint(),
+    )
+
+
+class ReceiptedRecording(RecordedAdapter):
+    def __init__(self, path, *, answer_top_k=10):
+        super().__init__(path)
+        self.answer_top_k = answer_top_k
+
+    def search(self, case, config):
+        search, elapsed = super().search(case, config)
+        return search.model_copy(update={
+            "retrieval_receipt": _recorded_receipt(f"receipt_search_{case.case_id}"),
+        }), elapsed
+
+    def answer(self, case, config):
+        answer, elapsed = super().answer(case, config)
+        return answer.model_copy(update={
+            "retrieval_receipt": _recorded_receipt(
+                f"receipt_answer_{case.case_id}", self.answer_top_k,
+            ),
+        }), elapsed
+
+
+@pytest.mark.parametrize("mixed_config", [False, True])
+def test_runner_preserves_every_search_and_answer_receipt(tmp_path: Path, mixed_config) -> None:
+    config = Config.model_validate_json(
+        _fixture("config.example.json").read_text(encoding="utf-8")
+    ).model_copy(update={
+        "manifest": _fixture("manifest.example.json"),
+        "cases": _fixture("cases.example.jsonl"),
+        "qrels": _fixture("qrels.example.json"),
+        "recording": _fixture("recording.example.json"),
+        "outdir": tmp_path / "out",
+        "report_id": "receipts",
+    })
+    adapter = ReceiptedRecording(config.recording, answer_top_k=5 if mixed_config else 10)
+    if mixed_config:
+        with pytest.raises(ValueError, match="identical retrieval configs and modes"):
+            evaluate(config, adapter, live=False)
+        return
+    report, extras = evaluate(config, adapter, live=False)
+    provenance = extras["run_provenance"]
+    expected = sorted(
+        f"receipt_{request}_{case.case_id}"
+        for case in report.cases for request in ("search", "answer")
+    )
+    assert provenance["receipt_ids"] == expected
+    assert len(expected) == 4
+    assert provenance["retrieval_receipt_id"] is None
+    assert provenance["mode_verification"] == "server_reported"
+
+
+def test_observe_retains_a_search_receipt_before_an_early_rejection(tmp_path: Path) -> None:
+    adapter = _adapter(wrong_hit_version=True)
+    receipt = _recorded_receipt("receipt_invalid_scope")
+    adapter.search_result = adapter.search_result.model_copy(update={"retrieval_receipt": receipt})
+    observed = []
+    result = _observe(_case(), _config(tmp_path), adapter, [], receipt_sink=observed)
+    assert result.failure == FailureCategory.AUTHORIZATION
+    assert observed == [receipt]
 
 
 def test_recorded_adapter_rejects_wrong_version_identity(tmp_path: Path) -> None:

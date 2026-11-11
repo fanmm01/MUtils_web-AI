@@ -28,6 +28,30 @@
             "title": "Answer Id",
             "type": "string"
           },
+          "answer_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "organized",
+                  "partial",
+                  "source_only",
+                  "refused"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Mode"
+          },
+          "answer_points": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerPoint"
+            },
+            "title": "Answer Points",
+            "type": "array"
+          },
           "binding": {
             "anyOf": [
               {
@@ -56,6 +80,11 @@
               }
             ],
             "title": "Completed At"
+          },
+          "coverage_note": {
+            "default": "",
+            "title": "Coverage Note",
+            "type": "string"
           },
           "created_at": {
             "format": "date-time",
@@ -92,6 +121,11 @@
               }
             ],
             "title": "Error Code"
+          },
+          "incomplete": {
+            "default": false,
+            "title": "Incomplete",
+            "type": "boolean"
           },
           "question": {
             "title": "Question",
@@ -169,6 +203,13 @@
             "title": "Session Id",
             "type": "string"
           },
+          "source_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/SourceEvidence"
+            },
+            "title": "Source Evidence",
+            "type": "array"
+          },
           "status": {
             "$ref": "#/components/schemas/AnswerTerminal",
             "default": "pending"
@@ -177,6 +218,17 @@
             "default": "",
             "title": "Text",
             "type": "string"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
           },
           "used_kb_ids": {
             "items": {
@@ -237,6 +289,45 @@
           "events_url"
         ],
         "title": "AnswerHandle",
+        "type": "object"
+      },
+      "AnswerPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "citation_ids": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Citation Ids",
+            "type": "array"
+          },
+          "point_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Point Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "verified",
+            "default": "verified",
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "point_id",
+          "text",
+          "citation_ids"
+        ],
+        "title": "AnswerPoint",
         "type": "object"
       },
       "AnswerTerminal": {
@@ -1360,6 +1451,13 @@
         "additionalProperties": false,
         "description": "One retrieved chunk; identity hashes bind evidence to an immutable revision.",
         "properties": {
+          "channel_ranks": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Channel Ranks",
+            "type": "object"
+          },
           "chunk_id": {
             "maxLength": 256,
             "minLength": 1,
@@ -1386,6 +1484,13 @@
                 "type": "null"
               }
             ]
+          },
+          "retrieval_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Retrieval Sources",
+            "type": "array"
           },
           "revision_id": {
             "maxLength": 256,
@@ -3969,6 +4074,19 @@
             ],
             "title": "Rerank Model Digest"
           },
+          "retrieval_fetch_k": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retrieval Fetch K"
+          },
           "top_k": {
             "minimum": 1.0,
             "title": "Top K",
@@ -4910,6 +5028,53 @@
         "title": "Source",
         "type": "object"
       },
+      "SourceEvidence": {
+        "additionalProperties": false,
+        "description": "Server-read source, including candidates the model did not adopt.",
+        "properties": {
+          "citation": {
+            "$ref": "#/components/schemas/Citation"
+          },
+          "document_title": {
+            "default": "",
+            "title": "Document Title",
+            "type": "string"
+          },
+          "evidence_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "kb_name": {
+            "default": "",
+            "title": "Kb Name",
+            "type": "string"
+          },
+          "ref": {
+            "minimum": 1.0,
+            "title": "Ref",
+            "type": "integer"
+          },
+          "selected": {
+            "default": false,
+            "title": "Selected",
+            "type": "boolean"
+          },
+          "selection_reason": {
+            "default": "candidate",
+            "title": "Selection Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "ref",
+          "citation"
+        ],
+        "title": "SourceEvidence",
+        "type": "object"
+      },
       "SourceManifest": {
         "additionalProperties": false,
         "description": "Server-verified scan result; only a successful full scan can be complete.",
@@ -5024,9 +5189,38 @@
             "title": "Answer Id",
             "type": "string"
           },
+          "answer_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "organized",
+                  "partial",
+                  "source_only",
+                  "refused"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Mode"
+          },
+          "answer_points": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerPoint"
+            },
+            "title": "Answer Points",
+            "type": "array"
+          },
           "answer_text": {
             "default": "",
             "title": "Answer Text",
+            "type": "string"
+          },
+          "coverage_note": {
+            "default": "",
+            "title": "Coverage Note",
             "type": "string"
           },
           "created_at": {
@@ -5034,13 +5228,36 @@
             "title": "Created At",
             "type": "string"
           },
+          "incomplete": {
+            "default": false,
+            "title": "Incomplete",
+            "type": "boolean"
+          },
           "question": {
             "title": "Question",
             "type": "string"
           },
+          "source_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/SourceEvidence"
+            },
+            "title": "Source Evidence",
+            "type": "array"
+          },
           "terminal": {
             "$ref": "#/components/schemas/AnswerTerminal",
             "default": "completed"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
           },
           "turn_id": {
             "maxLength": 256,

@@ -71,7 +71,8 @@ class ContextBuilder:
         if not question.strip() or not isinstance(access, AccessScope):
             raise ValueError("routing context requires a question and server-derived access")
         selected = [
-            turn for turn in turns
+            turn
+            for turn in turns
             if isinstance(turn, PinnedTurn)
             and turn.terminal.value == "completed"
             and {target.kb_id for target in turn.resolved_scope.targets} <= set(access.kb_ids)
@@ -87,7 +88,8 @@ class ContextBuilder:
         pinned = [turn for turn in turns if isinstance(turn, PinnedTurn)]
         if policy == HistoryPolicy.RESET_ON_SCOPE_CHANGE:
             return [
-                turn for turn in pinned
+                turn
+                for turn in pinned
                 if turn.resolved_scope.targets == scope.targets
                 and turn.terminal.value == "completed"
             ]
@@ -96,9 +98,7 @@ class ContextBuilder:
         # old turns that still contain their answer text or citation payload.
         return []
 
-    async def rewrite(
-        self, question: str, turns: list[Turn], binding: InferenceBinding
-    ) -> str:
+    async def rewrite(self, question: str, turns: list[Turn], binding: InferenceBinding) -> str:
         if self._rewriter is None:
             return question
         binding.require_role(ModelRole.REWRITER)
@@ -158,3 +158,11 @@ class ContextBuilder:
         if counted > token_budget:
             raise ValueError("current question and evidence exceed the generation token budget")
         return prompt
+
+    async def prompt_fits(self, call: PinnedAnswerCall, request, token_budget: int) -> bool:
+        """Budget complete input plus reserved output, with a safety margin."""
+        counter = call.binding.require_role(ModelRole.TOKEN_COUNTER)
+        count = await self._token_counter.count(request, counter)
+        if count < 0:
+            raise ValueError("token counter returned a negative count")
+        return count + request.max_tokens + max(128, token_budget // 20) <= token_budget

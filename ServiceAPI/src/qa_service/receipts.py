@@ -70,6 +70,7 @@ def build_receipt(
     binding: InferenceBinding | None,
     vector_scopes: list | None = None,
     retrieval_mode: str = "auto",
+    retrieval_fetch_k: int | None = None,
 ) -> RetrievalReceipt | None:
     """Build the receipt for one search/answer call.
 
@@ -125,6 +126,7 @@ def build_receipt(
         rerank_model_digest=rerank_digest,
         top_k=top_k,
         probe_budget=probe_budget,
+        retrieval_fetch_k=retrieval_fetch_k,
     )
     return RetrievalReceipt(
         receipt_id=f"receipt_{uuid.uuid4().hex}",

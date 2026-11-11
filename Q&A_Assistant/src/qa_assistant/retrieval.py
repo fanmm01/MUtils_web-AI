@@ -28,10 +28,24 @@ if TYPE_CHECKING:
 
 _TERM = re.compile(r"[㐀-鿿]+|[a-z0-9_]+(?:[-./][a-z0-9_]+)*")
 _RRF_K = 60
+_MAX_FETCH_K = 100
+
+
+def _channel_hits(hits: list[Hit], channel: str) -> list[Hit]:
+    """Keep the reader's one-based rank when scores change downstream."""
+    return [
+        hit.model_copy(
+            update={
+                "retrieval_sources": list(dict.fromkeys([*hit.retrieval_sources, channel])),
+                "channel_ranks": {**hit.channel_ranks, channel: rank},
+            }
+        )
+        for rank, hit in enumerate(hits, start=1)
+    ]
 
 
 def _validated_rerank(
-    hits: list[Hit], ranked: list[Hit], *, source: str
+    hits: list[Hit], ranked: list[Hit], *, source: str, preserve_ties: bool = False,
 ) -> list[Hit]:
     expected = {(hit.kb_id, hit.version_id, hit.chunk_id): hit for hit in hits}
     actual = [(hit.kb_id, hit.version_id, hit.chunk_id) for hit in ranked]
@@ -50,6 +64,11 @@ def _validated_rerank(
         ):
             raise ValueError(f"{source} reranker changed immutable chunk provenance")
         result.append(original.model_copy(update={"score": hit.score}))
+    if preserve_ties:
+        positions = {identity: index for index, identity in enumerate(expected)}
+        result.sort(key=lambda hit: (
+            -hit.score, positions[(hit.kb_id, hit.version_id, hit.chunk_id)],
+        ))
     return result
 
 
@@ -140,7 +159,13 @@ class HybridRetriever:
         embedding_cache: EmbeddingCache | None = None,
         reranker: Reranker | None = None,
         evidence_reader: object | None = None,
+        retrieval_fetch_k: int | None = None,
     ) -> None:
+        if retrieval_fetch_k is not None and (
+            type(retrieval_fetch_k) is not int or not 1 <= retrieval_fetch_k <= _MAX_FETCH_K
+        ):
+            raise ValueError(f"retrieval_fetch_k must be between 1 and {_MAX_FETCH_K}")
+        self._retrieval_fetch_k = retrieval_fetch_k
         self._keyword_reader = keyword_reader
         self._vector_reader = vector_reader
         self._embedder = embedder
@@ -166,6 +191,18 @@ class HybridRetriever:
     @property
     def retrieval_mode(self) -> str:
         return self._retrieval_mode
+
+    @property
+    def retrieval_fetch_k(self) -> int | None:
+        return self._retrieval_fetch_k
+
+    def fetch_k(self, k: int) -> int:
+        """Per-channel recall budget; ``None`` keeps historical caller limits."""
+        if k < 1:
+            raise ValueError("top_k must be positive")
+        if self._retrieval_fetch_k is None:
+            return k
+        return min(max(k, self._retrieval_fetch_k), _MAX_FETCH_K)
 
     @staticmethod
     def _validate_query_binding(scope: SearchScope, binding: InferenceBinding) -> EmbeddingProfile:
@@ -232,19 +269,21 @@ class HybridRetriever:
         if not isinstance(scope, SearchScope) or not hasattr(self._keyword_reader, "search"):
             raise FeatureNotImplemented("hybrid retrieval")
         mode = self._retrieval_mode
+        fetch_k = self.fetch_k(k)
         if mode == "keyword":
             # Forced keyword arm: search only BM25, even over a vector snapshot.
-            keyword_hits = await self._keyword_reader.search(query, scope, k)
+            keyword_hits = await self._keyword_reader.search(query, scope, fetch_k)
             self._validate_hits(keyword_hits, scope)
-            return keyword_hits[:k]
-        if mode == "vector" and scope.vector_index_ref is None:
+            return _channel_hits(keyword_hits[:fetch_k], "keyword")[:k]
+        if mode in {"vector", "fusion", "fusion_rerank"} and scope.vector_index_ref is None:
             # Refuse instead of silently searching keywords: the ablation arm
             # would otherwise be a lie.
             raise ModelCapabilityMissing(ModelRole.EMBEDDER.value)
         keyword_hits: list[Hit] = []
         if mode == "auto" or mode in {"fusion", "fusion_rerank"}:
-            keyword_hits = await self._keyword_reader.search(query, scope, k)
+            keyword_hits = await self._keyword_reader.search(query, scope, fetch_k)
             self._validate_hits(keyword_hits, scope)
+            keyword_hits = _channel_hits(keyword_hits[:fetch_k], "keyword")
         semantic_hits: list[Hit] = []
         if mode != "keyword" and scope.vector_index_ref is not None:
             if self._vector_reader is None:
@@ -269,20 +308,21 @@ class HybridRetriever:
             semantic_hits = await self._vector_reader.search_authorized(
                 vector,
                 scope,
-                k,
+                fetch_k,
                 resolved_scope=resolved_scope,
                 access=access,
                 evidence_reader=selected_reader,
             )
             self._validate_hits(semantic_hits, scope)
+            semantic_hits = _channel_hits(semantic_hits[:fetch_k], "dense")
         if mode == "vector":
             # Vector-only arm: no keyword channel, no RRF.
-            candidates = semantic_hits[: max(k * 3, k)]
-            if rerank:
-                candidates = await self.rerank(query, candidates, binding)
+            candidates = semantic_hits
             return candidates[:k]
         hits = self.fuse(keyword_hits, semantic_hits)
-        candidates = hits[: max(k * 3, k)]
+        # With explicit recall enabled, every fetched candidate participates in
+        # the common rerank. The historical path keeps its original pool size.
+        candidates = hits if self._retrieval_fetch_k is not None else hits[: max(k * 3, k)]
         if mode == "fusion_rerank":
             if not rerank:
                 # The federated path sets this so the merged pool is reranked
@@ -317,8 +357,8 @@ class HybridRetriever:
 
     def fuse(self, keyword: list[Hit], semantic: list[Hit]) -> list[Hit]:
         fused: dict[tuple[str, str, str], tuple[Hit, float, int]] = {}
-        for hits in (keyword, semantic):
-            for rank, hit in enumerate(hits, start=1):
+        for channel, hits in (("keyword", keyword), ("dense", semantic)):
+            for rank, hit in enumerate(_channel_hits(hits, channel), start=1):
                 key = (hit.kb_id, hit.version_id, hit.chunk_id)
                 previous = fused.get(key)
                 if previous is not None and (
@@ -332,7 +372,16 @@ class HybridRetriever:
                 if previous is None:
                     fused[key] = (hit, contribution, len(fused))
                 else:
-                    fused[key] = (previous[0], previous[1] + contribution, previous[2])
+                    original = previous[0]
+                    merged = original.model_copy(
+                        update={
+                            "retrieval_sources": list(
+                                dict.fromkeys([*original.retrieval_sources, *hit.retrieval_sources])
+                            ),
+                            "channel_ranks": {**original.channel_ranks, **hit.channel_ranks},
+                        }
+                    )
+                    fused[key] = (merged, previous[1] + contribution, previous[2])
         ordered = sorted(fused.values(), key=lambda row: (-row[1], row[2], row[0].chunk_id))
         return [hit.model_copy(update={"score": score}) for hit, score, _ in ordered]
 
@@ -381,7 +430,9 @@ class HybridRetriever:
             return hits
         role_binding = binding.require_role(ModelRole.RERANKER)
         ranked = await self._reranker.rank(query, hits, role_binding)
-        return _validated_rerank(hits, ranked, source="retrieval")
+        return _validated_rerank(
+            hits, ranked, source="retrieval", preserve_ties=self.retrieval_fetch_k is not None,
+        )
 
 
 class FederatedRetriever:
@@ -420,6 +471,13 @@ class FederatedRetriever:
     @property
     def retrieval_mode(self) -> str:
         return self._retrieval_mode
+
+    @property
+    def retrieval_fetch_k(self) -> int | None:
+        return self._retriever.retrieval_fetch_k
+
+    def fetch_k(self, k: int) -> int:
+        return self._retriever.fetch_k(k)
 
     async def retrieve(
         self,
@@ -460,6 +518,8 @@ class FederatedRetriever:
             else await self._query_vectors(query, scope, search_scopes, binding)
         )
 
+        per_kb_limit = self.fetch_k(k)
+
         async def _retrieve_target(target, search_scope):
             if mode == "keyword":
                 key = ""
@@ -472,7 +532,7 @@ class FederatedRetriever:
                 query,
                 search_scope,
                 binding,
-                k,
+                per_kb_limit,
                 query_vector=vectors.get(key),
                 rerank=False,
                 access=access,
@@ -507,13 +567,19 @@ class FederatedRetriever:
                 raise ModelCapabilityMissing(ModelRole.RERANKER.value)
             role_binding = binding.require_role(ModelRole.RERANKER)
             ranked = await self._reranker.rank(query, all_candidates, role_binding)
-            all_candidates = _validated_rerank(all_candidates, ranked, source="federated")
+            all_candidates = _validated_rerank(
+                all_candidates, ranked, source="federated",
+                preserve_ties=self.retrieval_fetch_k is not None,
+            )
         elif mode == "auto" and self._reranker is not None and all_candidates and any(
             item.role == ModelRole.RERANKER for item in binding.roles
         ):
             role_binding = binding.require_role(ModelRole.RERANKER)
             ranked = await self._reranker.rank(query, all_candidates, role_binding)
-            all_candidates = _validated_rerank(all_candidates, ranked, source="federated")
+            all_candidates = _validated_rerank(
+                all_candidates, ranked, source="federated",
+                preserve_ties=self.retrieval_fetch_k is not None,
+            )
         return all_candidates[:k]
 
     async def _search_scope(self, target, access: AccessScope) -> SearchScope:
@@ -621,7 +687,10 @@ class FederatedRetriever:
             ranked = await self._reranker.rank(
                 query, candidates, binding.require_role(ModelRole.RERANKER)
             )
-            candidates = _validated_rerank(candidates, ranked, source="federated")
+            candidates = _validated_rerank(
+                candidates, ranked, source="federated",
+                preserve_ties=self.retrieval_fetch_k is not None,
+            )
         elif (
             self._retrieval_mode == "auto"
             and self._reranker is not None
@@ -631,12 +700,17 @@ class FederatedRetriever:
             ranked = await self._reranker.rank(
                 query, candidates, binding.require_role(ModelRole.RERANKER)
             )
-            candidates = _validated_rerank(candidates, ranked, source="federated")
+            candidates = _validated_rerank(
+                candidates, ranked, source="federated",
+                preserve_ties=self.retrieval_fetch_k is not None,
+            )
         return candidates[:k]
 
     def _merge_all(self, query: str, per_kb: dict[str, list[Hit]]) -> list[Hit]:
         if any(hit.kb_id != kb_id for kb_id, hits in per_kb.items() for hit in hits):
             raise ValueError("retriever returned a different knowledge base")
+        if self.retrieval_fetch_k is not None:
+            return self._merge_expanded(query, per_kb)
         terms = _merge_terms(query)
         rows = [
             (kb_position, position, hit, terms & _merge_terms(hit.text))
@@ -660,6 +734,59 @@ class FederatedRetriever:
             )
         ranked.sort(key=lambda row: (-row[0], row[1], row[2], row[3].chunk_id))
         return self.deduplicate_preserving_sources([row[3] for row in ranked])
+
+    def _merge_expanded(self, query: str, per_kb: dict[str, list[Hit]]) -> list[Hit]:
+        """A common text/rank score with a bounded repeat-KB ranking penalty.
+
+        Raw per-index BM25/cosine values never cross KB boundaries. Channel
+        ranks are comparable ordinal signals, not semantic relevance claims.
+        The repeat penalty keeps several useful sources in the final pool
+        without reserving slots for candidates that ranked poorly overall.
+        """
+        terms = _merge_terms(query)
+        rows = [
+            (position, hit, terms & _merge_terms(hit.text))
+            for kb_id in sorted(per_kb)
+            for position, hit in enumerate(per_kb[kb_id])
+        ]
+        weights = _idf_weights([covered for _, _, covered in rows], terms)
+        total = sum(weights.values()) or 1.0
+        ranked: list[tuple[float, int, Hit]] = []
+        for position, hit, covered in rows:
+            lexical = sum(weights[term] for term in covered) / total
+            ranks = [
+                hit.channel_ranks[channel]
+                for channel in ("keyword", "dense")
+                if channel in hit.retrieval_sources
+                and type(hit.channel_ranks.get(channel)) is int
+                and hit.channel_ranks[channel] > 0
+            ]
+            reciprocal = (
+                sum((_RRF_K + 1) / (_RRF_K + rank) for rank in ranks) / 2
+                if ranks else (_RRF_K + 1) / (_RRF_K + position + 1) / 2
+            )
+            score = 0.75 * lexical + 0.25 * reciprocal
+            ranked.append((score, position, hit.model_copy(update={"score": score})))
+        ranked.sort(key=lambda row: (-row[0], row[1], row[2].kb_id, row[2].chunk_id))
+        unique = self.deduplicate_preserving_sources([row[2] for row in ranked])
+        by_identity = {
+            (hit.kb_id, hit.version_id, hit.chunk_id): position
+            for _, position, hit in ranked
+        }
+        counts: dict[str, int] = {}
+        diversified: list[tuple[float, int, Hit]] = []
+        for hit in unique:
+            count = counts.get(hit.kb_id, 0)
+            counts[hit.kb_id] = count + 1
+            # Each KB's base scores are already descending, so this monotone
+            # penalty is equivalent to greedy selection without an O(n²) scan.
+            diversified.append((
+                hit.score / (1 + 0.25 * count),
+                by_identity[(hit.kb_id, hit.version_id, hit.chunk_id)],
+                hit,
+            ))
+        diversified.sort(key=lambda row: (-row[0], row[1], row[2].kb_id, row[2].chunk_id))
+        return [row[2] for row in diversified]
 
     def deduplicate_preserving_sources(self, hits: list[Hit]) -> list[Hit]:
         return self._retriever.deduplicate(hits)
