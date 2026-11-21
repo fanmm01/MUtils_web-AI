@@ -130,6 +130,8 @@ class ContextBuilder:
         question: str,
         evidence: list,
         token_budget: int,
+        *,
+        resolved_question: str | None = None,
     ) -> str:
         if not question.strip() or not evidence:
             raise ValueError("generation prompt requires a question and retrieved evidence")
@@ -142,7 +144,9 @@ class ContextBuilder:
         selected: list[PinnedTurn] = []
         for turn in reversed(turns):
             candidate = [turn, *selected]
-            prompt = build_grounded_prompt(call, question, candidate, evidence)
+            prompt = build_grounded_prompt(
+                call, question, candidate, evidence, resolved_question=resolved_question
+            )
             counted = await self._token_counter.count(
                 call.generation.model_copy(update={"prompt": prompt}), counter_binding
             )
@@ -151,7 +155,9 @@ class ContextBuilder:
             if counted > token_budget:
                 break
             selected = candidate
-        prompt = build_grounded_prompt(call, question, selected, evidence)
+        prompt = build_grounded_prompt(
+            call, question, selected, evidence, resolved_question=resolved_question
+        )
         counted = await self._token_counter.count(
             call.generation.model_copy(update={"prompt": prompt}), counter_binding
         )

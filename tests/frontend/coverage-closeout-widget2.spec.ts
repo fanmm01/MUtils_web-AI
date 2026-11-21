@@ -173,7 +173,7 @@ test("the view renders every answer status and optional field", () => {
   expect(view.messages.textContent).toContain("输出不完整");
   const failedNoCode: AnswerState = { ...base, status: "failed", errorCode: null };
   view.renderAnswers([failedNoCode], null);
-  expect(view.messages.textContent).toContain("未知错误");
+  expect(view.messages.textContent).toContain("暂时无法完成回答，请稍后重试");
   const refused: AnswerState = { ...base, status: "refused", refusalReason: null };
   view.renderAnswers([refused], null);
   expect(view.messages.textContent).toContain("证据不足");

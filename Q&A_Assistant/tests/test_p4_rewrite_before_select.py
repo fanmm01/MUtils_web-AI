@@ -6,18 +6,15 @@ import pytest
 
 from qa_assistant.context import ContextBuilder
 from qa_assistant.service import QAService
-from qa_contracts.answers import DraftFragment, GenerationRequest, PinnedTurn
+from qa_contracts.answers import DraftFragment, GenerationRequest
 from qa_contracts.errors import ModelCapabilityMissing, ValidationFailed
 from qa_contracts.models import (
-    EffectiveInference,
     InferenceBinding,
     InferencePolicy,
-    InferenceSelection,
     ModelIdentity,
     ModelRole,
     RoleBinding,
 )
-from qa_contracts.selection import ResolvedScope
 
 _DIGEST = "sha256:" + "9" * 64
 
@@ -66,28 +63,6 @@ def _binding(*, with_rewriter: bool = True) -> InferenceBinding:
     )
 
 
-def _turn(question: str) -> PinnedTurn:
-    return PinnedTurn(
-        turn_id="t1",
-        answer_id="a1",
-        question=question,
-        answer_text="",
-        scope_revision=1,
-        inference_revision=1,
-        resolved_scope=ResolvedScope(
-            scope_id="old", targets=[__import__(
-                "qa_contracts.selection", fromlist=["PinnedKBTarget"]
-            ).PinnedKBTarget(kb_id="kb", version_id="v1")]
-        ),
-        effective_inference=EffectiveInference(
-            selection=InferenceSelection(policy=InferencePolicy.LOCAL_ONLY),
-            profile_revision="rev-1",
-            source="request",
-        ),
-        segment_id="segment",
-    )
-
-
 def _generation(binding: InferenceBinding, question: str = "它怎么用？") -> GenerationRequest:
     return GenerationRequest(
         generation_id="call",
@@ -114,15 +89,15 @@ def _service(rewriter, binding: InferenceBinding) -> QAService:
 @pytest.mark.asyncio
 async def test_a_follow_up_is_rewritten_before_any_selection() -> None:
     binding = _binding()
-    rewriter = Rewriter("安装工具怎么使用")
+    rewriter = Rewriter('{"kind":"resolved","query":"安装工具怎么使用"}')
     service = _service(rewriter, binding)
 
     rewritten = await service.rewrite_question(
-        "它怎么用？", [_turn("怎么安装这个工具")], binding, _generation(binding)
+        "它怎么用？", [{"question": "怎么安装这个工具"}], binding, _generation(binding)
     )
 
     assert rewritten == "安装工具怎么使用"
-    # The pinned question is untouched; only the retrieval string changes.
+    # The public answer identity remains the user's original wording.
     generation = _generation(binding)
     assert generation.question == "它怎么用？"
     assert rewriter.calls and "它怎么用？" in rewriter.calls[0]
@@ -130,15 +105,12 @@ async def test_a_follow_up_is_rewritten_before_any_selection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_empty_rewrite_falls_back_to_the_original_question() -> None:
+async def test_invalid_rewrite_can_be_distinguished_from_a_standalone_question() -> None:
     binding = _binding()
     service = _service(Rewriter("   "), binding)
 
-    rewritten = await service.rewrite_question(
-        "它怎么用？", [], binding, _generation(binding)
-    )
-
-    assert rewritten == "它怎么用？"
+    with pytest.raises(ValueError):
+        await service.rewrite_question("它怎么用？", [], binding, _generation(binding))
 
 
 @pytest.mark.asyncio
@@ -177,7 +149,7 @@ def test_rewrite_happens_before_selection_in_the_service_api() -> None:
 
     parameters = inspect.signature(QAService.rewrite_question).parameters
     assert "question" in parameters
-    assert "turns" in parameters
+    assert "history" in parameters
     assert "binding" in parameters
     assert "generation" in parameters
     assert "scope" not in parameters

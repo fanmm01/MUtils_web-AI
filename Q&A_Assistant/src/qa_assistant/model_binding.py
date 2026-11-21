@@ -8,7 +8,14 @@ from qa_contracts.errors import (
     ModelChanged,
     ValidationFailed,
 )
-from qa_contracts.models import InferenceBinding, InferencePolicy, ModelRole, RoleBinding
+from qa_contracts.models import (
+    EXTERNAL_RUNTIME_ID,
+    ExecutionLocation,
+    InferenceBinding,
+    InferencePolicy,
+    ModelRole,
+    RoleBinding,
+)
 
 
 class InferenceBindingValidator:
@@ -32,7 +39,19 @@ class InferenceBindingValidator:
             and role_binding.location.value != "local"
         ):
             raise InferencePolicyViolation(role_binding.role.value)
-        if role_binding.identity.identity_status != "resolved":
+        # Only the server-bound remote generator can use an endpoint-scoped
+        # alias. Its synthesized support and token-count roles run locally.
+        remote_alias = (
+            role_binding.policy == InferencePolicy.CONFIGURED
+            and role_binding.runtime_target_id == EXTERNAL_RUNTIME_ID
+            and (
+                (role_binding.role == ModelRole.GENERATOR
+                 and role_binding.location == ExecutionLocation.CONFIGURED_REMOTE)
+                or (role_binding.role in {ModelRole.SUPPORT_CHECKER, ModelRole.TOKEN_COUNTER}
+                    and role_binding.location == ExecutionLocation.LOCAL)
+            )
+        )
+        if role_binding.identity.identity_status != "resolved" and not remote_alias:
             raise ModelChanged("resolved model identity", "unresolved")
 
     def require_role(self, binding: InferenceBinding, role: ModelRole) -> RoleBinding:

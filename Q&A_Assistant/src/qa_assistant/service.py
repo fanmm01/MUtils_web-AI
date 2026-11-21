@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -26,6 +27,7 @@ from qa_contracts.answers import (
     AnswerTerminal,
     CitationReadyData,
     CitationReadyV2,
+    DraftSentence,
     GenerationRequest,
     Hit,
     InferenceBoundData,
@@ -44,10 +46,16 @@ from qa_contracts.answers import (
     ValidationIssue,
     validate_answer_event_sequence_v2,
 )
-from qa_contracts.errors import EvidenceInsufficient, FeatureNotImplemented, ValidationFailed
+from qa_contracts.errors import (
+    EvidenceInsufficient,
+    FeatureNotImplemented,
+    TransientProviderError,
+    ValidationFailed,
+)
 from qa_contracts.models import InferenceBinding, ModelRole
 from qa_contracts.ports import EvidenceGuardPort, RevisionEvidenceReader
 from qa_contracts.selection import (
+    ExplicitSelection,
     PreparedSelection,
     ResolvedScope,
     RetrievalSelection,
@@ -56,6 +64,15 @@ from qa_contracts.selection import (
     SelectionStatus,
 )
 
+from .answer_quality import (
+    arithmetic_kind,
+    clearly_unresponsive,
+    conflicting_sources,
+    derive_calculation,
+    direct_evidence,
+    question_facets,
+    source_answers,
+)
 from .calls import ModelCallRunner, OutputLimitExceeded
 from .generation import (
     GroundedGenerator,
@@ -65,9 +82,10 @@ from .generation import (
 )
 from .model_binding import InferenceBindingValidator
 from .prompts import (
+    FOLLOWUP_SCHEMA,
+    build_followup_prompt,
     build_organized_prompt,
     build_repair_prompt,
-    build_rewrite_prompt,
     build_selection_prompt,
     points_schema,
     selection_schema,
@@ -131,10 +149,10 @@ class QAService:
     async def rewrite_question(
         self,
         question: str,
-        turns: list,
+        history: list[dict[str, str]],
         binding: InferenceBinding,
         generation: GenerationRequest,
-    ) -> str:
+    ) -> str | None:
         """Turn a follow-up into a standalone query *before* any selection.
 
         Selection must run on the rewritten question: "它怎么用？" has no catalog
@@ -149,22 +167,33 @@ class QAService:
         if rewriter is None:
             return question
         role_binding = binding.require_role(ModelRole.REWRITER)
-        prompt = build_rewrite_prompt(question, turns)
-        request = generation.model_copy(update={"question": question, "prompt": prompt})
-        fragments = []
-        if self.organized_answers:
-            request = request.model_copy(update={"stage": "rewrite"})
-            async for fragment in self._call_runner.stream(
+        request = generation.model_copy(update={
+            "prompt": build_followup_prompt(question, history),
+            "stage": "rewrite",
+            "response_schema": FOLLOWUP_SCHEMA,
+            "max_tokens": 192,
+            "temperature": 0.0,
+            "context_tokens": min(
+                self._context_tokens, role_binding.budget_tokens or self._context_tokens
+            ),
+        })
+        async with asyncio.timeout(30):
+            raw = await self._call_runner.collect(
                 request, role_binding, stream=rewriter.stream
-            ):
-                fragments.append(fragment.text)
-        else:
-            async for fragment in rewriter.stream(request, role_binding):
-                fragments.append(fragment.text)
-        rewritten = "".join(fragments).strip()
-        # An empty rewrite falls back to the original question rather than
-        # failing an otherwise answerable turn.
-        return rewritten or question
+            )
+        response = json.loads(raw)
+        if not isinstance(response, dict) or response.keys() != {"kind", "query"}:
+            raise ValueError("rewriter returned an invalid response")
+        kind, query = response["kind"], response["query"]
+        if kind == "standalone" and query == "":
+            return question
+        if kind == "needs_clarification" and query == "":
+            return None
+        if kind == "resolved" and isinstance(query, str):
+            query = query.strip()
+            if query and len(query) <= max(400, len(question) + 160) and "\n" not in query:
+                return query
+        raise ValueError("rewriter returned an invalid query")
 
     async def rewrite_for_retrieval(
         self,
@@ -219,12 +248,18 @@ class QAService:
             raise ValidationFailed()
         effective_query = _effective_retrieval_query(query, retrieval_query)
         self._binding_validator.validate(binding)
+        # One explicit target is already selected. Use the pinned retrieval
+        # path so a single-index ranking need not pass through a cross-KB merge.
+        single_explicit = (
+            isinstance(prepared.requested, ExplicitSelection)
+            and len(prepared.pinned_targets) == 1
+        )
         result, candidate_hits = await self._router.select_with_candidates(
             query,
             prepared,
             context,
             binding,
-            full_retrieval_top_k=limit,
+            full_retrieval_top_k=None if single_explicit else limit,
             retrieval_query=effective_query,
         )
         if result.status != SelectionStatus.RESOLVED:
@@ -514,7 +549,9 @@ class QAService:
         async def collect(request, role_binding):
             raw = []
             try:
-                async for fragment in self._call_runner.stream(request, role_binding):
+                async for fragment in self._call_runner.stream(
+                    request, role_binding, buffered=True
+                ):
                     raw.append(fragment.text)
             except OutputLimitExceeded:
                 return "".join(raw), True
@@ -576,6 +613,7 @@ class QAService:
                         "reason_code": reason,
                     }
                 ),
+                candidate_limit=self._top_k,
             )
             await record(
                 "retrieval.candidates",
@@ -591,15 +629,29 @@ class QAService:
                     "quarantined": quarantined,
                 },
             )
-            yield emit(
-                RetrievalCompletedV2,
-                RetrievalCompletedData(hit_count=len(sources), source_evidence=sources),
+            question = retrieval_question or call.generation.question
+            calculation_type = arithmetic_kind(question)
+            facets = [question] if calculation_type else question_facets(question)
+
+            def answers_a_facet(text, source):
+                return any(source_answers(facet, text, source) for facet in facets)
+
+            def answers_no_facet(text):
+                return all(clearly_unresponsive(facet, text) for facet in facets)
+
+            refusal = (
+                "no_evidence" if not sources
+                else "unsupported_calculation" if calculation_type == "unsupported"
+                else "conflicting_evidence" if conflicting_sources(question, sources)
+                else None
             )
-            if not sources:
+            if refusal:
+                sources = []
+                yield emit(RetrievalCompletedV2, RetrievalCompletedData(hit_count=0))
                 await record(
-                    "terminal", outcome="refused", message="当前固定范围没有可信候选原文。"
+                    "terminal", outcome="refused", reason_code=refusal,
                 )
-                yield emit(AnswerRefusedV2, AnswerRefusedData(reason="no_evidence"))
+                yield emit(AnswerRefusedV2, AnswerRefusedData(reason=refusal))
                 validate_answer_event_sequence_v2(events, require_terminal=True)
                 return
 
@@ -608,7 +660,7 @@ class QAService:
             while candidates:
                 selector_request = request_for(
                     "selection",
-                    build_selection_prompt(call.generation.question, candidates),
+                    build_selection_prompt(question, candidates),
                     selection_schema([source.ref for source in candidates]),
                     max_tokens=256,
                 )
@@ -622,17 +674,20 @@ class QAService:
                     for source in sources
                 ]
             chosen: list[int] = []
+            proven_quotes: dict[int, list[str]] = {}
             selection_issues: list[ValidationIssue] = []
+            direct = direct_evidence(question, candidates)
+            calculation = derive_calculation(question, candidates) if calculation_type else None
             if not candidates:
                 await record(
                     "prompt.budget", outcome="limited", message="问题与单条资料超过上下文预算。"
                 )
-            else:
+            elif not calculation_type:
                 for attempt in range(2):
                     selector_request = request_for(
                         "selection" if attempt == 0 else "selection_repair",
                         build_selection_prompt(
-                            call.generation.question, candidates, selection_issues or None
+                            question, candidates, selection_issues or None
                         ),
                         selection_schema([source.ref for source in candidates]),
                         attempt=attempt,
@@ -645,10 +700,34 @@ class QAService:
                             message="选择纠错提示词超出预算，不增加额外调用。",
                         )
                         break
-                    raw, limited = await collect(selector_request, generator_binding)
-                    chosen, selection_issues = parse_selection(
+                    try:
+                        raw, limited = await collect(selector_request, generator_binding)
+                    except TransientProviderError:
+                        if direct is None and calculation is None:
+                            raise
+                        chosen, proven_quotes, selection_issues = [], {}, []
+                        await record(
+                            "evidence.selection", outcome="fallback",
+                            details={"reason_code": "provider_unavailable"},
+                        )
+                        break
+                    chosen, proposed, selection_issues = parse_selection(
                         raw, {source.ref for source in candidates}
                     )
+                    by_ref = {source.ref: source for source in candidates}
+                    proven_quotes = {}
+                    for item in proposed:
+                        source = by_ref[item.ref]
+                        if (
+                            item.target.strip() not in question
+                            or item.quote.strip() not in source.citation.quote
+                        ):
+                            selection_issues.append(ValidationIssue(
+                                reason_code="selector_evidence_not_verbatim", field_path="evidence",
+                                message="问题目标和证据引文必须逐字来自问题及对应编号的资料。",
+                            ))
+                        elif answers_a_facet(item.quote, source) or calculation_type:
+                            proven_quotes.setdefault(item.ref, []).append(item.quote.strip())
                     if limited and not selection_issues:
                         selection_issues = [
                             ValidationIssue(
@@ -673,22 +752,51 @@ class QAService:
                         outcome="fallback",
                         message="选择纠错后仍不合格，采用有界候选继续校验。",
                     )
-            chosen_set = set(chosen)
+            relevant = [
+                source for source in candidates
+                if source.ref in proven_quotes
+                or answers_a_facet(source.citation.quote, source)
+            ]
+            if calculation_type and calculation is None:
+                relevant = []
+            relevant_ids = {source.ref for source in relevant}
+            if direct is not None:
+                relevant_ids.add(direct.source.ref)
+            if calculation is not None:
+                budget_limited = False
+                relevant_ids.update(source.ref for source in calculation.sources)
+            chosen_set = set(chosen) & relevant_ids
+            if direct is not None and chosen:
+                chosen_set.add(direct.source.ref)
+            if calculation is not None:
+                chosen_set.update(source.ref for source in calculation.sources)
+            budget_limited = len(candidates) < len(sources)
+            selection_reason = "selector_fallback" if selection_issues else "selected_by_model"
+            if calculation is not None:
+                selection_reason = "verified_arithmetic"
             sources = [
                 source.model_copy(
                     update={
                         "selected": source.ref in chosen_set,
-                        "selection_reason": (
-                            "selector_fallback" if selection_issues else "selected_by_model"
-                        )
+                        "selection_reason": selection_reason
                         if source.ref in chosen_set
                         else source.selection_reason,
                     }
                 )
-                for source in sources
+                for source in candidates if source.ref in relevant_ids
             ]
+            if not sources:
+                yield emit(RetrievalCompletedV2, RetrievalCompletedData(hit_count=0))
+                reason = "insufficient_calculation_evidence" if calculation_type else "no_evidence"
+                await record("terminal", outcome="refused", reason_code=reason)
+                yield emit(AnswerRefusedV2, AnswerRefusedData(reason=reason))
+                validate_answer_event_sequence_v2(events, require_terminal=True)
+                return
+            yield emit(
+                RetrievalCompletedV2,
+                RetrievalCompletedData(hit_count=len(sources), source_evidence=sources),
+            )
             selected = [source for source in sources if source.selected]
-            budget_limited = len(candidates) < len(sources)
             pending: dict[str, list[ValidationIssue]] = {}
             seen_targets: set[str] = set()
             issue_counter = 0
@@ -724,9 +832,22 @@ class QAService:
                             }
                         )
                         checked = await self._evidence_guard.validate_organized(
-                            mapped, call, support_binding, self._evidence_reader
+                            mapped, call, support_binding, self._evidence_reader,
+                            question=(
+                                question if not any(
+                                    answers_a_facet(row.text, by_ref[ref])
+                                    for ref in row.citation_ids
+                                ) and not answers_no_facet(row.text)
+                                else None
+                            ),
                         )
                         issues = list(checked.issues)
+                        if checked.supported and answers_no_facet(row.text):
+                            issues.append(ValidationIssue(
+                                reason_code="claim_does_not_answer_question", field_path="text",
+                                message="该要点没有直接回答当前问题所问的属性或条件。",
+                                offending_text=row.text, evidence_refs=mapped.citation_ids,
+                            ))
                         if not checked.supported and not issues:
                             issues = [
                                 ValidationIssue(
@@ -736,7 +857,7 @@ class QAService:
                                     evidence_refs=mapped.citation_ids,
                                 )
                             ]
-                        if checked.supported:
+                        if checked.supported and not issues:
                             # Only verified text enters the answer stream.
                             return (
                                 AnswerPoint(
@@ -815,10 +936,22 @@ class QAService:
                         message="模型输出达到长度限制，请修正剩余目标或明确放弃。",
                     )
 
-            if selected:
+            if calculation is not None:
+                ready = [source.citation for source in calculation.sources]
+                point = AnswerPoint(
+                    point_id="p1", text=calculation.text + "\n",
+                    citation_ids=[citation.chunk_id for citation in ready],
+                )
+                await record("claim.validation", outcome="ok", reason_code="verified_arithmetic")
+                for event in point_events(point, ready):
+                    yield event
+            elif selected:
                 generation_request = request_for(
                     "organization",
-                    build_organized_prompt(call, selected, max_points=self._answer_max_points),
+                    build_organized_prompt(
+                        call, selected, max_points=self._answer_max_points,
+                        resolved_question=retrieval_question,
+                    ),
                     points_schema([str(source.ref) for source in selected]),
                 )
                 if await fits(generation_request):
@@ -872,6 +1005,7 @@ class QAService:
                             }
                             for point in accepted
                         ],
+                        resolved_question=retrieval_question,
                     ),
                     points_schema([str(source.ref) for source in selected], repair=True),
                     attempt=1,
@@ -929,9 +1063,45 @@ class QAService:
                         outcome="limited",
                         message="纠错提示词超过预算，保留有效结果，不拆成多次调用。",
                     )
+            if not accepted and direct is not None:
+                source = direct.source
+                # Restore this source's selected flag for the same immutable citation.
+                sources = [
+                    item.model_copy(
+                        update={"selected": True, "selection_reason": "verbatim_answer"}
+                    ) if item.ref == source.ref else item
+                    for item in sources
+                ]
+                exact = DraftSentence(
+                    sentence_id="verbatim", text=direct.text,
+                    citation_ids=[source.citation.chunk_id],
+                )
+                verified = await self._evidence_guard.validate_organized(
+                    exact, call, support_binding, self._evidence_reader
+                )
+                if verified.supported:
+                    point = AnswerPoint(
+                        point_id="verbatim", text=direct.text + "\n",
+                        citation_ids=exact.citation_ids,
+                    )
+                    await record("claim.validation", outcome="ok", reason_code="verified_verbatim")
+                    for event in point_events(point, verified.verified_citations):
+                        yield event
+                    pending.clear()
+                    budget_limited = False
+            missing_facets = [
+                facet for facet in facets
+                if len(facets) > 1 and accepted
+                and not any(
+                    source_answers(facet, point.text, source)
+                    for point in accepted
+                    for source in sources
+                    if source.citation.chunk_id in point.citation_ids
+                )
+            ]
             mode = (
                 "organized"
-                if accepted and not pending and not budget_limited
+                if accepted and not pending and not budget_limited and not missing_facets
                 else ("partial" if accepted else "source_only")
             )
             note = {
@@ -939,9 +1109,13 @@ class QAService:
                 "partial": "仅保留已验证要点；部分输出经一次纠错仍未通过，或上下文受限。",
                 "source_only": "已找到可信来源；本轮未形成通过校验的AI整理，以下仅供原文参考。",
             }[mode]
-            if not chosen:
+            if not chosen and not accepted:
                 note = "模型未采纳候选资料；以下为检索原文，不作为已回答问题的证明。"
-            final = snapshot(answer_mode=mode, coverage_note=note)
+            if missing_facets:
+                note = "以下问题缺少足够依据：" + "、".join(missing_facets)
+            final = snapshot(
+                answer_mode=mode, coverage_note=note, unanswered_facets=missing_facets
+            )
             await record(
                 "terminal",
                 outcome=mode,
@@ -984,11 +1158,13 @@ class QAService:
                 message="问答执行异常，未进入额外模型纠错。",
                 details={"reason_code": code, "exception_class": type(error).__name__},
             )
+            if not any(event.event == "retrieval.completed" for event in events):
+                sources = []
             final = snapshot(
                 AnswerTerminal.FAILED,
                 error_code=code,
                 incomplete=bool(accepted),
-                coverage_note="执行失败，保留此前通过校验的内容及原文。",
+                coverage_note="仅保留中断前已核验的要点和引用。" if accepted else "",
             )
             yield emit(
                 AnswerFailedV2,
@@ -1004,10 +1180,9 @@ class QAService:
     ) -> AsyncIterator[AnswerEvent | AnswerEventV2]:
         """One grounded answer. ``retrieval_question`` may be a rewritten query.
 
-        The pinned ``call.generation.question`` remains the record of what was
-        asked (event identity, prompt, final answer); only retrieval and the
-        evidence-sufficiency check may use the rewritten string. Otherwise a
-        pure anaphoric question ("它呢?") could never find its evidence.
+        The pinned question remains the public answer and event identity. A
+        conversation rewrite supplies a resolved question for retrieval and
+        grounding against the current evidence.
         """
         if self.organized_answers:
             async for event in self._organized_answer_call(
@@ -1131,6 +1306,7 @@ class QAService:
                 call.generation.question,
                 hits,
                 generator_binding.budget_tokens or 4096,
+                resolved_question=retrieval_question,
             )
             generation = call.generation.model_copy(update={"prompt": prompt})
             grounded = GroundedGenerator(generator=self._generator)

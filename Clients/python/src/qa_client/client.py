@@ -86,6 +86,7 @@ class Client:
         headers: Mapping[str, str] | None = None,
         content: bytes | None = None,
         timeout: httpx.Timeout | float | None = None,
+        raw_text: bool = False,
     ) -> Any:
         request_options = {"timeout": timeout} if timeout is not None else {}
         response = self._http.request(
@@ -95,7 +96,7 @@ class Client:
         request_id = response.headers.get("X-Request-ID")
         if response.status_code >= 400:
             raise QAError.from_response(response.status_code, _json_or_none(response), request_id)
-        return _json_or_none(response)
+        return response.text if raw_text else _json_or_none(response)
 
     def _get(self, path: str, **kwargs: Any) -> Any:
         return self._request("GET", path, **kwargs)
@@ -305,6 +306,38 @@ class Client:
 
     def get_citation(self, answer_id: str, citation_id: str) -> dict[str, Any]:
         return self._get(f"/v1/answers/{answer_id}/citations/{citation_id}")
+
+    def get_citation_markdown(self, answer_id: str, citation_id: str) -> str:
+        """Full fixed-revision Markdown for one authorized citation."""
+        return self._request(
+            "GET",
+            f"/v1/answers/{answer_id}/citations/{citation_id}/document",
+            params={"format": "markdown"},
+            raw_text=True,
+        )
+
+    def citation_document_url(
+        self, answer_id: str, citation_id: str, *, markdown: bool = False
+    ) -> str:
+        """Canonical absolute URL; never includes a credential."""
+        path = f"/v1/answers/{answer_id}/citations/{citation_id}/document"
+        if markdown:
+            path += "?format=markdown"
+        return str(self._http.base_url).rstrip("/") + path
+
+    def get_document_preview(
+        self, document_id: str, revision_id: str
+    ) -> dict[str, Any]:
+        return self._get(
+            f"/v1/documents/{document_id}/preview",
+            params={"revision_id": revision_id},
+        )
+
+    def document_reading_url(self, document_id: str, revision_id: str) -> str:
+        return (
+            str(self._http.base_url).rstrip("/")
+            + f"/v1/documents/{document_id}/read?revision_id={revision_id}"
+        )
 
     def get_history(self, session_id: str) -> list[dict[str, Any]]:
         return self._get(f"/v1/sessions/{session_id}/history")

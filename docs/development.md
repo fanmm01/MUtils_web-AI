@@ -37,9 +37,10 @@ P1 阶段没有数据库。P2 `SQLiteStore` 已实现：构造/导入不建库�
 
 ## 5. 解析与 OCR
 
-- `KBManagement/src/kb_management/parsers.py` 已解析 `.md/.txt/.docx/.xls/.xlsx/.pdf` 并保留结构定位；旧 `.doc` 需要已安装的受控 LibreOffice 转换器，未配置时明确报告 `CONVERSION_UNAVAILABLE`，不能以能力声明代替实测。
-- OCR 执行尚未配置；无文本层的扫描 PDF 返回 `OCR_REQUIRED` / `OCR_UNAVAILABLE`，不返回空成功。`scripts/check_environment.py` 只报告 `soffice`、`tesseract` 等候选，不启动外部程序。
-- 损坏、加密、不支持或超限文件给逐文件诊断；哪些格式在当前机器真实跑通过，以 P2 复核报告和测试夹具为准。
+- 支持 `.md`、`.txt`、`.docx`、`.xls`、`.xlsx` 和文本型 PDF。Markdown 与 TXT 按扩展名保留行号，支持 UTF-8、GB18030 和带 BOM 的 UTF-16、UTF-32。
+- 旧版 `.doc` 由 worker 调用 PATH 上的 LibreOffice 转换。每次转换使用独立的临时配置目录，转换后的段落和表格用于定位。缺少转换器时报告 `CONVERSION_UNAVAILABLE`。 [LibreOffice 下载](https://www.libreoffice.org/download/download-libreoffice/)
+- 扫描 PDF 需要 worker 的 PATH 上有 Tesseract，并设置 `QA_OCR_LANGUAGE`。例如 `eng` 用于英语，`chi_sim+eng` 用于简体中文和英语。用 `tesseract --list-langs` 查看已安装语言。OCR 处理无文本层的页面并保留原 PDF 页码，包含原生文本的页面直接提取。 [Tesseract 安装与语言包](https://tesseract-ocr.github.io/tessdoc/Installation.html)
+- 纯扫描 PDF 在 OCR 关闭时报告 `OCR_REQUIRED`，缺少工具或语言数据时报告 `OCR_UNAVAILABLE`，识别不到文本时报告 `OCR_NO_TEXT`。混合 PDF 的原生文本可继续导入，修订诊断会记录 OCR 问题。工具探测脚本只检查 PATH。
 
 ## 6. 运行与验证
 
@@ -97,12 +98,14 @@ npm run test:e2e  # 当前固定临时端口，同一时刻只跑一个实例
 | `QA_ALLOWED_ORIGINS` | 空 | 逗号分隔；为空时禁用 CORS |
 | `QA_RUNTIME_TARGETS` | 空 | JSON 数组，服务端 allow-list；只含 `target_id`/`kind`/`display_name` |
 | `QA_RUNTIME_ENDPOINTS` | 空 | JSON 对象，`target_id` → 私有端点；只允许 allow-list 内的 Ollama target，本地 target 必须 loopback |
-| `QA_SOURCE_ROOTS` | 空 | JSON 对象，`root_id` → 绝对路径；导入只由服务端扫描，客户端不提交路径 |
+| `QA_SOURCE_ROOTS` | 空 | JSON 对象，`root_id` → 绝对路径；客户端可筛选来源目录内的相对文件路径 |
 | `QA_CHUNK_TARGET_TOKENS` / `QA_CHUNK_OVERLAP_TOKENS` | 空 | 分块参数；**无隐式默认**，须由真实语料分析确定 |
+| `QA_KEYWORD_PROFILE` | `zh-bm25-context-v2` | 新建快照的 Markdown 段落使用所属标题作为关键词和向量索引的上下文。旧快照按已保存的索引配置读取。 |
 | `QA_VECTOR_DIMENSION` | 空 | 设置后才启用向量索引；留空为纯关键词快照 |
 | `QA_VECTOR_NORMALIZED` / `QA_VECTOR_PREPROCESSING` | `true` / `none` | 与嵌入模型文档一致 |
 | `QA_VECTOR_TRUNCATION_POLICY` / `QA_VECTOR_TRUNCATION_TOKENS` | `reject` / 空 | `truncate` 必须同时给 token 上限 |
-| `QA_UPLOAD_MAX_BYTES` | 209715200（200 MiB） | 单文件上传上限；与解析器上限保持同一口径 |
+| `QA_UPLOAD_MAX_BYTES` | 209715200（200 MiB） | 单文件上传和解析上限 |
+| `QA_OCR_LANGUAGE` | 空 | 启用 PDF OCR 的 Tesseract 语言，多个语言用 `+` 连接 |
 | `QA_MAX_CANDIDATE_KBS` / `QA_MAX_SELECTED_KBS` / `QA_PROBE_TIMEOUT_MS` | 20 / 3 / 1500 | 选库限额 |
 
 `.env.example` 只有占位，不含凭据。
@@ -123,10 +126,10 @@ npm run test:e2e  # 当前固定临时端口，同一时刻只跑一个实例
 1. 配置环境：`QA_MODE=operational`、`QA_DATA_DIR`、`QA_CHUNK_TARGET_TOKENS` 与 `QA_CHUNK_OVERLAP_TOKENS`（无隐式默认，须由真实语料分析确定）。
 2. 显式迁移（导入/启动都不会建库）：`uv run python -m qa_service.migrate --target head`。
 3. 启动 API：`uv run qa-api`；后台导入：`uv run qa-worker`（或 `--once` 单轮）。
-4. 本地目录来源：`QA_SOURCE_ROOTS` 只允许服务端授权 `root_id`；同源 `source_id` 使用 `kind=local_root` + `root_id`，导入时服务端自行扫描，客户端不提交路径。
+4. 本地目录来源由服务端按 `QA_SOURCE_ROOTS` 中授权的 `root_id` 扫描。`qa content import-preview` 和 `qa content import` 均可重复传入 `--path`，例如 `--path manual.docx --path reports/sheet.xlsx`。确认时沿用预览的路径和 `--preview-hash`。省略 `--path` 即扫描全目录。
 5. 上传来源：`kind=upload`；客户端 `PUT /v1/uploads/{batch}/files?relative_path=...` 的字节必须与清单摘要、大小一致，`complete` 只在全部匹配时返回 `complete=true`。
 6. 预览与确认：`POST /v1/kbs/{kb}/imports/preview` 得到 `preview_hash`，再 `POST /v1/kbs/{kb}/imports`；预览后文件变化返回 409。
 7. 版本：导入任务成功后产生 `ready` 快照，`POST /v1/versions/{id}/publish`（或 `/v1/kbs/{id}/publish`）以 `expected_active_version_id` 比较交换；失败或冲突不切换活动版本；`rollback` 同样基于已校验的旧快照。
 8. 任务事件：`GET /v1/jobs/{id}/events` 目前返回持久化 JSON 事件（同样的 `seq` 可重放）；SSE 流式在 P3。
 
-尚未验收：`.doc` 转换需要本机 LibreOffice；扫描 PDF 的 OCR 尚未配置（分别返回 `CONVERSION_UNAVAILABLE` / `OCR_REQUIRED` / `OCR_UNAVAILABLE`，不会当空成功）。A2 核心关键词检索和选库可在后端端口直接运行，但外部检索/选库/问答 HTTP 路由仍为 501，模型/向量/真实问答属于 P3。
+P2 阶段的 A2 核心关键词检索和选库可在后端端口直接运行，当时外部检索、选库和问答 HTTP 路由仍为 501。模型、向量和真实问答属于 P3。

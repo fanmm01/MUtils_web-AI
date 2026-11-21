@@ -5,9 +5,24 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
+from uuid import uuid4
 
 from qa_contracts.answers import DraftFragment, GenerationRequest
+from qa_contracts.errors import TransientProviderError
 from qa_contracts.models import BindingOwner, CallResult, ModelCall, RoleBinding
+
+_RETRY_DELAYS = (0.25, 0.75)
+_MAX_RETRY_AFTER = 5.0
+
+
+def provider_retry_delay(error: TransientProviderError, retries_done: int) -> float | None:
+    if retries_done >= len(_RETRY_DELAYS):
+        return None
+    delay = error.retry_after or 0.0
+    if delay > _MAX_RETRY_AFTER:
+        return None
+    return max(_RETRY_DELAYS[retries_done], delay)
 
 
 class OutputLimitExceeded(ValueError):
@@ -38,6 +53,52 @@ class ModelCallRunner:
                 pass
 
     async def stream(
+        self,
+        request: GenerationRequest,
+        binding: RoleBinding,
+        *,
+        stream: Callable | None = None,
+        buffered: bool = False,
+    ) -> AsyncIterator[DraftFragment]:
+        """Replay transient failures only while an attempt's output is private."""
+        retries = 0
+        while True:
+            pending: list[DraftFragment] = []
+            emitted = False
+            try:
+                async with aclosing(self._stream_once(request, binding, stream=stream)) as attempt:
+                    async for fragment in attempt:
+                        if buffered:
+                            pending.append(fragment)
+                        else:
+                            emitted = True
+                            yield fragment
+            except OutputLimitExceeded:
+                for fragment in pending:
+                    yield fragment
+                raise
+            except TransientProviderError as error:
+                delay = provider_retry_delay(error, retries)
+                if emitted or delay is None:
+                    raise
+                retries += 1
+                await self.record(
+                    request.answer_id,
+                    "provider.retry",
+                    call_id=request.generation_id,
+                    attempt=request.attempt,
+                    details={
+                        "stage": request.stage, "retry": retries, "delay_ms": int(delay * 1000),
+                    },
+                )
+                await asyncio.sleep(delay)
+                request = request.model_copy(update={"generation_id": f"generation_{uuid4().hex}"})
+            else:
+                for fragment in pending:
+                    yield fragment
+                return
+
+    async def _stream_once(
         self,
         request: GenerationRequest,
         binding: RoleBinding,
@@ -114,7 +175,10 @@ class ModelCallRunner:
                 call_id=call_id,
                 outcome="failed",
                 attempt=request.attempt,
-                details={"reason_code": reason},
+                details={
+                    "reason_code": error.code.value if isinstance(error, TransientProviderError)
+                    else reason,
+                },
                 payload={
                     "exception_class": type(error).__name__,
                     "error_message": str(error)[:600],
@@ -159,6 +223,6 @@ class ModelCallRunner:
         self, request: GenerationRequest, binding: RoleBinding, *, stream: Callable | None = None
     ) -> str:
         parts = []
-        async for fragment in self.stream(request, binding, stream=stream):
+        async for fragment in self.stream(request, binding, stream=stream, buffered=True):
             parts.append(fragment.text)
         return "".join(parts)

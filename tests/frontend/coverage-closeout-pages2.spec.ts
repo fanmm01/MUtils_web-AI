@@ -137,7 +137,7 @@ test("issues: a retest answer already terminal is rendered without opening a str
   const stream = vi.spyOn(fake.client, "stream");
   byText<HTMLButtonElement>(workspace, "button", "复测原问题").click();
   await vi.waitFor(() => expect(workspace.textContent).toContain("复测结果：refused"));
-  await vi.waitFor(() => expect(workspace.textContent).toContain("不能视为补充内容已验证"));
+  expect(byText<HTMLButtonElement>(workspace, "button", "确认补库已验证").disabled).toBe(true);
   expect(stream).not.toHaveBeenCalled();
 });
 

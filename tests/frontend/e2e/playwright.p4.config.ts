@@ -3,8 +3,8 @@
  *
  * The harness (p4-widget-serve.mjs) starts a throwaway qa-api + qa-worker on a
  * fresh data directory, serves each site over its own HTTPS origin, and runs a
- * deterministic local Ollama protocol stand-in. The stand-in exercises the real
- * HTTP/SSE protocol end to end; it is NOT live model quality evidence.
+ * deterministic local Ollama protocol stand-in by default. QA_P4_LIVE=1 runs
+ * the course script and code-mount demos against installed Ollama models.
  *
  * Ports are separate from the admin suite so both may run at once:
  *   API 28765, API TLS 28766, site A 28767, site B 28768, stand-in 28769.
@@ -16,6 +16,9 @@ import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const channel = process.env.QA_P4_BROWSER_CHANNEL ?? "msedge";
+const item7Live = process.env.QA_ITEM7_LIVE === "1";
+const adminPort = process.env.QA_ITEM7_ADMIN_PORT ?? "24180";
+const apiPort = process.env.QA_P4_API_PORT ?? "28765";
 
 /**
  * OpenSSL is not on the Windows system PATH by default (Git for Windows ships it
@@ -36,7 +39,8 @@ const openssl = findOpenssl();
 
 export default defineConfig({
   testDir: ".",
-  testMatch: "p4-widget-hosts.e2e.ts",
+  testMatch: item7Live ? "item7-live.e2e.ts"
+    : process.env.QA_P4_LIVE === "1" ? "item4-live.e2e.ts" : "p4-widget-hosts.e2e.ts",
   outputDir: "./test-results-p4",
   fullyParallel: false,
   workers: 1,
@@ -61,5 +65,13 @@ export default defineConfig({
       stdout: "pipe",
       stderr: "pipe",
     },
+    ...(item7Live ? [{
+      command: `node scripts/run-bin.mjs vite vite --port ${adminPort} --strictPort`,
+      cwd: `${repo}WebUI`,
+      url: `http://127.0.0.1:${adminPort}/`,
+      env: { QA_API_TARGET: `http://127.0.0.1:${apiPort}` },
+      reuseExistingServer: false,
+      timeout: 120_000,
+    }] : []),
   ],
 });

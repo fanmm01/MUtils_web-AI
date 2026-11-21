@@ -184,6 +184,8 @@ export interface components {
              * @default null
              */
             trace_id?: string | null;
+            /** Unanswered Facets */
+            unanswered_facets?: string[];
             /** Used Kb Ids */
             used_kb_ids?: string[];
         };
@@ -733,8 +735,8 @@ export interface components {
          * ModelIdentity
          * @description An exact tag is an alias; only a resolved digest pins model bytes.
          *
-         *     An adapter must compare this identity with a fresh runtime observation before
-         *     every call. A mutable tag alone cannot promise reproducible results.
+         *     Local model calls check a fresh runtime observation. A configured remote
+         *     deployment can pin the endpoint and alias, leaving model bytes unresolved.
          */
         AnswerEventV2_ModelIdentity: {
             /**
@@ -991,6 +993,11 @@ export interface components {
             document_title?: string;
             /** Evidence Id */
             evidence_id: string;
+            /**
+             * Expanded From Chunk Id
+             * @default null
+             */
+            expanded_from_chunk_id?: string | null;
             /**
              * Kb Name
              * @default

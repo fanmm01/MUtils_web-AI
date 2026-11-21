@@ -78,6 +78,8 @@ python scripts/run.py status     # 只读：API/readyz、端口归属、Ollama�
 
 问答默认使用“候选选择 → 有据整理 → 失败项反馈修正一次”的流程。每个整理要点保留引用，网页在引用数字下方直接显示对应原文；底部的全部检索原文默认折叠。`partial` 表示只保留已验证的部分要点，`source_only` 表示没有通过的 AI 整理、仅提供可信来源，不能视为问题已解决。CLI 的 `ask` 同样输出整理与原文，`--json` 保留完整结构。
 
+引用位置现为可点击的阅读链接：网页悬停显示该引用附近的上下文（默认上 4 行、下 8 行），点击在新标签页打开该答案固定修订的 Markdown 阅读页并自动定位到引用正文。WebUI“内容”页的文档列表标题也复用同一能力，固定到列表所示的修订。CLI 的 `ask` 会随每条原文显示有界上下文与 HTML/Markdown 全文地址；`--full-source` 才下载完整 Markdown，可用 `--source-output DIR` 保存。`--json` 默认仍输出原始 DTO，显式 `--include-context` 才附加引用上下文。其他 AI agent 应直接读取引用详情 JSON 或 `GET .../document?format=markdown` 的 `text/markdown`，不要解析 HTML 或终端排版。
+
 详细排查使用 `up --debug`（独立 `api --debug` / `worker --debug` 也可）：日志位置在启动时打印，摘要位于 `<QA_DATA_DIR>/logs/launches/<launch_id>/`，提示词、原始输出和纠错诊断保存在 `logs/traces/<launch_id>/<answer_id>/`。普通启动不保存完整内容；开关仅对本次启动有效，不修改 `.env`。凭据和模型隐藏思维不会记录。
 
 本机按答案查询：`python scripts/answer_trace.py <answer_id> --data-dir var`。默认只输出元数据 JSON；需要本地已保存的脱敏提示词/输出时显式加 `--include-payload`，可用重定向导出。该命令以只读方式打开数据库，不会启动服务、迁移或开启 debug。
@@ -85,6 +87,10 @@ python scripts/run.py status     # 只读：API/readyz、端口归属、Ollama�
 资源有限时可设置 `QA_GENERATION_CONTEXT_TOKENS=2048` 限制模型窗口；默认 8192。窗口过小会减少传给模型的候选，未进入模型的原文仍可查看。`QA_RETRIEVAL_FETCH_K=30` 是每库每通道召回量，`QA_CANDIDATE_POOL_K=10` 是最终候选上限，`QA_ANSWER_MAX_POINTS=8` 是整理要点上限；这些是起始配置，需用真实语料评测。需要复现旧逐字摘录路径时设置 `QA_ORGANIZED_ANSWERS=false`。
 
 完整设计和实施记录见[小模型 RAG 调整方案](docs/小模型RAG问答可用性调整方案与实施计划.md)。
+
+### 使用第三方模型生成回答
+
+在服务端配置 OpenAI-compatible 网关，在管理端「模型」页发现模型后新建「按配置」推理配置，把外接模型绑定到「生成」角色。试问页和插件可选择该配置，嵌入网页时也可直接预选。搭配关键词检索时，可用 `python scripts/run.py up --no-ollama` 启动，无需安装本地模型。 [外接模型配置](docs/models.md#外接-openai-compatible-生成模型) · [插件挂载](WebWidget/README.md#推理配置与验收)
 
 ### 高级：分步启动（需自行导出 runtime 配置）
 

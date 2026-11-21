@@ -19,6 +19,11 @@ from qa_contracts.knowledge import Chunk, SearchScope
 from qa_contracts.models import EmbeddingProfile
 from qa_contracts.operations import AccessScope
 from qa_contracts.ports import RevisionEvidenceReader, VectorIndexBatch
+from qa_contracts.retrieval_text import (
+    CONTEXTUAL_KEYWORD_PROFILE,
+    indexed_passages,
+    passage_search_text,
+)
 from qa_contracts.selection import PinnedKBTarget, ResolvedScope
 
 # Keep hyphenated identifiers whole (e.g. ERR-404) while deriving adjacent
@@ -69,11 +74,12 @@ class BM25Index:
             raise ValueError("one keyword index must contain one KB and version")
         if len({chunk.chunk_id for chunk in chunks}) != len(chunks):
             raise ValueError("duplicate chunk IDs in keyword index")
+        passages = indexed_passages(chunks) if profile == CONTEXTUAL_KEYWORD_PROFILE else chunks
         payload = {
             "kb_id": chunks[0].kb_id,
             "version_id": chunks[0].version_id,
             "profile": profile,
-            "chunks": [chunk.model_dump(mode="json") for chunk in chunks],
+            "chunks": [chunk.model_dump(mode="json") for chunk in passages],
         }
         return self._store_payload(payload)
 
@@ -153,7 +159,11 @@ class BM25Index:
                 terms.add(word)
         if not terms:
             return []
-        counts = [Counter(self._tokenizer.tokenize(chunk.text)) for chunk in chunks]
+        if scope.keyword_profile == CONTEXTUAL_KEYWORD_PROFILE:
+            texts = [passage_search_text(chunk) for chunk in chunks]
+        else:
+            texts = [chunk.text for chunk in chunks]
+        counts = [Counter(self._tokenizer.tokenize(text)) for text in texts]
         lengths = [sum(row.values()) for row in counts]
         avg_length = sum(lengths) / len(chunks) or 1.0
         document_frequency = Counter(term for row in counts for term in row)

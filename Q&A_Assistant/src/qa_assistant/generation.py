@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
 from qa_contracts.answers import (
     DraftFragment,
@@ -198,7 +199,16 @@ def _unfence(raw: str) -> str:
     return value
 
 
-def parse_selection(raw: str, allowed: set[int]) -> tuple[list[int], list[ValidationIssue]]:
+@dataclass(frozen=True)
+class SelectedQuote:
+    ref: int
+    target: str
+    quote: str
+
+
+def parse_selection(
+    raw: str, allowed: set[int],
+) -> tuple[list[int], list[SelectedQuote], list[ValidationIssue]]:
     """Accept an unambiguous selection only; [] is a successful decision."""
     try:
         value = json.loads(_unfence(raw))
@@ -207,20 +217,33 @@ def parse_selection(raw: str, allowed: set[int]) -> tuple[list[int], list[Valida
     selected = value.get("selected") if isinstance(value, dict) else value
     if (
         not isinstance(selected, list)
-        or (isinstance(value, dict) and set(value) != {"selected"})
+        or (isinstance(value, dict) and set(value) - {"selected", "evidence"})
         or any(type(ref) is not int or ref not in allowed for ref in selected)
     ):
-        return [], [
+        return [], [], [
             ValidationIssue(
                 reason_code="selector_format_invalid",
                 field_path="selected",
-                message="selected必须是允许编号组成的整数数组；可以为空数组。请只返回selected字段。",
+                message="selected必须是允许编号组成的整数数组；可以为空数组。",
                 actual=raw[:600],
                 required=json.dumps(sorted(allowed)),
                 offending_text=raw[:600],
             )
         ]
-    return list(dict.fromkeys(selected)), []
+    rows = value.get("evidence", []) if isinstance(value, dict) else []
+    if not isinstance(rows, list) or len(rows) > 12 or any(
+        not isinstance(row, dict)
+        or set(row) != {"ref", "target", "quote"}
+        or type(row["ref"]) is not int or row["ref"] not in selected
+        or not isinstance(row["target"], str) or not 1 <= len(row["target"].strip()) <= 120
+        or not isinstance(row["quote"], str) or not 1 <= len(row["quote"].strip()) <= 300
+        for row in rows
+    ):
+        return [], [], [ValidationIssue(
+            reason_code="selector_evidence_invalid", field_path="evidence",
+            message="证据必须包含已选编号、问题原词和候选中的原文片段。",
+        )]
+    return list(dict.fromkeys(selected)), [SelectedQuote(**row) for row in rows], []
 
 
 def parse_points(

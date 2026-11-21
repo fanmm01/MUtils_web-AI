@@ -23,7 +23,7 @@ export default defineConfig({
   // (playwright.p4.config.ts); collecting them here would make `npm run
   // test:e2e` fail on ports this config never starts.
   testMatch: "*.e2e.ts",
-  testIgnore: "p4-widget-hosts.e2e.ts",
+  testIgnore: ["p4-widget-hosts.e2e.ts", "item4-live.e2e.ts", "item7-live.e2e.ts"],
   outputDir: "./test-results",
   fullyParallel: false,
   workers: 1,

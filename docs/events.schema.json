@@ -340,6 +340,13 @@
             "default": null,
             "title": "Trace Id"
           },
+          "unanswered_facets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unanswered Facets",
+            "type": "array"
+          },
           "used_kb_ids": {
             "items": {
               "maxLength": 256,
@@ -1795,7 +1802,7 @@
       },
       "ModelIdentity": {
         "additionalProperties": false,
-        "description": "An exact tag is an alias; only a resolved digest pins model bytes.\n\nAn adapter must compare this identity with a fresh runtime observation before\nevery call. A mutable tag alone cannot promise reproducible results.",
+        "description": "An exact tag is an alias; only a resolved digest pins model bytes.\n\nLocal model calls check a fresh runtime observation. A configured remote\ndeployment can pin the endpoint and alias, leaving model bytes unresolved.",
         "properties": {
           "digest": {
             "anyOf": [
@@ -2388,6 +2395,20 @@
             "minLength": 1,
             "title": "Evidence Id",
             "type": "string"
+          },
+          "expanded_from_chunk_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expanded From Chunk Id"
           },
           "kb_name": {
             "default": "",

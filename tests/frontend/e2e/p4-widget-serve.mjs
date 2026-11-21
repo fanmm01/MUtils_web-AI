@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -7,6 +8,9 @@ import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
+const item7Live = process.env.QA_ITEM7_LIVE === "1";
+const live = item7Live || process.env.QA_P4_LIVE === "1";
+const targetId = live ? "ollama" : "p4-widget-protocol";
 const ports = {
   api: Number(process.env.QA_P4_API_PORT ?? "28765"),
   apiTls: Number(process.env.QA_P4_API_TLS_PORT ?? "28766"),
@@ -40,9 +44,14 @@ const env = {
   QA_CHUNK_OVERLAP_TOKENS: "20",
   QA_ALLOWED_ORIGINS: origins.join(","),
   QA_RUNTIME_TARGETS: JSON.stringify([
-    { target_id: "p4-widget-protocol", kind: "ollama", display_name: "P4 E2E protocol stand-in" },
+    { target_id: targetId, kind: "ollama", display_name: live ? "Local Ollama" : "P4 E2E protocol stand-in" },
   ]),
-  QA_RUNTIME_ENDPOINTS: JSON.stringify({ "p4-widget-protocol": `http://127.0.0.1:${ports.ollama}` }),
+  QA_RUNTIME_ENDPOINTS: JSON.stringify({ [targetId]: `http://127.0.0.1:${live ? 11434 : ports.ollama}` }),
+  ...(live ? {
+    QA_VECTOR_DIMENSION: "1024",
+    QA_GENERATION_CONTEXT_TOKENS: "4096",
+    QA_RETRIEVAL_MODE: "fusion",
+  } : {}),
   PYTHONUTF8: "1",
   PYTHONPATH: process.env.PYTHONPATH ? `${sourceRoots};${process.env.PYTHONPATH}` : sourceRoots,
 };
@@ -66,10 +75,10 @@ function listen(server, port) {
   });
 }
 
-async function apiJson(path, method = "GET", body) {
+async function apiJson(path, method = "GET", body, headers = {}) {
   const response = await fetch(`http://127.0.0.1:${ports.api}${path}`, {
     method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
+    headers: body === undefined ? headers : { "content-type": "application/json", ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const payload = response.status === 204 ? null : await response.json();
@@ -86,6 +95,60 @@ async function waitForApi() {
     await new Promise((resolveWait) => setTimeout(resolveWait, 150));
   }
   throw new Error("qa-api did not become ready within 30 seconds");
+}
+
+async function createImportedPublishedKb(name, title, relativePath, text) {
+  const kb = await apiJson("/v1/kbs", "POST", { name, description: "Isolated P4 widget browser fixture" });
+  const source = await apiJson(`/v1/kbs/${encodeURIComponent(kb.kb_id)}/sources`, "POST", {
+    source_id: `src_p4_${kb.kb_id}`,
+    kb_id: kb.kb_id,
+    kind: "upload",
+    display_name: "P4 fixture upload",
+    revision: "r1",
+  });
+  const bytes = Buffer.from(text, "utf8");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const manifest = {
+    source_id: source.source_id,
+    files: [{ relative_path: relativePath, digest, size: bytes.length }],
+  };
+  const batch = await apiJson("/v1/uploads", "POST", manifest);
+  const uploaded = await fetch(
+    `http://127.0.0.1:${ports.api}/v1/uploads/${encodeURIComponent(batch.batch_id)}/files`
+    + `?relative_path=${encodeURIComponent(relativePath)}`,
+    { method: "PUT", body: bytes, headers: { "content-type": "application/octet-stream" } },
+  );
+  if (!uploaded.ok) throw new Error(`upload PUT failed: ${uploaded.status}`);
+  await apiJson(`/v1/uploads/${encodeURIComponent(batch.batch_id)}/complete`, "POST");
+  const preview = await apiJson(`/v1/kbs/${encodeURIComponent(kb.kb_id)}/imports/preview`, "POST", {
+    kb_id: kb.kb_id,
+    source_id: source.source_id,
+  });
+  const receipt = await apiJson(`/v1/kbs/${encodeURIComponent(kb.kb_id)}/imports`, "POST", {
+    kb_id: kb.kb_id,
+    source_id: source.source_id,
+    expected_preview_hash: preview.preview_hash,
+  }, { "Idempotency-Key": `p4-fixture-${kb.kb_id}` });
+  if (receipt.job_id) {
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const job = await apiJson(`/v1/jobs/${encodeURIComponent(receipt.job_id)}`);
+      if (job.state === "succeeded") break;
+      if (job.state === "failed") throw new Error("fixture import job failed");
+      if (Date.now() > deadline) throw new Error("fixture import job timed out");
+      await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+    }
+  }
+  const current = await apiJson(`/v1/kbs/${encodeURIComponent(kb.kb_id)}`);
+  if (!current.active_version_id) {
+    const versions = await apiJson(`/v1/kbs/${encodeURIComponent(kb.kb_id)}/versions`);
+    const versionId = versions.at(-1)?.version_id;
+    if (!versionId) throw new Error(`no ready version created for ${name}`);
+    await apiJson(`/v1/versions/${encodeURIComponent(versionId)}/publish`, "POST", {
+      expected_active_version_id: null,
+    });
+  }
+  return kb.kb_id;
 }
 
 async function createPublishedKb(name, title, text) {
@@ -192,7 +255,6 @@ async function start() {
   }
 
   const digest = `sha256:${"a".repeat(64)}`;
-  const model = "p4-widget-protocol:fixture";
   const standIn = createHttpServer(async (request, response) => {
     const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     if (request.method === "GET" && pathname === "/api/version") {
@@ -222,10 +284,13 @@ async function start() {
       if (body.format?.properties?.points) {
         const marker = "DATA_JSON:";
         const data = JSON.parse(prompt.slice(prompt.lastIndexOf(marker) + marker.length));
-        const evidence = data.evidence?.[0];
+        const manifest = data.evidence?.find((item) => item.text.includes("verifying the release manifest"));
+        const evidence = manifest ?? data.evidence?.[0];
         const result = { points: evidence ? [{ text: evidence.text, citation_ids: [String(evidence.ref)] }] : [] };
         response.writeHead(200, { "content-type": "application/x-ndjson" });
-        response.end(`${JSON.stringify({ response: JSON.stringify(result), done: false })}\n${JSON.stringify({ response: "", done: true })}\n`);
+        response.write(`${JSON.stringify({ response: JSON.stringify(result), done: false })}\n`);
+        if (manifest) await new Promise((resolveWait) => setTimeout(resolveWait, 1500));
+        response.end(`${JSON.stringify({ response: "", done: true })}\n`);
         return;
       }
       const marker = "PINNED_CONTEXT_JSON:";
@@ -247,7 +312,7 @@ async function start() {
     }
     response.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "unknown Ollama protocol path" }));
   });
-  await listen(standIn, ports.ollama);
+  if (!live) await listen(standIn, ports.ollama);
 
   run(python, ["-m", "qa_service.migrate"]);
   const api = spawn(python, ["-m", "qa_service"], { cwd: repo, env, stdio: "inherit" });
@@ -264,26 +329,68 @@ async function start() {
   }
   await waitForApi();
 
-  await apiJson("/v1/models/discovery", "POST", { target_ids: ["p4-widget-protocol"] });
-  // This fixture's runtime reports one model identity; the public scorer now
-  // requires an explicit reranker binding. That role is served by the real
-  // deterministic local adapter (no model-backed verification is fabricated).
+  await apiJson("/v1/models/discovery", "POST", { target_ids: [targetId] });
+  const catalog = (await apiJson("/v1/models")).items;
+  const identity = (tag) => {
+    const item = catalog.find((entry) => entry.exact_tag === tag && entry.runtime_target_id === targetId);
+    if (!item) throw new Error(`Missing ${tag} on ${targetId}`);
+    const { model_id, exact_tag, digest, identity_status, runtime_target_id } = item;
+    return { model_id, exact_tag, digest, identity_status, runtime_target_id };
+  };
+  const generator = identity(live ? "qwen3:8b" : "fixture");
+  const roleNames = ["generator", "support_checker", "token_counter", live ? "rewriter" : "reranker"];
   const profile = await apiJson("/v1/inference-profiles", "POST", {
-    roles: Object.fromEntries(["generator", "support_checker", "token_counter", "reranker"].map((role) => [role, {
-      model_id: model,
-      exact_tag: "fixture",
-      digest,
-      identity_status: "resolved",
-      runtime_target_id: "p4-widget-protocol",
-    }])),
+    roles: {
+      ...Object.fromEntries(roleNames.map((role) => [role, generator])),
+      ...(live ? { embedder: identity("bge-m3:latest") } : {}),
+    },
     policy_default: "local_only",
+    rewriter_enabled: live,
   });
-  if (!profile.profile_id) throw new Error("protocol-test profile was not created");
+  if (!profile.profile_id) throw new Error("browser test profile was not created");
 
-  await createPublishedKb(
+  if (item7Live) {
+    const holdout = JSON.parse(readFileSync(join(repo, "docs/course/evidence/item5_holdout.json"), "utf8"));
+    await createImportedPublishedKb("远苔步道验收", "远苔步道公告", "trail.md", holdout.corpus["trail.md"]);
+  } else if (live) {
+    const fileName = "01_乐理基础.md";
+    await createImportedPublishedKb(
+      "课程乐理验收", "乐理基础", fileName,
+      readFileSync(join(repo, "初始语料库", "music", fileName), "utf8"),
+    );
+  } else {
+    await seedProtocolFixtures();
+  }
+
+  const tls = {
+    cert: readFileSync(certFile),
+    key: readFileSync(keyFile),
+  };
+  await serveHosts(tls);
+}
+
+async function seedProtocolFixtures() {
+  await createImportedPublishedKb(
     "Northstar deployment",
     "Northstar deployment runbook",
-    "Northstar deployment begins by verifying the release manifest before starting rollout.",
+    "runbooks/northstar-deployment.md",
+    [
+      "# Northstar deployment",
+      "",
+      "This long runbook records the deployment procedure in several sections.",
+      "",
+      "## Preparation",
+      "",
+      "Confirm the release ticket and the maintenance window before touching production.",
+      "",
+      "## Verification",
+      "",
+      "Northstar deployment begins by verifying the release manifest before starting rollout.",
+      "",
+      "## Rollback",
+      "",
+      "If verification fails, stop and preserve the diagnostic bundle for review.",
+    ].join("\n"),
   );
   await createPublishedKb(
     "Fieldnotes recovery",
@@ -292,11 +399,9 @@ async function start() {
   );
 
   seedIssues();
+}
 
-  const tls = {
-    cert: readFileSync(certFile),
-    key: readFileSync(keyFile),
-  };
+async function serveHosts(tls) {
   const proxy = createHttpsServer(tls, (request, response) => {
     const upstream = httpRequest({
       hostname: "127.0.0.1",
@@ -322,6 +427,7 @@ async function start() {
       const pathname = decodeURIComponent(new URL(request.url ?? "/", "https://127.0.0.1").pathname);
       let file;
       if (pathname === "/") file = join(root, "index.html");
+      else if (pathname === "/auto.html" && siteName === "widget-site-a") file = join(root, "auto.html");
       else if (pathname === "/qa-widget.iife.js") file = widgetBundle;
       else if (["/site.css", "/site.js"].includes(pathname)) file = join(root, pathname.slice(1));
       else {
@@ -334,7 +440,7 @@ async function start() {
         return;
       }
       let content = readFileSync(file);
-      if (pathname === "/") {
+      if (file.endsWith(".html")) {
         content = Buffer.from(content.toString("utf8").replaceAll("__QA_API_BASE__", apiOrigin));
       }
       const contentType = file.endsWith(".html") ? "text/html; charset=utf-8"
@@ -352,7 +458,7 @@ async function start() {
     await listen(site, port);
   }
 
-  console.log(`P4 widget protocol E2E ready: ${origins.join(" and ")}; API ${apiOrigin}`);
+  console.log(`P4 widget ${live ? "live" : "protocol"} E2E ready: ${origins.join(" and ")}; API ${apiOrigin}`);
   await listen(createHttpServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/plain" }).end("ok");
   }), ports.health);

@@ -338,11 +338,16 @@ def service_env(args: argparse.Namespace) -> dict[str, str]:
                 )
                 version = probe_ollama(url)
                 if version is None:
-                    say(
-                        f"[env] no Ollama answered at {url}; model routes will report 503. "
-                        "Next: start Ollama (`ollama serve`), pass --ollama-url, "
-                        "set QA_RUNTIME_TARGETS/QA_RUNTIME_ENDPOINTS, or use --no-ollama."
-                    )
+                    if env.get("QA_EXTERNAL_MODEL_ENDPOINT", "").strip():
+                        say(
+                            f"[env] no Ollama answered at {url}; external generation is configured."
+                        )
+                    else:
+                        say(
+                            f"[env] no Ollama answered at {url}; model routes will report 503. "
+                            "Next: start Ollama (`ollama serve`), pass --ollama-url, "
+                            "set QA_RUNTIME_TARGETS/QA_RUNTIME_ENDPOINTS, or use --no-ollama."
+                        )
                 else:
                     env["QA_RUNTIME_TARGETS"] = json.dumps(
                         [

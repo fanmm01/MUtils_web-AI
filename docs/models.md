@@ -1,6 +1,33 @@
 # 模型管理说明
 
-P1 只冻结模型相关的契约、路由与占位；没有发现、安装、验证或推理行为。本文说明已冻结的语义与后续实现边界。
+## 外接 OpenAI-compatible 生成模型
+
+在服务端设置 `QA_EXTERNAL_MODEL_ENDPOINT` 和 `QA_EXTERNAL_MODEL_API_KEY`。端点接受根地址或以 `/v1` 结尾的地址。可用 `QA_EXTERNAL_MODEL_TAG` 将发现结果和问答限制到单个模型标签。默认问答策略为 `local_only`，使用外接模型时选择 `configured`。
+
+1. 以 `QA_MODE=operational` 启动服务。在管理端「模型」页点击「检测运行时」，或运行 `qa models discover --target openai-compatible`。网关需提供 `/v1/models` 和支持 SSE 的 `/v1/chat/completions`。
+2. 新建推理配置，例如 `cloud-answer`，选择「按配置」，在「生成」角色选外接模型。关键词知识库只需配置生成角色。使用本地向量或融合检索时，为该配置选择与已发布快照匹配的本地嵌入模型。外接配置未绑定支持检查模型时，服务端使用本地规则校验可引用的原文。
+3. 在 Widget 或管理端试问页选择「按配置」和 `cloud-answer`。使用 CLI 时运行 `qa ask "你的问题" --auto --inference-profile cloud-answer --inference-policy configured`。网页可在挂载时预选该配置。 [插件挂载参数](../WebWidget/README.md#推理配置与验收)
+
+有据整理默认请求 `json_schema`。如果网关支持 JSON 模式，可设置 `QA_EXTERNAL_MODEL_RESPONSE_FORMAT=json_object`。服务端继续校验输出和引用。 [Chat Completions JSON 模式](https://developers.openai.com/api/docs/guides/structured-outputs#json-mode)
+
+仅使用第三方生成模型时，将 `QA_RUNTIME_TARGETS` 和 `QA_RUNTIME_ENDPOINTS` 留空，使用 `python scripts/run.py up --no-ollama` 启动。发布关键词知识库时，将 `QA_VECTOR_DIMENSION` 留空。需要用关键词检索查询已有向量快照时，可设置 `QA_RETRIEVAL_MODE=keyword`。
+
+外接请求会把本轮问题和候选原文发送到所配置的端点。凭据来自服务端进程环境。目录记录网关和模型标签的部署标识，权重摘要保持未解析。
+
+将 `$qaModelFile` 设为本机配置文件路径。下面的 PowerShell 示例读取该文件的 `base_url`、`key`、`model` 三项设置。
+
+```powershell
+$qaRemote = @{}
+Get-Content -LiteralPath $qaModelFile | ForEach-Object {
+    $qaName, $qaValue = $_ -split ':', 2
+    if ($qaValue) { $qaRemote[$qaName.Trim()] = $qaValue.Trim() }
+}
+$env:QA_EXTERNAL_MODEL_ENDPOINT = $qaRemote['base_url']
+$env:QA_EXTERNAL_MODEL_TAG = $qaRemote['model']
+$env:QA_EXTERNAL_MODEL_API_KEY = $qaRemote['key']
+try { .\.venv\Scripts\python.exe scripts/run.py up }
+finally { Remove-Item -LiteralPath Env:QA_EXTERNAL_MODEL_API_KEY }
+```
 
 ## 1. 角色与运行位置
 
@@ -16,7 +43,7 @@ P1 只冻结模型相关的契约、路由与占位；没有发现、安装、�
 
 ## 2. 发现（Discovery）
 
-- 只能对服务端 allow-list（`QA_RUNTIME_TARGETS`）中的 `target_id` 发起：`POST /v1/models/discovery` 的请求体只接受 `target_ids`。
+- `POST /v1/models/discovery` 只接受已配置的 `target_ids`。本地目标来自 `QA_RUNTIME_TARGETS`，已配置的外接目标 ID 为 `openai-compatible`。
 - 请求中不得携带 URL、路径、令牌；DTO `extra="forbid"` 会拒绝这些字段。
 - P1 不探测任何运行时；`/v1/models/capabilities` 返回静态 scaffold 状态。
 - 状态区分：`installed`、`running`、`downloaded`、`loaded`、`verified_roles` 相互独立；未知就是未知，不推断。

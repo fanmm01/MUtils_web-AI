@@ -25,6 +25,7 @@ import type {
   CreateSession,
   DiscoveryReport,
   DocumentDetail,
+  DocumentReadingPreview,
   ErrorDetail,
   Feedback,
   FeedbackInput,
@@ -241,6 +242,17 @@ export interface Client {
   getAnswer(answerId: Id, options?: RequestOptions): Promise<Answer>;
   cancelAnswer(answerId: Id, options?: RequestOptions): Promise<Answer>;
   getCitation(answerId: Id, citationId: Id, options?: RequestOptions): Promise<CitationDetail>;
+  /** Synchronous canonical reader URL; no credential ever enters the URL. */
+  getCitationDocumentUrl(answerId: Id, citationId: Id): string;
+  /** Full fixed-revision Markdown URL for agents and the CLI. */
+  getCitationMarkdownUrl(answerId: Id, citationId: Id): string;
+  getDocumentPreview(
+    documentId: Id,
+    revisionId: Id,
+    options?: RequestOptions,
+  ): Promise<DocumentReadingPreview>;
+  /** Synchronous reader URL pinned to the exact revision the list showed. */
+  getDocumentReadingUrl(documentId: Id, revisionId: Id): string;
 
   submitFeedback(answerId: Id, body: FeedbackInput, options?: RequestOptions): Promise<Feedback>;
   listIssues(query?: OperationQuery<"get", "/v1/issues">, options?: RequestOptions): Promise<Issue[]>;
@@ -586,6 +598,25 @@ export function createClient(options: ClientOptions): Client {
         path: { answer_id: answerId, citation_id: citationId },
         options: o,
       }),
+    getCitationDocumentUrl: (answerId, citationId) =>
+      apiUrl(
+        `/v1/answers/${encodeURIComponent(answerId)}/citations/${encodeURIComponent(citationId)}/document`,
+      ).toString() + "#citation",
+    getCitationMarkdownUrl: (answerId, citationId) =>
+      apiUrl(
+        `/v1/answers/${encodeURIComponent(answerId)}/citations/${encodeURIComponent(citationId)}/document`,
+      ).toString() + "?format=markdown",
+    getDocumentPreview: (documentId, revisionId, o) =>
+      op("get", "/v1/documents/{document_id}/preview", {
+        path: { document_id: documentId },
+        query: { revision_id: revisionId },
+        options: o,
+      }),
+    getDocumentReadingUrl: (documentId, revisionId) => {
+      const url = apiUrl(`/v1/documents/${encodeURIComponent(documentId)}/read`);
+      url.searchParams.set("revision_id", revisionId);
+      return url.toString() + "#document-start";
+    },
 
     submitFeedback: (answerId, body, o) =>
       op("post", "/v1/answers/{answer_id}/feedback", {

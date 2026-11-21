@@ -136,6 +136,14 @@ class ProviderUnavailable(APIError):
         self.reason = reason
 
 
+class TransientProviderError(ProviderUnavailable):
+    """A temporary runtime failure with an optional upstream retry delay."""
+
+    def __init__(self, reason: str, *, retry_after: float | None = None) -> None:
+        super().__init__(reason)
+        self.retry_after = retry_after
+
+
 class EvidenceInsufficient(APIError):
     code = ErrorCode.EVIDENCE_INSUFFICIENT
 

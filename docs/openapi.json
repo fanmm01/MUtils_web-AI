@@ -230,6 +230,13 @@
             ],
             "title": "Trace Id"
           },
+          "unanswered_facets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unanswered Facets",
+            "type": "array"
+          },
           "used_kb_ids": {
             "items": {
               "maxLength": 256,
@@ -727,6 +734,39 @@
           "citation": {
             "$ref": "#/components/schemas/Citation"
           },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CitationReadingContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "document_markdown_path": {
+            "default": "",
+            "title": "Document Markdown Path",
+            "type": "string"
+          },
+          "document_path": {
+            "default": "",
+            "title": "Document Path",
+            "type": "string"
+          },
           "document_title": {
             "title": "Document Title",
             "type": "string"
@@ -742,6 +782,103 @@
           "document_title"
         ],
         "title": "CitationDetail",
+        "type": "object"
+      },
+      "CitationReadingContext": {
+        "additionalProperties": false,
+        "description": "Reader-safe excerpt around a verified citation.\n\n``status`` never claims a precise location that the stored projection cannot\nprove. ``unavailable`` and ``ambiguous`` still carry the verified quote so a\nreader can inspect the evidence without a fabricated line number.",
+        "properties": {
+          "basis": {
+            "default": "",
+            "title": "Basis",
+            "type": "string"
+          },
+          "cited_ranges": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Cited Ranges",
+            "type": "array"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "projection_version": {
+            "default": "reading-v1",
+            "title": "Projection Version",
+            "type": "string"
+          },
+          "quoted": {
+            "default": "",
+            "title": "Quoted",
+            "type": "string"
+          },
+          "reading_format": {
+            "default": "unavailable",
+            "enum": [
+              "markdown",
+              "text",
+              "qa",
+              "unavailable"
+            ],
+            "title": "Reading Format",
+            "type": "string"
+          },
+          "status": {
+            "default": "unavailable",
+            "enum": [
+              "mapped",
+              "ambiguous",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total_lines": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Lines",
+            "type": "integer"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/ReadingContextWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "title": "CitationReadingContext",
         "type": "object"
       },
       "ContentKind": {
@@ -943,6 +1080,61 @@
           "revision"
         ],
         "title": "DocumentDetail",
+        "type": "object"
+      },
+      "DocumentReadingPreview": {
+        "additionalProperties": false,
+        "description": "Bounded preview for a document-list entry at an explicit revision.",
+        "properties": {
+          "context": {
+            "$ref": "#/components/schemas/CitationReadingContext"
+          },
+          "document_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Document Id",
+            "type": "string"
+          },
+          "document_path": {
+            "title": "Document Path",
+            "type": "string"
+          },
+          "document_title": {
+            "title": "Document Title",
+            "type": "string"
+          },
+          "kb_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Kb Id",
+            "type": "string"
+          },
+          "kb_name": {
+            "default": "",
+            "title": "Kb Name",
+            "type": "string"
+          },
+          "revision_digest": {
+            "title": "Revision Digest",
+            "type": "string"
+          },
+          "revision_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_id",
+          "revision_id",
+          "revision_digest",
+          "kb_id",
+          "document_title",
+          "context",
+          "document_path"
+        ],
+        "title": "DocumentReadingPreview",
         "type": "object"
       },
       "EffectiveInference": {
@@ -1330,6 +1522,7 @@
         "enum": [
           "user_dislike",
           "refused_answer",
+          "unanswered_answer",
           "manual_report"
         ],
         "title": "FeedbackSource",
@@ -2240,6 +2433,11 @@
             "title": "Question",
             "type": "string"
           },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
           "resolution_note": {
             "default": "",
             "title": "Resolution Note",
@@ -2307,6 +2505,11 @@
           "status": {
             "$ref": "#/components/schemas/IssueStatus",
             "default": "open"
+          },
+          "supplement_verified": {
+            "default": false,
+            "title": "Supplement Verified",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2382,6 +2585,11 @@
             "default": "resolved",
             "title": "Status",
             "type": "string"
+          },
+          "verify_supplement": {
+            "default": false,
+            "title": "Verify Supplement",
+            "type": "boolean"
           }
         },
         "title": "IssueResolution",
@@ -3183,7 +3391,7 @@
       },
       "ModelIdentity": {
         "additionalProperties": false,
-        "description": "An exact tag is an alias; only a resolved digest pins model bytes.\n\nAn adapter must compare this identity with a fresh runtime observation before\nevery call. A mutable tag alone cannot promise reproducible results.",
+        "description": "An exact tag is an alias; only a resolved digest pins model bytes.\n\nLocal model calls check a fresh runtime observation. A configured remote\ndeployment can pin the endpoint and alias, leaving model bytes unresolved.",
         "properties": {
           "digest": {
             "anyOf": [
@@ -3870,6 +4078,78 @@
         "title": "Readiness",
         "type": "object"
       },
+      "ReadingContextLine": {
+        "additionalProperties": false,
+        "description": "One line of the server-owned reading projection, not the raw file line.",
+        "properties": {
+          "cited": {
+            "default": false,
+            "title": "Cited",
+            "type": "boolean"
+          },
+          "line": {
+            "minimum": 1.0,
+            "title": "Line",
+            "type": "integer"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line"
+        ],
+        "title": "ReadingContextLine",
+        "type": "object"
+      },
+      "ReadingContextWindow": {
+        "additionalProperties": false,
+        "description": "A bounded window around one citation range in the reading projection.",
+        "properties": {
+          "cited_ranges": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Cited Ranges",
+            "type": "array"
+          },
+          "end_line": {
+            "minimum": 1.0,
+            "title": "End Line",
+            "type": "integer"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ReadingContextLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "start_line": {
+            "minimum": 1.0,
+            "title": "Start Line",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start_line",
+          "end_line"
+        ],
+        "title": "ReadingContextWindow",
+        "type": "object"
+      },
       "ResolveImportConflicts": {
         "additionalProperties": false,
         "properties": {
@@ -4393,7 +4673,8 @@
         "enum": [
           "ollama",
           "lm_studio",
-          "llama_cpp"
+          "llama_cpp",
+          "openai_compatible"
         ],
         "title": "RuntimeKind",
         "type": "string"
@@ -5045,6 +5326,19 @@
             "minLength": 1,
             "title": "Evidence Id",
             "type": "string"
+          },
+          "expanded_from_chunk_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expanded From Chunk Id"
           },
           "kb_name": {
             "default": "",
@@ -6322,6 +6616,156 @@
         ]
       }
     },
+    "/v1/answers/{answer_id}/citations/{citation_id}/document": {
+      "get": {
+        "description": "Read-only full document for one authorized citation.\n\n``format=html`` is the human reader page; ``format=markdown`` is the exact\nsame projection as ``text/markdown`` for agents and the CLI. Authorization\nand the pinned revision come from the same path as the citation detail.",
+        "operationId": "citation_document_v1_answers__answer_id__citations__citation_id__document_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "answer_id",
+            "required": true,
+            "schema": {
+              "title": "Answer Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "citation_id",
+            "required": true,
+            "schema": {
+              "title": "Citation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "html",
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Citation Document",
+        "tags": [
+          "answers"
+        ]
+      }
+    },
     "/v1/answers/{answer_id}/events": {
       "get": {
         "operationId": "answer_events_v1_answers__answer_id__events_get",
@@ -7282,6 +7726,290 @@
           }
         },
         "summary": "Update Document",
+        "tags": [
+          "content"
+        ]
+      }
+    },
+    "/v1/documents/{document_id}/preview": {
+      "get": {
+        "description": "Bounded reading preview for the revision the document list showed.",
+        "operationId": "preview_document_v1_documents__document_id__preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "title": "Document Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentReadingPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Preview Document",
+        "tags": [
+          "content"
+        ]
+      }
+    },
+    "/v1/documents/{document_id}/read": {
+      "get": {
+        "description": "Read-only Markdown HTML for the exact revision named by the list.",
+        "operationId": "read_document_v1_documents__document_id__read_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "title": "Document Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Read Document",
         "tags": [
           "content"
         ]

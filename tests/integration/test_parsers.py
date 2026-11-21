@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import io
+import subprocess
 
 import pytest
+from pypdf import PdfWriter
+from tests.course_format_fixtures import add_text_page
 
 from kb_management.parsers import (
     OCRAdapter,
@@ -79,9 +82,8 @@ async def test_xlsx_keeps_sheet_and_cell_range() -> None:
     assert "host\t127.0.0.1" in parsed.blocks[0].text
 
 
-async def test_pdf_uses_real_page_numbers() -> None:
-    from pypdf import PdfWriter
-
+async def test_pdf_requires_explicit_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: None)
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     writer.add_blank_page(width=200, height=200)
@@ -97,6 +99,39 @@ async def test_pdf_uses_real_page_numbers() -> None:
             "pdf", io.BytesIO(buffer.getvalue()), ParseOptions(ocr_enabled=True)
         )
     assert excinfo.value.code == "OCR_UNAVAILABLE"
+
+
+async def test_ocr_only_renders_missing_pages_and_preserves_page_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    add_text_page(writer, "native text")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    calls: list[list[str]] = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[1] == "--list-langs":
+            return subprocess.CompletedProcess(args, 0, stdout=b"Languages:\neng\nchi_sim\n")
+        assert kwargs["input"].startswith(b"P5\n")
+        return subprocess.CompletedProcess(args, 0, stdout="识别文字\n".encode())
+
+    monkeypatch.setattr("shutil.which", lambda name: name)
+    monkeypatch.setattr("subprocess.run", run)
+    registry = ParserRegistry(
+        default_options=ParseOptions(ocr_enabled=True, ocr_language="chi_sim+eng")
+    )
+    parsed = await registry.parse("pdf", io.BytesIO(buffer.getvalue()))
+    assert [(block.locator.page, block.text) for block in parsed.blocks] == [
+        (1, "识别文字"), (2, "native text"),
+    ]
+    assert not parsed.needs_ocr
+    assert calls == [
+        ["tesseract", "--list-langs"],
+        ["tesseract", "stdin", "stdout", "-l", "chi_sim+eng"],
+    ]
 
 
 async def test_corrupt_files_report_specific_codes() -> None:
@@ -119,7 +154,10 @@ async def test_size_limit_is_enforced() -> None:
     assert excinfo.value.code == "FILE_TOO_LARGE"
 
 
-def test_capabilities_report_missing_tools_without_claiming_success() -> None:
+def test_capabilities_report_missing_tools_without_claiming_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: None)
     capabilities = {item.kind: item for item in _registry().capabilities()}
     assert capabilities["md"].available
     assert capabilities["docx"].available
@@ -127,7 +165,10 @@ def test_capabilities_report_missing_tools_without_claiming_success() -> None:
     assert capabilities["ocr"].available is False
 
 
-def test_ocr_adapter_refuses_instead_of_returning_empty_blocks() -> None:
+def test_ocr_adapter_refuses_instead_of_returning_empty_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: None)
     with pytest.raises(ParseFailure) as excinfo:
         _run(OCRAdapter().extract(io.BytesIO(b"x"), ParseOptions()))
     assert excinfo.value.code == "OCR_UNAVAILABLE"

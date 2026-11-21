@@ -45,11 +45,20 @@ def _answer(**patch) -> dict:
 
 
 class AnswerClient:
-    def __init__(self, payload: dict, answers: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        payload: dict,
+        answers: list[dict] | None = None,
+        *,
+        contexts: dict | None = None,
+        markdown: str | None = None,
+    ) -> None:
         self.payload = payload
         self.answers = list(answers or [])
         self.asked: list[tuple[tuple, dict]] = []
         self.polled: list[str] = []
+        self.contexts = contexts or {}
+        self.markdown = markdown
 
     def ask(self, *args, **kwargs):
         self.asked.append((args, kwargs))
@@ -59,11 +68,103 @@ class AnswerClient:
         self.polled.append(answer_id)
         return self.answers.pop(0) if self.answers else {"status": "pending"}
 
+    def get_citation(self, answer_id, citation_id):
+        return self.contexts.get(citation_id, {"context": None})
+
+    def get_citation_markdown(self, answer_id, citation_id):
+        return self.markdown or ""
+
+    def citation_document_url(self, answer_id, citation_id, *, markdown=False):
+        base = f"http://127.0.0.1:8000/v1/answers/{answer_id}/citations/{citation_id}/document"
+        return base + ("?format=markdown" if markdown else "#citation")
+
 
 def _handle() -> dict:
     return {"answer_id": "a1", "session_id": "s1", "status": "pending",
             "poll_url": "/v1/answers/a1", "events_url": "/v1/answers/a1/events",
             "retry_after_ms": 100}
+
+
+def test_readable_refusal_explains_conflicting_evidence(monkeypatch):
+    client = AnswerClient({
+        "answer": _answer(
+            status="refused", text="", answer_mode=None, answer_points=[],
+            source_evidence=[], citations=[], coverage_note="",
+            refusal_reason="conflicting_evidence",
+        ),
+    })
+    monkeypatch.setattr(cli, "_client", lambda _: client)
+    result = runner.invoke(cli.app, ["ask", "什么时候开放？"])
+    assert result.exit_code == 0, result.output
+    assert "当前资料存在冲突" in result.output
+    assert "conflicting_evidence" not in result.output
+    assert "额外候选原文" not in result.output
+
+
+def test_readable_provider_failure_explains_retry_and_json_keeps_code(monkeypatch):
+    client = AnswerClient({"answer": _answer(
+        status="failed", error_code="PROVIDER_UNAVAILABLE", text="", answer_mode=None,
+        answer_points=[], source_evidence=[], citations=[], coverage_note=None,
+    )})
+    monkeypatch.setattr(cli, "_client", lambda _: client)
+    result = runner.invoke(cli.app, ["ask", "什么时候开放？"])
+    assert result.exit_code == 0 and "请稍后重试" in result.output
+    assert "PROVIDER_UNAVAILABLE" not in result.output
+    machine = runner.invoke(cli.app, ["--json", "ask", "什么时候开放？"])
+    assert json.loads(machine.output)["answer"]["error_code"] == "PROVIDER_UNAVAILABLE"
+
+
+def test_readable_ask_shows_reading_context_and_pinned_links(monkeypatch, tmp_path) -> None:
+    context = {
+        "status": "mapped",
+        "basis": "fixed-revision-normalized-text",
+        "windows": [
+            {
+                "start_line": 1,
+                "end_line": 2,
+                "cited_ranges": [[1, 1]],
+                "lines": [
+                    {"line": 1, "text": "办理需要15个工作日。", "cited": True},
+                    {"line": 2, "text": "下一行", "cited": False},
+                ],
+            }
+        ],
+        "cited_ranges": [[1, 1]],
+        "document_path": "/v1/answers/a1/citations/citation_1/document",
+        "document_markdown_path": "/v1/answers/a1/citations/citation_1/document?format=markdown",
+    }
+    client = AnswerClient(
+        {"answer": _answer(), "handle": None},
+        contexts={
+            "citation_1": {
+                "context": context,
+                "document_path": "/v1/answers/a1/citations/citation_1/document",
+                "document_markdown_path": (
+                    "/v1/answers/a1/citations/citation_1/document?format=markdown"
+                ),
+            }
+        },
+        markdown="# 办理说明\n\n办理需要15个工作日。\n",
+    )
+    monkeypatch.setattr(cli, "_client", lambda ctx: client)
+    result = runner.invoke(cli.app, ["ask", "多久？"])
+    assert result.exit_code == 0, result.output
+    base = "http://127.0.0.1:8000/v1/answers/a1/citations/citation_1/document"
+    assert f"全文阅读：{base}" in result.output
+    assert f"Markdown：{base}?format=markdown" in result.output
+    assert "token" not in result.output.lower()
+    assert "# 办理说明" not in result.output
+
+    full = runner.invoke(cli.app, ["ask", "多久？", "--full-source"])
+    assert full.exit_code == 0, full.output
+    assert "# 办理说明" in full.output
+
+    saved = runner.invoke(
+        cli.app,
+        ["ask", "多久？", "--full-source", "--source-output", str(tmp_path)],
+    )
+    assert saved.exit_code == 0, saved.output
+    assert (tmp_path / "rev_1.md").read_text(encoding="utf-8") == client.markdown
 
 
 def test_readable_ask_has_point_markers_full_originals_and_adoption(monkeypatch) -> None:

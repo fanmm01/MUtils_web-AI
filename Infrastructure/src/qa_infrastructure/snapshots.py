@@ -13,10 +13,11 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
-from qa_contracts.answers import CitationMetadata
+from qa_contracts.answers import CitationMetadata, Hit
 from qa_contracts.base import ID
 from qa_contracts.errors import Conflict, NotFound, ResourceGone
 from qa_contracts.knowledge import Chunk, Revision, SearchScope, Snapshot, SnapshotState
@@ -279,6 +280,62 @@ class PublishedSnapshotReader:
         await self._require_files(snapshot)
         return snapshot
 
+    async def load_document_revision_chunks(
+        self, revision_id: ID, access: AccessScope
+    ) -> tuple[Revision, list[Chunk]]:
+        """Read one explicit content revision and its chunks, if published.
+
+        This is the content-management reader for a document list entry. It
+        accepts an exact revision that belongs to a published snapshot; it never
+        resolves ``latest`` and never reads the current source file. An
+        unpublished revision (only stored in the database, not in a sealed
+        snapshot) is returned without chunks so the caller can still render its
+        deterministic normalized text.
+        """
+        self._require_wired()
+        row = await self._store.fetchone(
+            "SELECT documents.kb_id, revisions.document_id FROM revisions"
+            " JOIN documents ON revisions.document_id = documents.document_id"
+            " WHERE revisions.revision_id = ?",
+            (revision_id,),
+        )
+        if row is None:
+            raise NotFound("revision")
+        kb_id = row["kb_id"]
+        document_id = row["document_id"]
+        self._authorize(kb_id, access)
+        for snapshot in await self._snapshots.list(kb_id):
+            if snapshot.state != SnapshotState.PUBLISHED:
+                continue
+            if snapshot.document_revisions.get(document_id) != revision_id:
+                continue
+            await self._require_files(snapshot)
+            try:
+                revision = await self._files.load_revision(
+                    kb_id, snapshot.version_id, revision_id
+                )
+                all_chunks = await self._files.load_all_chunks(
+                    kb_id, snapshot.version_id
+                )
+                return revision, [
+                    chunk for chunk in all_chunks if chunk.revision_id == revision_id
+                ]
+            except NotFound:
+                continue
+        # No sealed published snapshot owns this exact revision. The SQLite
+        # revision is the same immutable payload; content management already
+        # exposes it through GET /v1/documents, so returning it here does not
+        # widen authorization. It carries no chunks, hence no precise location.
+        revision_row = await self._store.fetchone(
+            "SELECT * FROM revisions WHERE revision_id = ? AND document_id = ?",
+            (revision_id, document_id),
+        )
+        if revision_row is None:
+            raise NotFound("revision")
+        from .repositories import _revision as _revision_from_row
+
+        return _revision_from_row(revision_row), []
+
     async def resolve_many(
         self, targets: list[KBTarget], access: AccessScope
     ) -> ResolvedScope:
@@ -395,6 +452,57 @@ class PublishedRevisionEvidenceReader:
     def __init__(self, snapshots: PublishedSnapshotReader) -> None:
         self._snapshots = snapshots
 
+    async def load_markdown_neighbors(
+        self, anchors: list[Hit], scope: ResolvedScope, access: AccessScope
+    ) -> dict[ID, list[Chunk]]:
+        groups: dict[tuple[ID, ID], list[Hit]] = {}
+        for hit in anchors[:3]:
+            locator = hit.locator
+            if locator and locator.kind == "markdown_lines" and locator.heading:
+                groups.setdefault((hit.kb_id, hit.version_id), []).append(hit)
+        targets = {(target.kb_id, target.version_id) for target in scope.targets}
+        result: dict[ID, list[Chunk]] = {}
+        for (kb_id, version_id), hits in groups.items():
+            if (kb_id, version_id) not in targets:
+                raise ResourceGone("evidence anchor outside the pinned snapshot")
+            await self._snapshots.resolve(kb_id, version_id, access)
+            rows = await self._snapshots._files.load_all_chunks(kb_id, version_id)
+            wanted = {hit.revision_id for hit in hits}
+            by_revision: dict[ID, list[Chunk]] = {revision: [] for revision in wanted}
+            for row in rows:
+                if row.revision_id in wanted:
+                    by_revision[row.revision_id].append(row)
+            for revision_rows in by_revision.values():
+                revision_rows.sort(key=lambda row: row.ordinal)
+            for hit in hits:
+                chunks = by_revision[hit.revision_id]
+                index = next(
+                    (idx for idx, chunk in enumerate(chunks) if chunk.chunk_id == hit.chunk_id),
+                    None,
+                )
+                if index is None:
+                    raise ResourceGone("pinned evidence anchor")
+                anchor = chunks[index]
+                neighbors = []
+                for candidate in chunks[index + 1 : index + 3]:
+                    if (
+                        candidate.locator.kind != "markdown_lines"
+                        or candidate.locator.heading != anchor.locator.heading
+                        or _markdown_heading(candidate)
+                    ):
+                        break
+                    neighbors.append(candidate)
+                if (
+                    len(neighbors) < 2
+                    and index
+                    and not _markdown_heading(anchor)
+                    and chunks[index - 1].locator.kind == "markdown_lines"
+                    and chunks[index - 1].locator.heading == anchor.locator.heading
+                ):
+                    neighbors.insert(0, chunks[index - 1])
+                result[hit.chunk_id] = neighbors
+        return result
+
     async def load_chunks(
         self, chunk_ids: list[ID], scope: ResolvedScope, access: AccessScope
     ) -> list[Chunk]:
@@ -484,6 +592,59 @@ class PublishedRevisionEvidenceReader:
             raise ResourceGone("historical citation metadata")
         return metadata
 
+    async def load_reading(
+        self, revision_id: ID, scope: ResolvedScope, access: AccessScope
+    ):
+        """Read the pinned revision plus every chunk of it in that snapshot.
+
+        The projection is derived from this frozen revision text. The current
+        source file and the current document body are never consulted.
+        """
+        from kb_management.reading import (
+            build_projection,
+            build_projection_from_text,
+            projection_format,
+        )
+
+        revision, snapshot = await self._load_revision(revision_id, scope, access)
+        chunks = await self._snapshots._files.load_all_chunks(
+            snapshot.kb_id, snapshot.version_id
+        )
+        own = [chunk for chunk in chunks if chunk.revision_id == revision_id]
+        reading = await self._sealed_reading(snapshot, revision)
+        if reading is not None:
+            text, reading_format = reading
+            return revision, build_projection_from_text(
+                revision,
+                own,
+                text=text,
+                reading_format=reading_format or projection_format(revision),
+            )
+        return revision, build_projection(revision, own)
+
+    async def _sealed_reading(self, snapshot: object, revision: Revision) -> tuple[str, str] | None:
+        reader = getattr(self._snapshots._files, "read_sealed_file", None)
+        if reader is None:
+            return None
+        try:
+            raw = await reader(snapshot.kb_id, snapshot.version_id, "reading.json")
+            payload = json.loads(raw.decode("utf-8"))
+        except (NotFound, ResourceGone, ValueError, OSError):
+            return None
+        value = payload.get(revision.revision_id) if isinstance(payload, dict) else None
+        if not isinstance(value, dict):
+            return None
+        if value.get("revision_digest") != revision.digest():
+            raise ResourceGone("historical reading projection")
+        text = value.get("text")
+        if not isinstance(text, str):
+            raise ResourceGone("historical reading projection")
+        return text, str(value.get("reading_format") or "")
+
+
+
+def _markdown_heading(chunk: Chunk) -> bool:
+    return re.match(r"^ {0,3}#{1,6}\s", chunk.text) is not None
 
 
 def _safe(value: str) -> str:

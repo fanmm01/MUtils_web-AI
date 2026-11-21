@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,9 @@ class Transport:
         self.calls = []
         self.empty = False
         self.fail_after_point = False
+        self.abandon_repair = False
+        self.add_invalid_point = False
+        self.followup = {"kind": "standalone", "query": ""}
 
     async def get(self, url):
         if url.endswith("/api/tags"):
@@ -43,21 +47,27 @@ class Transport:
     async def _stream(self, url, body):
         self.calls.append(body)
         prompt = body["prompt"]
-        if "REPAIR_DATA_JSON:" in prompt:
+        if "CURRENT_QUESTION_JSON:" in prompt:
+            response = self.followup
+        elif "REPAIR_DATA_JSON:" in prompt:
             data = json.loads(prompt.split("REPAIR_DATA_JSON:", 1)[1])
             targets = list(dict.fromkeys(issue["point_id"] for issue in data["errors"]))
             response = {
                 "repairs": [
                     {"point_id": target, "text": "办理时间为15个工作日。", "citation_ids": ["1"]}
-                    for target in targets
+                    for target in targets if not self.abandon_repair
                 ],
-                "abandoned": [],
+                "abandoned": targets if self.abandon_repair else [],
             }
         elif '"selected"' in prompt:
             response = {"selected": [] if self.empty else [1]}
         elif self.fail_after_point:
             yield {"response": '{"points":[{"text":"申请需要身份证。","citation_ids":["1"]}'}
             raise ProviderUnavailable("connection interrupted")
+        elif "多少个工作日" in prompt:
+            response = {"points": [{"text": "办理时间为15个工作日。", "citation_ids": ["1"]}]}
+            if self.add_invalid_point:
+                response["points"].append({"text": "办理时间为30个工作日。", "citation_ids": ["1"]})
         else:
             response = {
                 "points": [
@@ -106,13 +116,13 @@ def api(tmp_path: Path):
             "/v1/inference-profiles",
             json={
                 "roles": {
-                    "generator": {
+                    role: {
                         "model_id": "local:small:1",
                         "exact_tag": "small:1",
                         "digest": _DIGEST,
                         "identity_status": "resolved",
                         "runtime_target_id": "local",
-                    }
+                    } for role in ("generator", "rewriter")
                 },
                 "policy_default": "local_only",
             },
@@ -122,12 +132,12 @@ def api(tmp_path: Path):
         yield client, transport, session, kb, data_dir
 
 
-def ask(client, session, kb):
+def ask(client, session, kb, question="办理时间和申请材料是什么？"):
     response = client.post(
         "/v1/ask",
         json={
             "session_id": session["session_id"],
-            "question": "办理时间和申请材料是什么？",
+            "question": question,
             "selection": {"mode": "explicit", "targets": [{"kb_id": kb["kb_id"]}]},
             "wait_seconds": 20,
         },
@@ -179,6 +189,31 @@ def test_source_only_keeps_candidate_detail_and_is_not_pinned_history(api):
     repository = client.app.state.container.conversations
     turns = client.portal.call(repository.list_turns, session["session_id"])
     assert not isinstance(turns[0], PinnedTurn)
+    issues = client.get("/v1/issues").json()
+    assert len(issues) == 1
+    assert issues[0]["answer_id"] == answer["answer_id"]
+    assert issues[0]["source"] == "unanswered_answer"
+    assert issues[0]["reason"] == "source_only"
+    feedback = client.post(
+        f"/v1/answers/{answer['answer_id']}/feedback",
+        json={"rating": "dislike", "idempotency_key": "item7-source-only"},
+    ).json()
+    merged = client.get("/v1/issues").json()
+    assert len(merged) == 1
+    assert merged[0]["issue_id"] == issues[0]["issue_id"]
+    assert merged[0]["feedback_id"] == feedback["feedback_id"]
+    assert merged[0]["source"] == "unanswered_answer"
+    assert merged[0]["reason"] == "source_only"
+
+
+def test_partial_answer_covering_the_question_does_not_open_an_issue(api):
+    client, transport, session, kb, _ = api
+    transport.add_invalid_point = transport.abandon_repair = True
+    answer = ask(client, session, kb, "办理时间是多少个工作日？")
+    assert answer["answer_mode"] == "partial"
+    assert answer["text"] == "办理时间为15个工作日。\n"
+    assert answer["unanswered_facets"] == []
+    assert client.get("/v1/issues").json() == []
 
 
 def test_provider_interruption_preserves_verified_prefix_in_row_and_terminal(api):
@@ -196,6 +231,114 @@ def test_provider_interruption_preserves_verified_prefix_in_row_and_terminal(api
     assert terminal["event"] == "answer.failed"
     assert terminal["data"]["answer"]["text"] == answer["text"]
     assert terminal["data"]["incomplete"]
+
+
+@pytest.mark.parametrize("degradation", ["source_only", "partial", "failed"])
+def test_followup_uses_only_the_question_from_a_degraded_predecessor(api, degradation):
+    client, transport, session, kb, _ = api
+    transport.empty = degradation == "source_only"
+    transport.abandon_repair = degradation == "partial"
+    transport.fail_after_point = degradation == "failed"
+    first = ask(client, session, kb)
+    assert degradation in (first["status"], first["answer_mode"])
+    issues = client.get("/v1/issues").json()
+    if degradation == "partial":
+        assert first["unanswered_facets"] == ["办理时间"]
+        assert len(issues) == 1
+        assert issues[0]["answer_id"] == first["answer_id"]
+        assert issues[0]["reason"] == "unanswered_facets"
+    elif degradation == "failed":
+        assert issues == []
+    transport.empty = transport.fail_after_point = transport.abandon_repair = False
+    transport.followup = {"kind": "resolved", "query": "这个申请的办理时间是多少个工作日？"}
+    answer = ask(client, session, kb, "它的办理时间是多少个工作日？")
+    assert answer["status"] == "completed" and answer["answer_mode"] == "organized"
+    assert answer["text"] == "办理时间为15个工作日。\n"
+    assert answer["question"] == "它的办理时间是多少个工作日？"
+    assert answer["citations"]
+    rewrite = next(call["prompt"] for call in transport.calls if "HISTORY_JSON:" in call["prompt"])
+    history = json.loads(rewrite.split("HISTORY_JSON:", 1)[1].split("\n", 1)[0])
+    assert history == [{"question": first["question"]}]
+
+
+def test_followup_does_not_carry_predecessor_across_active_snapshot_change(api):
+    client, transport, session, kb, _ = api
+    first = ask(client, session, kb)
+    response = client.post(f"/v1/kbs/{kb['kb_id']}/documents", json={
+        "kb_id": kb["kb_id"], "title": "更新说明", "text": "新版本的附注。",
+    })
+    assert response.status_code == 202, response.text
+    assert client.get(f"/v1/kbs/{kb['kb_id']}").json()["active_version_id"] != (
+        first["resolved_scope"]["targets"][0]["version_id"]
+    )
+    followup = ask(client, session, kb, "它的办理时间是多少？")
+    assert followup["status"] == "refused"
+    assert followup["refusal_reason"] == "needs_clarification"
+    assert not any("HISTORY_JSON:" in call["prompt"] for call in transport.calls)
+
+
+def test_concurrent_sessions_keep_followup_context_isolated(api):
+    client, transport, session, kb, _ = api
+    ask(client, session, kb)
+    new = client.post("/v1/sessions", json={"inference": session["inference"]}).json()
+    transport.followup = {"kind": "resolved", "query": "这个申请的办理时间是多少个工作日？"}
+    question = "它的办理时间是多少个工作日？"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(ask, client, session, kb, question)
+        second = pool.submit(ask, client, new, kb, question)
+        assert first.result()["text"] == "办理时间为15个工作日。\n"
+        isolated = second.result()
+    assert isolated["status"] == "refused" and isolated["refusal_reason"] == "needs_clarification"
+    assert not isolated["citations"]
+    assert sum("HISTORY_JSON:" in call["prompt"] for call in transport.calls) == 1
+
+
+def test_citation_detail_serves_pinned_reading_and_full_markdown(api):
+    """The reader and Markdown export come from the answer's fixed snapshot."""
+    client, _, session, kb, _ = api
+    answer = ask(client, session, kb)
+    citation = answer["source_evidence"][0]["citation"]
+    detail = client.get(f"/v1/answers/{answer['answer_id']}/citations/{citation['citation_id']}")
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    context = body["context"]
+    assert context["status"] == "mapped"
+    assert context["cited_ranges"]
+    lines = [
+        line
+        for window in context["windows"]
+        for line in window["lines"]
+    ]
+    assert any(line["cited"] for line in lines)
+    assert any("15个工作日" in line["text"] for line in lines if line["cited"])
+    assert body["document_path"].endswith("/document")
+    assert body["document_markdown_path"].endswith("?format=markdown")
+
+    page = client.get(body["document_path"])
+    assert page.status_code == 200
+    assert page.headers["content-type"].startswith("text/html")
+    assert page.headers["cache-control"] == "private, no-store"
+    assert 'id="citation"' in page.text
+    assert "15个工作日" in page.text
+
+    markdown = client.get(body["document_markdown_path"])
+    assert markdown.status_code == 200
+    assert markdown.headers["content-type"].startswith("text/markdown")
+    assert "15个工作日" in markdown.text
+    assert markdown.headers["cache-control"] == "private, no-store"
+
+
+def test_citation_reader_rejects_unknown_format_and_unknown_citation(api):
+    client, _, session, kb, _ = api
+    answer = ask(client, session, kb)
+    citation = answer["source_evidence"][0]["citation"]
+    base = f"/v1/answers/{answer['answer_id']}/citations/{citation['citation_id']}/document"
+    bad = client.get(base, params={"format": "pdf"})
+    assert bad.status_code == 422
+    missing = client.get(
+        f"/v1/answers/{answer['answer_id']}/citations/not-a-citation/document"
+    )
+    assert missing.status_code == 404
 
 
 def test_cancel_after_executor_lost_restores_verified_events(api):

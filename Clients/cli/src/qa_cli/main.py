@@ -32,6 +32,20 @@ app.add_typer(jobs_app, name="jobs")
 app.add_typer(feedback_app, name="feedback")
 
 State = dict[str, Any]
+REFUSAL_MESSAGES = {
+    "no_evidence": "当前知识库没有足够资料回答这个问题。",
+    "conflicting_evidence": "当前资料存在冲突，请补充适用条件或说明要以哪份资料为准。",
+    "needs_clarification": "请补充你要查询的对象或适用条件。",
+    "unsupported_calculation": "当前只支持由原文验证的一次同单位整数加减。",
+    "insufficient_calculation_evidence": "当前资料缺少可核验的计算数值或条件。",
+}
+FAILURE_MESSAGES = {
+    "PROVIDER_UNAVAILABLE": "模型服务暂时不可用，暂时无法完成回答。请稍后重试。",
+    "MODEL_UNAVAILABLE": "当前配置的模型不可用，请联系管理员检查模型配置。",
+    "MODEL_CAPABILITY_MISSING": "当前配置缺少问答所需的模型能力，请联系管理员。",
+    "MODEL_CHANGED": "模型配置已变化，请重新选择模型后再试。",
+    "INFERENCE_POLICY_VIOLATION": "当前推理策略无法使用所选模型，请检查配置。",
+}
 
 
 def _client(ctx: typer.Context) -> Client:
@@ -100,15 +114,19 @@ def _emit_answer(ctx: typer.Context, payload: dict[str, Any]) -> None:
         elif answer.get("text"):
             typer.echo(f"  {answer['text']}")
         elif answer.get("status") == "refused":
-            typer.echo(f"  无法回答：{answer.get('refusal_reason') or '证据不足'}")
-        else:
+            reason = answer.get("refusal_reason")
+            typer.echo(f"  无法回答：{REFUSAL_MESSAGES.get(reason, reason or '证据不足')}")
+        elif answer.get("status") != "failed":
             typer.echo("  暂无整理内容。")
     if answer.get("coverage_note"):
         typer.echo(f"  覆盖说明：{answer['coverage_note']}")
-    if answer.get("status") in {"failed", "cancelled"}:
-        status = "回答失败" if answer["status"] == "failed" else "回答已取消"
-        detail = f"：{answer['error_code']}" if answer.get("error_code") else ""
-        typer.echo(f"  {status}{'（输出不完整）' if answer.get('incomplete') else ''}{detail}")
+    if answer.get("status") == "failed":
+        message = FAILURE_MESSAGES.get(answer.get("error_code"), "暂时无法完成回答，请稍后重试。")
+        typer.echo(f"  {message}")
+        if answer.get("incomplete"):
+            typer.echo("  输出不完整，已保留中断前核验的内容。")
+    elif answer.get("status") == "cancelled":
+        typer.echo(f"  回答已取消{'（输出不完整）' if answer.get('incomplete') else ''}")
 
     typer.echo("\n检索原文")
     if not sources:
@@ -118,6 +136,7 @@ def _emit_answer(ctx: typer.Context, payload: dict[str, Any]) -> None:
         ]
     if not sources:
         typer.echo("  暂无原文。")
+    client = _client(ctx)
     for source in {source["evidence_id"]: source for source in sources}.values():
         citation = source["citation"]
         title = source.get("document_title") or citation.get("revision_id", "文档")
@@ -141,6 +160,102 @@ def _emit_answer(ctx: typer.Context, payload: dict[str, Any]) -> None:
             typer.echo("    采纳：回答引用")
         for line in citation.get("quote", "").splitlines():
             typer.echo(f"    {line}")
+        _echo_citation_reading(
+            client, answer.get("answer_id", ""), citation,
+            full_source=bool(ctx.obj.get("full_source")),
+            source_output=ctx.obj.get("source_output"),
+        )
+
+
+def _attach_reading_context(client: Client, payload: dict[str, Any]) -> None:
+    answer = payload.get("answer")
+    if not isinstance(answer, dict):
+        return
+    answer_id = answer.get("answer_id")
+    if not answer_id:
+        return
+    sources = answer.get("source_evidence") or [
+        {"citation": citation} for citation in answer.get("citations") or []
+    ]
+    contexts: dict[str, Any] = {}
+    for source in sources:
+        citation = source.get("citation") if isinstance(source, dict) else None
+        if not isinstance(citation, dict):
+            continue
+        citation_id = citation.get("citation_id")
+        if not citation_id or citation_id in contexts:
+            continue
+        getter = getattr(client, "get_citation", None)
+        if getter is None:
+            continue
+        try:
+            contexts[citation_id] = getter(answer_id, citation_id)
+        except QAError:
+            contexts[citation_id] = {"error": "无法读取该引用的上下文"}
+    answer["citation_contexts"] = contexts
+
+
+def _echo_citation_reading(
+    client: Client,
+    answer_id: str,
+    citation: dict[str, Any],
+    *,
+    full_source: bool,
+    source_output: str | None,
+) -> None:
+    citation_id = citation.get("citation_id")
+    if not answer_id or not citation_id:
+        return
+    getter = getattr(client, "get_citation", None)
+    if getter is None:
+        return
+    try:
+        detail = getter(answer_id, citation_id)
+    except (QAError, AttributeError):
+        # Older servers have no reading projection; the verified quote above is
+        # still valid evidence and remains the only available output.
+        return
+    context = detail.get("context") if isinstance(detail, dict) else None
+    if isinstance(context, dict):
+        typer.echo(
+            f"    阅读定位：{context.get('status', 'unavailable')}"
+            f"（{context.get('basis', '')}）"
+        )
+        for window in context.get("windows") or []:
+            for line in window.get("lines") or []:
+                marker = "→" if line.get("cited") else " "
+                typer.echo(
+                    f"    {marker} L{line.get('line', '')}: {line.get('text', '')}"
+                )
+        if context.get("status") != "mapped":
+            message = context.get("message") or "无法精确定位上下文。"
+            typer.echo(f"    {message}")
+    document_path = detail.get("document_path") if isinstance(detail, dict) else None
+    markdown_path = detail.get("document_markdown_path") if isinstance(detail, dict) else None
+    if document_path:
+        typer.echo(f"    全文阅读：{client.citation_document_url(answer_id, citation_id)}")
+    if markdown_path:
+        typer.echo(
+            "    Markdown："
+            f"{client.citation_document_url(answer_id, citation_id, markdown=True)}"
+        )
+    if not full_source:
+        return
+    try:
+        markdown = client.get_citation_markdown(answer_id, citation_id)
+    except QAError as error:
+        typer.echo(f"    完整正文读取失败：{error.code}")
+        return
+    if source_output:
+        target = Path(source_output)
+        target.mkdir(parents=True, exist_ok=True)
+        name = f"{citation.get('revision_id', citation_id)}.md"
+        (target / name).write_text(markdown, encoding="utf-8")
+        typer.echo(f"    完整正文已保存：{target / name}")
+    else:
+        typer.echo("    完整正文：")
+        for line in markdown.splitlines():
+            typer.echo(f"      {line}")
 
 
 def _describe_locator(locator: dict[str, Any] | None) -> str:
@@ -309,6 +424,9 @@ def content_import_preview(
     kb_id: Annotated[str, typer.Option("--kb")],
     source_id: Annotated[str, typer.Option("--source")],
     mirror: Annotated[bool, typer.Option("--mirror")] = False,
+    path: Annotated[
+        list[str] | None, typer.Option("--path", help="source-relative file, repeatable")
+    ] = None,
 ) -> None:
     _emit(
         ctx,
@@ -318,7 +436,7 @@ def content_import_preview(
                 "kb_id": kb_id,
                 "source_id": source_id,
                 "mode": "mirror" if mirror else "merge",
-                "selection": {},
+                "selection": {"relative_paths": path} if path else {},
             },
         ),
     )
@@ -331,6 +449,9 @@ def content_import(
     source_id: Annotated[str, typer.Option("--source")],
     preview_hash: Annotated[str, typer.Option("--preview-hash")],
     mirror: Annotated[bool, typer.Option("--mirror")] = False,
+    path: Annotated[
+        list[str] | None, typer.Option("--path", help="same source-relative files as the preview")
+    ] = None,
 ) -> None:
     _emit(
         ctx,
@@ -340,7 +461,7 @@ def content_import(
                 "kb_id": kb_id,
                 "source_id": source_id,
                 "mode": "mirror" if mirror else "merge",
-                "selection": {},
+                "selection": {"relative_paths": path} if path else {},
                 "expected_preview_hash": preview_hash,
             },
         ),
@@ -454,12 +575,26 @@ def ask(
         float, typer.Option("--follow-seconds", min=0, max=600,
                             help="additional bounded polling; 0 returns the handle immediately")
     ] = 120.0,
+    full_source: Annotated[
+        bool, typer.Option("--full-source", help="fetch and print the full fixed Markdown")
+    ] = False,
+    source_output: Annotated[
+        str | None, typer.Option("--source-output", help="directory for full-source files")
+    ] = None,
+    include_context: Annotated[
+        bool, typer.Option("--include-context", help="add reading context to --json output")
+    ] = False,
 ) -> None:
     selection = _selection(kb, auto, candidate_kb, max_kbs)
     inference = {"profile_id": inference_profile, "policy": inference_policy}
     client = _client(ctx)
+    ctx.obj["full_source"] = full_source
+    ctx.obj["source_output"] = source_output
     payload = client.ask(question, selection, inference, session_id, key, wait_seconds=wait_seconds)
-    _emit_answer(ctx, _follow_answer(client, payload, follow_seconds))
+    result = _follow_answer(client, payload, follow_seconds)
+    if include_context and ctx.obj["json"]:
+        _attach_reading_context(client, result)
+    _emit_answer(ctx, result)
 
 
 @app.command("history")

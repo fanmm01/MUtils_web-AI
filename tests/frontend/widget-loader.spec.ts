@@ -80,6 +80,29 @@ test("auto selection keeps candidate ids and a positive integer max", () => {
   expect(fractional?.getSelection()).toEqual({ mode: "auto" });
 });
 
+test("auto-mount reads the third-party profile and policy from script attributes", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const items = url.pathname === "/v1/inference-profiles" ? [
+      { profile_id: "local", revision: "r1", policy_default: "local_only" },
+      { profile_id: "cloud-answer", revision: "r1", policy_default: "configured" },
+    ] : [];
+    return Response.json({ items });
+  });
+  try {
+    const element = script({
+      apiBase: "http://api.test", inferenceProfile: "cloud-answer", inferencePolicy: "configured", open: "true",
+    });
+    track(autoMount(element));
+    const shadow = document.querySelector("qa-widget")!.shadowRoot!;
+    await vi.waitFor(() => expect(shadow.querySelector<HTMLSelectElement>("select[name=inference_profile]")?.value)
+      .toBe("cloud-answer"));
+    expect(shadow.querySelector<HTMLSelectElement>("select[name=inference_policy]")?.value).toBe("configured");
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 test("the module auto-mounts from document.currentScript when a body exists", async () => {
   vi.resetModules();
   const element = document.createElement("script");

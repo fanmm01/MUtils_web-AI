@@ -45,12 +45,6 @@ async function ask(page: Page, question: string): Promise<void> {
   await input.press("Enter");
 }
 
-async function answerText(page: Page): Promise<string> {
-  const body = page.locator("qa-widget .qa-turn .qa-answer-body").last();
-  await expect(body).toBeVisible();
-  return body.innerText();
-}
-
 for (const [label, url] of [["site A", SITE_A], ["site B", SITE_B]] as const) {
   test(`${label}: cross-origin ask, streaming, citation detail and feedback`, async ({ page }) => {
     const ctx = instrument(page);
@@ -60,10 +54,12 @@ for (const [label, url] of [["site A", SITE_A], ["site B", SITE_B]] as const) {
 
     await ask(page, "How does deployment begin?");
 
-    // Streaming: at least one delta arrives before the terminal turn count.
-    await expect(page.locator("qa-widget .qa-turn")).toHaveCount(1, { timeout: 30_000 });
-    const text = await answerText(page);
-    expect(text.length).toBeGreaterThan(0);
+    // The verified point is visible while the upstream stream is still open.
+    const point = page.locator("qa-widget .qa-answer-point-text").first();
+    await expect(point).toContainText("verifying the release manifest", { timeout: 30_000 });
+    const cancel = page.locator("qa-widget .qa-cancel");
+    await expect(cancel).toBeVisible();
+    await expect(cancel).toBeHidden();
 
     // Answer came from the real API origin, not the site origin.
     await waitForRequest(ctx, /^POST \/v1\/sessions$/);
@@ -76,7 +72,37 @@ for (const [label, url] of [["site A", SITE_A], ["site B", SITE_B]] as const) {
     const overview = page.locator("qa-widget .qa-citation-box").first();
     await expect(overview).not.toHaveAttribute("open", "");
     expect(await original.innerText()).toContain("verifying the release manifest");
+    const originalText = (await original.innerText()).trim();
     await page.screenshot({ path: test.info().outputPath("inline-cited-original.png") });
+
+    // The document metadata is a real link to the pinned reader. Opening it must
+    // land on the cited body (not merely append #citation to the URL).
+    const location = page.locator("qa-widget .qa-point-source .qa-citation-location").first();
+    await expect(location).toHaveAttribute("target", "_blank");
+    await expect(location).toHaveAttribute("rel", /noopener/);
+    const href = await location.getAttribute("href");
+    expect(href).toContain("/document#citation");
+    await location.hover();
+    await expect(page.locator("qa-widget .qa-hover-preview")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator("qa-widget .qa-hover-preview .cited").first()).toBeVisible();
+    const [reader] = await Promise.all([
+      page.waitForEvent("popup"),
+      location.click(),
+    ]);
+    await reader.waitForLoadState("domcontentloaded");
+    expect(reader.url()).toContain("/document#citation");
+    const target = reader.locator("#citation").first();
+    await expect(target).toBeVisible({ timeout: 15_000 });
+    // The reader must show the same verified original as the streamed point.
+    const citedText = (await target.innerText()).trim();
+    expect(originalText.trim()).not.toBe("");
+    expect(citedText).toContain(originalText.replace(/^#+\s*/, "").slice(0, 12));
+    const inViewport = await target.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return box.top < window.innerHeight && box.bottom > 0;
+    });
+    expect(inViewport).toBe(true);
+    await reader.close();
 
     // Details still have a real GET through the public API when the reader opens
     // the optional overview explicitly.

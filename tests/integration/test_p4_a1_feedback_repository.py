@@ -13,10 +13,35 @@ import pytest
 from qa_contracts.errors import Conflict, NotFound
 from qa_contracts.operations import Feedback, FeedbackSource, Issue, IssueQuery, IssueStatus
 from qa_infrastructure.repositories import SQLiteFeedbackRepository
+from qa_infrastructure.sqlite import SQLiteStore
 
 
 async def _repository(store) -> SQLiteFeedbackRepository:
     return SQLiteFeedbackRepository(store)
+
+
+@pytest.mark.asyncio
+async def test_issue_verification_migration_preserves_existing_resolution(tmp_path) -> None:
+    store = SQLiteStore(tmp_path / "old-feedback.sqlite3")
+    await store.migrate("17")
+    await store.open()
+    try:
+        await store.execute(
+            "INSERT INTO issues (issue_id, answer_id, question, status, revision, created_at,"
+            " resolution_note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("issue_old", "answer_old", "q", "resolved", 3, "2026-11-20T00:00:00Z", "reviewed"),
+        )
+    finally:
+        await store.close()
+    await store.migrate()
+    await store.open()
+    try:
+        issue = await SQLiteFeedbackRepository(store).get_issue("issue_old")
+        assert issue.status == IssueStatus.RESOLVED and issue.revision == 3
+        assert issue.resolution_note == "reviewed"
+        assert issue.reason == "" and not issue.supplement_verified
+    finally:
+        await store.close()
 
 
 def test_missing_feedback_replay_and_missing_issue(store) -> None:

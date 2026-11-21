@@ -67,6 +67,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        external = getattr(container.model_runtime, "external", None)
+        if external is not None:
+            await external.close()
         close_container(container)
 
     app = FastAPI(

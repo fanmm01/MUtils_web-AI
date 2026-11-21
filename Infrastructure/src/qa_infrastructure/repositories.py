@@ -20,6 +20,7 @@ from qa_contracts.answers import (
     Answer,
     AnswerTerminal,
     SubmitAnswer,
+    Turn,
     parse_answer_event,
 )
 from qa_contracts.base import ID, Page, utc_now
@@ -1420,6 +1421,21 @@ class SQLiteModelRepository:
                 ),
             )
 
+    async def replace_model_catalog(self, target_id: ID, models: list[ModelRef]) -> None:
+        """Publish one complete set of models advertised by a remote target."""
+        async with self._store.transaction():
+            wanted = {model.model_id for model in models}
+            rows = await self._store.fetchall(
+                "SELECT model_id FROM model_refs WHERE runtime_target_id = ?", (target_id,)
+            )
+            for row in rows:
+                if row["model_id"] not in wanted:
+                    await self._store.execute(
+                        "DELETE FROM model_refs WHERE model_id = ?", (row["model_id"],)
+                    )
+            for model in models:
+                await self.save_model(model)
+
     async def get_profile(self, profile_id: ID, revision: ID | None) -> InferenceProfile:
         if revision is None:
             row = await self._store.fetchone(
@@ -2289,59 +2305,74 @@ class SQLiteConversationRepository:
         )
         return row["request_hash"] if row is not None else None
 
-    async def list_turns(self, session_id: ID) -> list[Any]:
-        from qa_contracts.answers import PinnedTurn, Turn
-
+    async def list_turns(self, session_id: ID) -> list[Turn]:
         rows = await self._store.fetchall(
             "SELECT * FROM answers WHERE session_id = ? ORDER BY created_at, answer_id",
             (session_id,),
         )
-        turns: list[Any] = []
-        for row in rows:
+        return [self._turn(row, self._answer(row)) for row in rows]
+
+    @staticmethod
+    def _turn(row: Any, answer: Answer) -> Turn:
+        from qa_contracts.answers import PinnedTurn
+
+        base = Turn(
+            turn_id=row["answer_id"],
+            answer_id=row["answer_id"],
+            question=row["question"],
+            answer_text=answer.text,
+            answer_points=answer.answer_points,
+            source_evidence=answer.source_evidence,
+            answer_mode=answer.answer_mode,
+            coverage_note=answer.coverage_note,
+            trace_id=answer.trace_id,
+            incomplete=answer.incomplete,
+            terminal=AnswerTerminal(row["status"]),
+            created_at=row["created_at"],
+        )
+        segment_id = row["segment_id"] if "segment_id" in row.keys() else None
+        if (
+            base.terminal != AnswerTerminal.COMPLETED
+            or answer.answer_mode in {"source_only", "partial"}
+            or answer.resolved_scope is None
+            or answer.effective_inference is None
+            or not segment_id
+        ):
+            return base
+        return PinnedTurn(
+            **base.model_dump(),
+            scope_revision=int(row["scope_revision"]),
+            inference_revision=int(row["inference_revision"]),
+            resolved_scope=answer.resolved_scope,
+            effective_inference=answer.effective_inference,
+            binding_id=(
+                answer.binding.binding_id if answer.binding is not None else row["binding_id"]
+            ),
+            segment_id=segment_id,
+        )
+
+    async def prior_answer_context(
+        self, session_id: ID, answer_id: ID,
+    ) -> list[tuple[Answer, Turn, int, int]]:
+        """Last eight finished predecessors in submission order, including degraded answers."""
+        rows = await self._store.fetchall(
+            "SELECT previous.* FROM answers AS previous JOIN answers AS current"
+            " ON current.answer_id = ? AND current.session_id = previous.session_id"
+            " WHERE previous.session_id = ? AND previous.rowid < current.rowid"
+            " AND previous.status IN ('completed', 'failed')"
+            " ORDER BY previous.rowid DESC LIMIT 8",
+            (answer_id, session_id),
+        )
+        context = []
+        for row in reversed(rows):
             answer = self._answer(row)
-            terminal = AnswerTerminal(row["status"])
-            base = Turn(
-                turn_id=row["answer_id"],
-                answer_id=row["answer_id"],
-                question=row["question"],
-                answer_text=answer.text,
-                answer_points=answer.answer_points,
-                source_evidence=answer.source_evidence,
-                answer_mode=answer.answer_mode,
-                coverage_note=answer.coverage_note,
-                trace_id=answer.trace_id,
-                incomplete=answer.incomplete,
-                terminal=terminal,
-                created_at=row["created_at"],
-            )
-            segment_id = row["segment_id"] if "segment_id" in row.keys() else None
-            if (
-                terminal != AnswerTerminal.COMPLETED
-                or answer.answer_mode in {"source_only", "partial"}
-                or answer.resolved_scope is None
-                or answer.effective_inference is None
-                or not segment_id
-            ):
-                # Only a completed answer with a pinned scope/inference can enter
-                # generation history; anything else stays a plain viewing turn.
-                turns.append(base)
-                continue
-            turns.append(
-                PinnedTurn(
-                    **base.model_dump(),
-                    scope_revision=int(row["scope_revision"]),
-                    inference_revision=int(row["inference_revision"]),
-                    resolved_scope=answer.resolved_scope,
-                    effective_inference=answer.effective_inference,
-                    binding_id=(
-                        answer.binding.binding_id
-                        if answer.binding is not None
-                        else row["binding_id"]
-                    ),
-                    segment_id=segment_id,
+            context.append(
+                (
+                    answer, self._turn(row, answer), int(row["scope_revision"]),
+                    int(row["inference_revision"]),
                 )
             )
-        return turns
+        return context
 
     async def set_answer_segment(
         self, answer_id: ID, segment_id: str, resolved_scope: Any, result: Answer
@@ -2598,24 +2629,32 @@ class SQLiteConversationRepository:
     async def _record_unanswered_issue(
         self, answer_id: ID, issue: dict[str, Any]
     ) -> None:
-        """Insert the refusal issue exactly once, keyed by its answer."""
+        """Insert the automatic issue exactly once, keyed by its answer."""
         from qa_contracts.operations import IssueStatus
 
+        reason = issue.get("reason", "")
         row = await self._store.fetchone(
             "SELECT issue_id FROM issues WHERE answer_id = ?", (answer_id,)
         )
         if row is not None:
+            if reason:
+                await self._store.execute(
+                    "UPDATE issues SET reason = ?, revision = revision + 1"
+                    " WHERE issue_id = ? AND reason = ''",
+                    (reason, row["issue_id"]),
+                )
             return
         await self._store.execute(
             "INSERT INTO issues (issue_id, answer_id, question, status,"
-            " linked_version_id, linked_revision_id, revision, created_at, source)"
-            " VALUES (?, ?, ?, ?, NULL, NULL, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?)",
+            " linked_version_id, linked_revision_id, revision, created_at, source, reason)"
+            " VALUES (?, ?, ?, ?, NULL, NULL, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?, ?)",
             (
                 str(issue["issue_id"]),
                 answer_id,
                 str(issue.get("question") or ""),
                 IssueStatus.OPEN.value,
                 issue["source"].value,
+                reason,
             ),
         )
 
@@ -2716,10 +2755,7 @@ class SQLiteFeedbackRepository:
                     )
                 elif issue.feedback_id is None:
                     await self.update_issue(
-                        issue.model_copy(update={
-                            "feedback_id": feedback.feedback_id,
-                            "source": feedback.source,
-                        }),
+                        issue.model_copy(update={"feedback_id": feedback.feedback_id}),
                         issue.revision,
                     )
             return feedback
@@ -2771,8 +2807,8 @@ class SQLiteFeedbackRepository:
             "INSERT INTO issues (issue_id, answer_id, question, status, linked_version_id,"
             " linked_revision_id, revision, created_at, source, feedback_id,"
             " assigned_principal_id, resolution_note, resolved_by, resolved_at,"
-            " retest_answer_id, retest_requested_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " retest_answer_id, retest_requested_at, reason, supplement_verified)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 issue.issue_id,
                 issue.answer_id,
@@ -2790,6 +2826,8 @@ class SQLiteFeedbackRepository:
                 _iso(issue.resolved_at),
                 issue.retest_answer_id,
                 _iso(issue.retest_requested_at),
+                issue.reason,
+                issue.supplement_verified,
             ),
         )
         return issue
@@ -2837,6 +2875,8 @@ class SQLiteFeedbackRepository:
             revision=int(row["revision"]),
             source=FeedbackSource(row["source"] or FeedbackSource.USER_DISLIKE.value),
             feedback_id=row["feedback_id"],
+            reason=row["reason"],
+            supplement_verified=bool(row["supplement_verified"]),
             assigned_principal_id=row["assigned_principal_id"],
             resolution_note=row["resolution_note"] or "",
             resolved_by=row["resolved_by"],
@@ -2862,7 +2902,7 @@ class SQLiteFeedbackRepository:
                 "UPDATE issues SET status = ?, linked_version_id = ?, linked_revision_id = ?,"
                 " revision = ?, assigned_principal_id = ?, resolution_note = ?,"
                 " resolved_by = ?, resolved_at = ?, retest_answer_id = ?,"
-                " retest_requested_at = ?, source = ?, feedback_id = ?"
+                " retest_requested_at = ?, source = ?, feedback_id = ?, supplement_verified = ?"
                 " WHERE issue_id = ?",
                 (
                     updated.status.value,
@@ -2877,6 +2917,7 @@ class SQLiteFeedbackRepository:
                     _iso(updated.retest_requested_at),
                     updated.source.value,
                     updated.feedback_id,
+                    updated.supplement_verified,
                     issue.issue_id,
                 ),
             )

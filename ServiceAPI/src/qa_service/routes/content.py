@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Query
+from fastapi.responses import HTMLResponse
 
+from qa_contracts.answers import DocumentReadingPreview
 from qa_contracts.base import Page
 from qa_contracts.errors import ErrorDetail, ValidationFailed
 from qa_contracts.knowledge import (
@@ -69,6 +71,74 @@ async def get_document(
     detail = await services.content.get(document_id, revision_id)
     require_kb_access(scope, detail.document.kb_id)
     return detail
+
+
+@router.get("/v1/documents/{document_id}/preview", response_model=DocumentReadingPreview)
+async def preview_document(
+    document_id: str,
+    container: ContainerDep,
+    scope: ScopeDep,
+    revision_id: Annotated[str, Query(min_length=1)],
+) -> DocumentReadingPreview:
+    """Bounded reading preview for the revision the document list showed."""
+    services = await services_for(container)
+    detail = await services.content.get(document_id, revision_id)
+    require_kb_access(scope, detail.document.kb_id)
+    from ..citation_reading import DocumentReadingService
+
+    reader = DocumentReadingService(services.content, container.snapshot_reader)
+    detail, revision, projection, context = await reader.preview(
+        document_id,
+        revision_id,
+        title=detail.document.title,
+        kb_name="",
+        kb_id=detail.document.kb_id,
+    )
+    return DocumentReadingPreview(
+        document_id=detail.document.document_id,
+        revision_id=revision.revision_id,
+        revision_digest=revision.digest(),
+        kb_id=detail.document.kb_id,
+        document_title=detail.document.title,
+        kb_name="",
+        context=context,
+        document_path=DocumentReadingService.reading_path(document_id, revision_id),
+    )
+
+
+@router.get("/v1/documents/{document_id}/read")
+async def read_document(
+    document_id: str,
+    container: ContainerDep,
+    scope: ScopeDep,
+    revision_id: Annotated[str, Query(min_length=1)],
+):
+    """Read-only Markdown HTML for the exact revision named by the list."""
+    services = await services_for(container)
+    detail = await services.content.get(document_id, revision_id)
+    require_kb_access(scope, detail.document.kb_id)
+    from kb_management.reading import preview_context
+
+    from ..citation_reading import DocumentReadingService
+    from ..document_view import render_reader_page
+
+    reader = DocumentReadingService(services.content, container.snapshot_reader)
+    detail, revision, projection = await reader.full(document_id, revision_id)
+    page = render_reader_page(
+        title=detail.document.title,
+        meta=f"指定修订 {revision.revision_id} · 知识库 {detail.document.kb_id}",
+        projection_text=projection.text,
+        reading_format=projection.reading_format,
+        context=preview_context(projection, lines=0),
+    )
+    return HTMLResponse(
+        content=page.html,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.patch("/v1/documents/{document_id}", response_model=ChangeReceipt)

@@ -45,6 +45,13 @@ from qa_contracts.knowledge import (
     SourceManifest,
 )
 from qa_contracts.operations import JobFileDiagnostic
+from qa_contracts.retrieval_text import (
+    CONTEXTUAL_KEYWORD_PROFILE,
+    indexed_passages,
+    passage_search_text,
+)
+
+READING_FILE = "reading.json"
 
 
 class ChunkSplitterPort(Protocol):
@@ -277,6 +284,7 @@ class IndexBuilder:
         indexed_files: list[str] = []
         pending_revisions: list[Revision] = []
         expected_revisions: dict[str, str | None] = {}
+        reading_entries: dict[str, dict[str, object]] = {}
         try:
             base_chunks = await self._chunks_by_revision(base)
             if from_source:
@@ -288,6 +296,7 @@ class IndexBuilder:
                 await self._index_repository(
                     request, handle, version_id, base, base_chunks, chunks,
                     document_revisions, citation_labels, outcome,
+                    reading_entries=reading_entries,
                 )
             fork_records: list[tuple[str, Revision]] = []
             for path in sorted(change.added + change.modified) if from_source else []:
@@ -326,6 +335,7 @@ class IndexBuilder:
                     continue
                 chunks.extend(new_chunks)
                 document_revisions[revision.document_id] = revision.revision_id
+                _record_reading(reading_entries, revision, parsed, new_chunks)
                 await self._citation_label(
                     request.kb_id,
                     base,
@@ -372,6 +382,7 @@ class IndexBuilder:
                         revision_id=revision.revision_id,
                         profile=self.chunk_profile,
                     )
+                    _record_reading(reading_entries, revision, parsed, reused)
                     outcome.parsed_paths.append(path)
                 if not reused:
                     outcome.diagnostics.append(
@@ -446,6 +457,17 @@ class IndexBuilder:
                 return outcome
 
             await self._files.append_chunks(handle, chunks)
+            if reading_entries:
+                import json as _json
+
+                await self._files.write_sealed_file(
+                    handle,
+                    READING_FILE,
+                    _json.dumps(
+                        reading_entries, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8"),
+                )
             if self._citation_metadata_writer is not None:
                 await self._populate_citation_labels(
                     request.kb_id, base, document_revisions, citation_labels
@@ -521,7 +543,12 @@ class IndexBuilder:
                         ]
                     )
                 profile = self._embedding_profile
-                texts = [chunk.text for chunk in chunks]
+                passages = chunks
+                if self.keyword_profile == CONTEXTUAL_KEYWORD_PROFILE:
+                    passages = indexed_passages(chunks)
+                    texts = [passage_search_text(chunk) for chunk in passages]
+                else:
+                    texts = [chunk.text for chunk in passages]
                 partial = getattr(self._embedder, "embed_partial", None)
                 if partial is None:
                     vectors = await self._embedder.embed(
@@ -536,7 +563,7 @@ class IndexBuilder:
                         profile,
                         self._embedding_binding,
                     )
-                if len(vectors) + len(unembeddable) != len(chunks):
+                if len(vectors) + len(unembeddable) != len(passages):
                     raise ValidationFailed(
                         [
                             ErrorDetail(
@@ -553,8 +580,8 @@ class IndexBuilder:
                     dropped = set(unembeddable)
                     by_revision: dict[str, int] = {}
                     for index in sorted(dropped):
-                        by_revision[chunks[index].revision_id] = (
-                            by_revision.get(chunks[index].revision_id, 0) + 1
+                        by_revision[passages[index].revision_id] = (
+                            by_revision.get(passages[index].revision_id, 0) + 1
                         )
                     document_by_revision = {
                         revision_id: document_id
@@ -575,11 +602,11 @@ class IndexBuilder:
                         )
                     kept = [
                         chunk
-                        for index, chunk in enumerate(chunks)
+                        for index, chunk in enumerate(passages)
                         if index not in dropped
                     ]
                 else:
-                    kept = chunks
+                    kept = passages
                 if not kept:
                     # Every input was isolated as unembeddable. Building an
                     # empty VectorIndexBatch is invalid (the port requires one
@@ -1049,8 +1076,10 @@ class IndexBuilder:
         *,
         excluded_source_paths: set[str] | None = None,
         excluded_source_id: str | None = None,
+        reading_entries: dict[str, dict[str, object]] | None = None,
     ) -> None:
         """Index live KB records, optionally excluding source paths being changed."""
+        reading_entries = reading_entries if reading_entries is not None else {}
         excluded_source_paths = excluded_source_paths or set()
         documents = [
             document
@@ -1238,7 +1267,7 @@ class IndexBuilder:
     async def _reparse(
         self, request: BuildRequest, path: str, outcome: BuildOutcome
     ) -> ParsedDocument | None:
-        from .parsers import ParseFailure, ParseOptions, detect_kind
+        from .parsers import ParseFailure, detect_kind
 
         kind = detect_kind(path)
         if kind is None:
@@ -1273,7 +1302,7 @@ class IndexBuilder:
                     raise Conflict(
                         "confirmed file bytes", "file changed after import confirmation"
                     )
-            return await self._parser.parse(kind, io.BytesIO(data), ParseOptions())
+            return await self._parser.parse(kind, io.BytesIO(data))
         except ParseFailure as failure:
             outcome.diagnostics.append(
                 JobFileDiagnostic(
@@ -1416,6 +1445,36 @@ class SnapshotPublisher:
         published = snapshot.model_copy(update={"state": SnapshotState.PUBLISHED})
         await self._snapshots.save(published)
         return published
+
+
+def _record_reading(
+    entries: dict[str, dict[str, object]],
+    revision: Revision,
+    parsed: ParsedDocument,
+    chunks: list[Chunk],
+) -> None:
+    """Record the parser's preserved reading text and exact chunk identities.
+
+    The entry is additive and optional: old snapshots have no ``reading.json``
+    and still render from the revision's normalized text. It never changes
+    ``Revision.digest()`` or chunk identity.
+    """
+    if not parsed.reading_text.strip():
+        return
+    entries[revision.revision_id] = {
+        "revision_id": revision.revision_id,
+        "revision_digest": revision.digest(),
+        "reading_format": parsed.reading_format or "text",
+        "text": parsed.reading_text.replace("\r\n", "\n").replace("\r", "\n"),
+        "chunks": [
+            {
+                "chunk_id": chunk.chunk_id,
+                "content_hash": chunk.content_hash,
+            }
+            for chunk in chunks
+            if chunk.revision_id == revision.revision_id
+        ],
+    }
 
 
 def _stored_document(revision: Revision) -> ParsedDocument:

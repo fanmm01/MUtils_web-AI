@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from qa_contracts.errors import ProviderUnavailable
+from qa_assistant.service import QAService
+from qa_contracts.errors import ProviderUnavailable, TransientProviderError
 from qa_contracts.models import (
     AccessScope,
     InferencePolicy,
@@ -196,6 +197,44 @@ def test_submitting_an_already_terminal_idempotent_answer_does_not_regenerate(an
     assert transport.calls == calls
 
 
+@pytest.mark.parametrize("recover", [True, False])
+def test_answer_retries_only_transient_retrieval_on_the_prepared_scope(
+    answer_api, monkeypatch, recover,
+) -> None:
+    client, transport, profile, _version = answer_api
+    original = QAService.select_and_retrieve
+    attempts = []
+
+    async def fail_then_retrieve(self, query, prepared, context, binding, access, **kwargs):
+        attempts.append((prepared, binding, access))
+        if len(attempts) < 3 or not recover:
+            raise TransientProviderError("test retrieval outage")
+        return await original(self, query, prepared, context, binding, access, **kwargs)
+
+    async def local_catalog(url):
+        assert url.endswith("/api/tags")
+        return {"models": [{"name": "qwen3:8b", "digest": _DIGEST}]}
+
+    monkeypatch.setattr("qa_assistant.calls._RETRY_DELAYS", (0.0, 0.0))
+    monkeypatch.setattr(QAService, "select_and_retrieve", fail_then_retrieve)
+    monkeypatch.setattr(transport, "get", local_catalog)
+    submitted = client.post("/v1/ask", json={
+        "question": "安装步骤", "inference": _inference(profile), "wait_seconds": 10,
+    }).json()["answer"]
+    assert len(attempts) == 3 and all(item == attempts[0] for item in attempts)
+    assert submitted["status"] == ("completed" if recover else "failed")
+    if not recover:
+        assert not transport.calls and not submitted["text"]
+        assert submitted["error_code"] == "PROVIDER_UNAVAILABLE"
+        with client.stream(
+            "GET", f"/v1/answers/{submitted['answer_id']}/events",
+            headers={"Accept": "text/event-stream"},
+        ) as stream:
+            replay = "\n".join(stream.iter_lines())
+        assert replay.count("event: answer.failed") == 1, replay
+        assert "PROVIDER_UNAVAILABLE" in replay and "test retrieval outage" not in replay
+
+
 def test_bad_last_event_id_and_unknown_answer_are_errors(answer_api) -> None:
     client, _transport, profile, _version = answer_api
     session = client.post("/v1/sessions", json={"inference": _inference(profile)}).json()
@@ -369,6 +408,9 @@ class _Repository:
         }
 
     async def list_turns(self, session_id):
+        return []
+
+    async def prior_answer_context(self, session_id, answer_id):
         return []
 
     async def set_answer_segment(self, answer_id, segment_id, scope, result):

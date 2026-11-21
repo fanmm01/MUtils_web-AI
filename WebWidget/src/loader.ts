@@ -26,6 +26,14 @@ export function autoMount(script: HTMLScriptElement): WidgetHandle | null {
   }
   const selection = readSelection(data);
   if (selection) options.initialSelection = selection;
+  const profileId = data.inferenceProfile?.trim();
+  if (profileId) {
+    const policy = data.inferencePolicy ?? "local_only";
+    if (policy !== "local_only" && policy !== "configured") {
+      throw new Error("QAWidget: data-inference-policy must be local_only or configured");
+    }
+    options.initialInference = { profile_id: profileId, policy };
+  }
 
   const handle = mount(options);
   const destroy = handle.destroy;

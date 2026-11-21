@@ -11,6 +11,7 @@ A client cannot influence it: request DTOs are separate models with
 
 from __future__ import annotations
 
+import json
 import uuid
 
 from qa_contracts.answers import (
@@ -56,11 +57,6 @@ def _embedding_fingerprints(scope: ResolvedScope | None) -> list[str]:
     return sorted(fingerprints)
 
 
-def _has_vector_scope(scope: ResolvedScope | None, scopes: list | None = None) -> bool:
-    candidates = list(scopes or [])
-    return bool(candidates) or bool(_embedding_fingerprints(scope))
-
-
 def build_receipt(
     *,
     keyword_profile: str,
@@ -68,15 +64,14 @@ def build_receipt(
     probe_budget: int = 0,
     scope: ResolvedScope | None,
     binding: InferenceBinding | None,
-    vector_scopes: list | None = None,
+    search_scopes: list | None = None,
     retrieval_mode: str = "auto",
     retrieval_fetch_k: int | None = None,
 ) -> RetrievalReceipt | None:
     """Build the receipt for one search/answer call.
 
-    ``vector_scopes`` are the concrete ``SearchScope`` objects the retriever
-    used; their ``embedding_fingerprint`` values are the observable evidence
-    that a vector arm actually ran. Keyword-only calls declare an empty list.
+    ``search_scopes`` describe the concrete indexes searched. Only scopes
+    with a vector index contribute an embedding fingerprint.
 
     ``retrieval_mode`` is the deployment's arm selection. ``auto`` infers the
     arm from what actually ran; an explicit arm is recorded as-is — and its
@@ -86,7 +81,7 @@ def build_receipt(
     fingerprints = sorted(
         {
             str(getattr(item, "embedding_fingerprint", ""))
-            for item in (vector_scopes or [])
+            for item in (search_scopes or [])
             if getattr(item, "embedding_fingerprint", None) is not None
         }
     ) or _embedding_fingerprints(scope)
@@ -115,10 +110,13 @@ def build_receipt(
         rerank_digest = None
     elif rerank_enabled:
         mode = FUSION_RERANK
-    elif len(fingerprints) > 1:
-        mode = FUSION
     else:
-        mode = VECTOR
+        mode = FUSION
+    profiles = sorted({item.keyword_profile for item in (search_scopes or [])})
+    if len(profiles) == 1:
+        keyword_profile = profiles[0]
+    elif profiles:
+        keyword_profile = json.dumps(profiles, ensure_ascii=False, separators=(",", ":"))
     config = RetrievalConfig(
         keyword_profile=keyword_profile,
         embedding_fingerprints=fingerprints,

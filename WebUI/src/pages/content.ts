@@ -7,6 +7,7 @@
  */
 
 import type { ChangeReceipt, Document, DocumentDetail, KnowledgeBase, QAPair } from "@qa/client";
+import { createPreviewController, type PreviewData } from "@qa/widget";
 import { confirmStrip, dataTable, facts, formatTime, idText, row } from "../components/data.js";
 import { watchJob } from "../components/jobs.js";
 import { kbContext, pageLink, type KBContext } from "../components/kb-context.js";
@@ -47,6 +48,9 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
   const status = createStatusArea();
   const table = dataTable("文档列表", ["标题", "状态", "更新时间", "操作"]);
   const detail = h("div", { class: "detail" });
+  const preview = createPreviewController();
+  ctx.onDispose(() => preview.destroy());
+  const previewHost = h("div", { class: "document-preview-host" }, preview.element);
   let cursor: string | null = null;
   const more = button("加载更多", () => void load(false));
   more.hidden = true;
@@ -54,7 +58,9 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
   const docRow = (doc: Document): HTMLTableRowElement => {
     const open = button("查看/编辑", () => void openDocument(ctx, kb, kbc, doc.document_id, detail, () => void load(true)));
     open.setAttribute("aria-label", `查看文档 ${doc.title}`);
-    return row([doc.title, doc.deleted ? "已删除" : "有效", formatTime(doc.updated_at), open], {
+    const reading = documentLink(ctx, doc);
+    reading.dataset.previewKey = `${doc.document_id}:${doc.latest_revision_id}`;
+    return row([reading, doc.deleted ? "已删除" : "有效", formatTime(doc.updated_at), open], {
       "data-document-id": doc.document_id,
     });
   };
@@ -99,12 +105,39 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
   });
 
   void load(true);
+  table.element.addEventListener("pointerover", (event) => {
+    const target = event.target instanceof Element
+      ? event.target.closest<HTMLAnchorElement>('[data-control="document-preview"]')
+      : null;
+    if (!target?.dataset.previewKey) return;
+    preview.show(target, () => loadDocumentPreview(ctx, target));
+  });
+  table.element.addEventListener("pointerout", (event) => {
+    const target = event.target instanceof Element
+      ? event.target.closest<HTMLAnchorElement>('[data-control="document-preview"]')
+      : null;
+    if (target) preview.hide(target);
+  });
+  table.element.addEventListener("focusin", (event) => {
+    const target = event.target instanceof Element
+      ? event.target.closest<HTMLAnchorElement>('[data-control="document-preview"]')
+      : null;
+    if (!target?.dataset.previewKey) return;
+    preview.show(target, () => loadDocumentPreview(ctx, target));
+  });
+  table.element.addEventListener("focusout", (event) => {
+    const target = event.target instanceof Element
+      ? event.target.closest<HTMLAnchorElement>('[data-control="document-preview"]')
+      : null;
+    if (target) preview.hide(target);
+  });
   return section(
     "文档",
     toolbar(button("刷新文档", () => void load(true))),
     status.element,
     table.element,
     more,
+    previewHost,
     detail,
     h("h3", {}, "新建文档"),
     form,
@@ -113,6 +146,36 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
 /** Load one document with its current revision into `slot`. */
 export async function loadDocument(ctx: PageContext, documentId: string): Promise<DocumentDetail> {
   return ctx.client.getDocument(documentId, undefined, { signal: ctx.signal });
+}
+
+function documentLink(ctx: PageContext, doc: Document): HTMLElement {
+  const href = ctx.client.getDocumentReadingUrl(doc.document_id, doc.latest_revision_id);
+  return h(
+    "a",
+    {
+      href,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      "data-control": "document-preview",
+      "data-document-id": doc.document_id,
+      "data-revision-id": doc.latest_revision_id,
+      "aria-label": `阅读文档 ${doc.title}`,
+    },
+    doc.title,
+  );
+}
+
+async function loadDocumentPreview(
+  ctx: PageContext,
+  anchor: HTMLAnchorElement,
+): Promise<PreviewData> {
+  const documentId = anchor.dataset.documentId;
+  const revisionId = anchor.dataset.revisionId;
+  if (!documentId || !revisionId) throw new Error("文档链接缺少修订信息。");
+  const preview = await ctx.client.getDocumentPreview(documentId, revisionId, {
+    signal: ctx.signal,
+  });
+  return preview.context as PreviewData;
 }
 
 async function openDocument(

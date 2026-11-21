@@ -483,3 +483,78 @@ button.secondary {
     padding: 12px;
   }
 }
+
+/* Shared citation/document preview surface, used outside the widget shadow root. */
+.qa-citation-location {
+  color: #2357c6;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.qa-preview-toggle {
+  margin-left: 6px;
+  font-size: 12px;
+}
+
+.qa-hover-preview {
+  position: fixed;
+  z-index: 2147483003;
+  max-height: min(60vh, 420px);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid #d6dbe4;
+  border-radius: 8px;
+  background: #fff;
+  color: #1d2433;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.2);
+  font-size: 13px;
+}
+
+.qa-hover-preview[hidden] {
+  display: none;
+}
+
+.qa-hover-preview-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.qa-hover-preview-lines li {
+  display: grid;
+  grid-template-columns: 3.4em 1fr;
+  gap: 8px;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.qa-hover-preview-lines li.cited {
+  background: #fff2b8;
+}
+
+.qa-hover-preview-lines .num {
+  color: #5b6475;
+  text-align: right;
+  font-size: 11px;
+}
+
+.qa-hover-preview-status {
+  margin: 0 0 6px;
+}
+
+.qa-hover-preview-quote {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 3px solid #d6dbe4;
+  white-space: pre-wrap;
+}
+
+.qa-hover-preview-note {
+  margin: 8px 0 0;
+  color: #5b6475;
+  font-size: 12px;
+}

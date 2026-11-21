@@ -16,6 +16,7 @@ from qa_contracts.knowledge import (
     SearchScope,
 )
 from qa_contracts.operations import AccessScope
+from qa_contracts.retrieval_text import CONTEXTUAL_KEYWORD_PROFILE, passage_search_text
 from qa_contracts.selection import CatalogQuery
 from qa_infrastructure.catalog import AuthorizedKnowledgeCatalog
 from qa_infrastructure.indexes import BM25Index, ChineseTokenizer
@@ -120,6 +121,40 @@ async def test_chinese_and_identifier_bm25_reads_pinned_snapshot(tmp_path) -> No
         await index.build([], "zh-v1")
     with pytest.raises(ValueError, match="one KB and version"):
         await index.build([chunks[0], chunks[1].model_copy(update={"kb_id": "kb-b"})], "zh-v1")
+
+
+@pytest.mark.asyncio
+async def test_markdown_heading_retrieves_the_original_passage(tmp_path) -> None:
+    def block(text: str, heading: str, line: int) -> ParsedBlock:
+        return ParsedBlock(
+            text=text,
+            locator=Locator(
+                kind=LocatorKind.MARKDOWN_LINES,
+                heading=heading,
+                start_line=line,
+                end_line=line + text.count("\n"),
+            ),
+        )
+
+    blocks = [
+        block("## 排水阀编号", "排水阀编号", 1),
+        block("```text\nDV-204\n```", "排水阀编号", 3),
+        block("## 独立标题", "独立标题", 7),
+    ]
+    chunks = Chunker().split(
+        ParsedDocument(blocks=blocks), kb_id="kb-a", version_id="v1", revision_id="r1",
+        profile=ChunkProfile(target_tokens=40, overlap_tokens=3),
+    )
+    index = BM25Index(tmp_path)
+    for profile, expected in [("zh-bm25-v1", chunks[0]), (CONTEXTUAL_KEYWORD_PROFILE, chunks[1])]:
+        ref = await index.build(chunks, profile)
+        scope = SearchScope(kb_id="kb-a", version_id="v1", keyword_profile=profile, index_ref=ref)
+        hits = await BM25Index(tmp_path).search("排水阀编号", scope, 3)
+        assert [(hit.chunk_id, hit.text, hit.locator) for hit in hits] == [
+            (expected.chunk_id, expected.text, expected.locator)
+        ]
+        assert (await index.search("独立标题", scope, 1))[0].text == "## 独立标题"
+    assert passage_search_text(chunks[1]) == "排水阀编号\n```text\nDV-204\n```"
 
 
 @pytest.mark.asyncio

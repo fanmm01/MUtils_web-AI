@@ -54,9 +54,10 @@ class RecordingTransport:
         self.stream_calls.append(dict(body))
         prompt = str(body.get("prompt", ""))
         if "standalone retrieval query" in prompt:
-            payload = json.dumps(
-                {"query": self.rewrite_output}, ensure_ascii=False
-            )
+            payload = json.dumps({
+                "kind": "resolved" if self.rewrite_output else "standalone",
+                "query": self.rewrite_output,
+            }, ensure_ascii=False)
             yield {"response": payload + "\n"}
             yield {"response": "", "done": True}
             return
@@ -87,7 +88,7 @@ class RecordingTransport:
 
 
 @pytest.fixture()
-def rewrite_api(tmp_path: Path):
+def rewrite_api(tmp_path: Path, monkeypatch):
     database = tmp_path / "var" / "qa.sqlite3"
     asyncio.run(SQLiteStore(database).migrate("head"))
     app = create_app(
@@ -159,7 +160,7 @@ def rewrite_api(tmp_path: Path):
             queries.append(str(query))
             return await original_search(self, query, scope, k)
 
-        BM25Index.search = recording_search  # type: ignore[method-assign]
+        monkeypatch.setattr(BM25Index, "search", recording_search)
         transport.keyword_queries = queries
         profile = client.post(
             "/v1/inference-profiles",
@@ -263,6 +264,11 @@ def test_a_pronoun_follow_up_is_rewritten_for_retrieval_but_not_for_the_answer(
     prompts = [str(call.get("prompt", "")) for call in transport.stream_calls]
     generation_prompts = [p for p in prompts if "standalone retrieval query" not in p]
     assert any("PINNED_CONTEXT_JSON" in p for p in generation_prompts), generation_prompts
+    assert any(
+        json.loads(p.split("PINNED_CONTEXT_JSON:", 1)[1])["current_question"]
+        == transport.rewrite_output
+        for p in generation_prompts
+    )
     del install_chunk
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from kb_management.content import ContentService
 from kb_management.imports import FileResolver, ImportService
 from kb_management.indexing import BuildRequest, IndexBuilder, SnapshotPublisher
-from kb_management.parsers import ParserRegistry
+from kb_management.parsers import ParseOptions, ParserRegistry
 from kb_management.service import KBService
 from kb_management.sources import LocalSource, SourceRoot, SourceService, UploadSource
 from kb_management.versions import VersionService
@@ -101,10 +101,17 @@ async def services(
 
     shared_blobs = container.blobs
     resolver = FileResolver(FileResolver.default_roots(container.settings.source_roots))
-    parser = ParserRegistry()
+    ocr_language = container.settings.ocr_language
+    parser = ParserRegistry(
+        default_options=ParseOptions(
+            max_bytes=container.settings.upload.max_bytes,
+            ocr_enabled=ocr_language is not None,
+            ocr_language=ocr_language or "eng",
+        )
+    )
     profile = chunk_profile or _profile_from_settings(container)
     model_service = build_model_runtime(container)
-    provider = _provider_bundle_for(container)
+    provider = _provider_bundle_for(container, model_service)
     vector = _vector_wiring(container, model_service, provider)
     builder = (
         IndexBuilder(
@@ -230,7 +237,9 @@ def _provider_bundle(model_service: object | None) -> object | None:
     return build_provider(runtime) if isinstance(runtime, OllamaRuntime) else None
 
 
-def _provider_bundle_for(container: object) -> object | None:
+def _provider_bundle_for(
+    container: Container, model_service: object | None
+) -> object | None:
     """Provider bundle including the server-configured external adapter (G1).
 
     The external endpoint comes only from settings; a request can never supply
@@ -238,15 +247,14 @@ def _provider_bundle_for(container: object) -> object | None:
     binding fails explicitly instead of silently using the local runtime.
     """
     from qa_infrastructure.ollama import OllamaRuntime
-    from qa_infrastructure.openai_compatible import build_external_runtime
     from qa_infrastructure.providers import build_provider
 
-    settings = getattr(container, "settings", None)
-    model_service = build_model_runtime(container)  # type: ignore[arg-type]
     runtime = getattr(model_service, "_runtime", None)
-    local = runtime if isinstance(runtime, OllamaRuntime) else None
-    endpoint = getattr(settings, "external_model_endpoint", None)
-    external = build_external_runtime(endpoint=endpoint) if endpoint else None
+    local = (
+        runtime if container.settings.runtime_endpoints and isinstance(runtime, OllamaRuntime)
+        else None
+    )
+    external = getattr(model_service, "external", None)
     if local is None and external is None:
         return None
     return build_provider(local, external=external)
@@ -331,7 +339,7 @@ def _build_qa_services(
         max_output_chars=settings.max_model_output_chars,
     )
     checker = getattr(provider, "support_checker", None)
-    if checker is not None and hasattr(checker, "call_runner"):
+    if checker is not None and getattr(checker, "_runtime", None) is not None:
 
         async def checked_support_call(request, binding, role):
             budget = min(

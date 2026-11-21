@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import traceback
 import uuid
+from pathlib import Path
 
+from qa_assistant.calls import provider_retry_delay
 from qa_assistant.selection_retrieval import SelectedRetrieval
 from qa_assistant.service import QAService
 from qa_contracts.answers import (
@@ -19,31 +23,47 @@ from qa_contracts.answers import (
     SearchResult,
     Session,
     SubmitAnswer,
+    Turn,
 )
 from qa_contracts.errors import (
     Conflict,
+    FeatureNotImplemented,
     ModelCapabilityMissing,
+    ModelChanged,
+    ModelUnavailable,
     NotFound,
     PermissionDenied,
     ProviderUnavailable,
+    ResourceGone,
+    TransientProviderError,
 )
 from qa_contracts.models import (
     EffectiveInference,
     InferenceBinding,
     InferenceSelection,
+    ModelRole,
     SessionInference,
     UpdateSessionInference,
 )
 from qa_contracts.operations import AccessScope, Principal
 from qa_contracts.selection import (
     EffectiveSelection,
+    ExplicitSelection,
     HistoryPolicy,
+    KBTarget,
+    ResolvedScope,
     RoutingContext,
     SelectionResult,
     SelectionStatus,
     SessionSelection,
     UpdateSessionSelection,
 )
+
+_EXPLICIT_REFERENCE = re.compile(
+    r"^\s*(?:(?:那|请问|还有|继续)\s*[，,]?\s*)?"
+    r"(?:比\s*)?(?:它|前者|后者|最开始|刚才(?:问|说|提)|那个(?:箱子|对象))"
+)
+_ANSWER_REFERENCE = re.compile(r"你(?:刚才|之前|先前)?(?:提|说|答)|(?:刚才|上一轮)的回答")
 
 
 class ConversationService:
@@ -373,6 +393,31 @@ class ConversationService:
     async def get_citation(
         self, answer_id: str, citation_id: str, principal: Principal, access: AccessScope
     ):
+        detail, _citation, _answer = await self._resolve_citation(
+            answer_id, citation_id, principal, access
+        )
+        try:
+            from .citation_reading import CitationReadingService
+
+            if self._evidence_reader is not None and _answer.resolved_scope is not None:
+                reader = CitationReadingService(self._evidence_reader)
+                reading = await reader.for_citation(
+                    _citation, _answer.resolved_scope, access
+                )
+                detail.context = reading.context()
+                detail.document_id = reading.revision.document_id
+                detail.document_path, detail.document_markdown_path = reader.document_paths(
+                    answer_id, citation_id
+                )
+        except FeatureNotImplemented:
+            # A deployment without the reading projection still serves the
+            # original citation detail; the additive fields stay empty.
+            pass
+        return detail
+
+    async def _resolve_citation(
+        self, answer_id: str, citation_id: str, principal: Principal, access: AccessScope
+    ):
         answer = await self.get_answer(answer_id, principal, access)
         citation = next(
             (
@@ -388,7 +433,38 @@ class ConversationService:
         resolver = self._citation_resolver
         if citation is None or resolver is None or answer.resolved_scope is None:
             raise NotFound("citation")
-        return await resolver.resolve(citation, answer.resolved_scope, access)
+        detail = await resolver.resolve(citation, answer.resolved_scope, access)
+        return detail, citation, answer
+
+    async def citation_reading(
+        self,
+        answer_id: str,
+        citation_id: str,
+        principal: Principal,
+        access: AccessScope,
+    ):
+        """Authorized reading projection for one citation of one answer.
+
+        The citation is resolved through the same path as the existing citation
+        detail (answer owner, current KB grant, frozen chunk and revision
+        identity). Only then is its revision read from the pinned snapshot; the
+        current document body is never consulted.
+        """
+        from .citation_reading import CitationReadingService
+
+        detail, citation, answer = await self._resolve_citation(
+            answer_id, citation_id, principal, access
+        )
+        if answer.resolved_scope is None:
+            raise NotFound("citation")
+        reader = CitationReadingService(self._evidence_reader)
+        reading = await reader.for_citation(citation, answer.resolved_scope, access)
+        detail.context = reading.context()
+        detail.document_id = reading.revision.document_id
+        detail.document_path, detail.document_markdown_path = reader.document_paths(
+            answer_id, citation_id
+        )
+        return reading, detail
 
     async def catalog(self, query, principal: Principal, access: AccessScope):
         from qa_infrastructure.catalog import AuthorizedKnowledgeCatalog
@@ -599,6 +675,7 @@ class ConversationService:
                 binding = await self._model_service.build_binding(
                     inference.profile_id, await self._active_scopes(access, selection)
                 )
+                binding = self._preflight_binding(inference, binding, access)
                 effective_inference = EffectiveInference(
                     selection=inference,
                     profile_revision=getattr(binding, "profile_revision", None),
@@ -664,7 +741,11 @@ class ConversationService:
             repository = getattr(self._model_service, "_repository", None)
             if repository is not None:
                 profiles = await repository.list_profiles(access)
-                profile_id = profiles.items[0].profile_id if profiles.items else None
+                profile_id = next(
+                    (profile.profile_id for profile in profiles.items
+                     if profile.policy_default == inference.policy),
+                    None,
+                )
         if profile_id is not None and self._model_service is not None:
             return await self._model_service.build_binding(
                 profile_id, await self._active_scopes(access, request.selection)
@@ -810,65 +891,104 @@ class ConversationService:
             effective_inference=answer.effective_inference,
             access=frozen_access,
         )
-        # C1: rewrite BEFORE selection. A pronoun-only follow-up has no catalog
-        # overlap, so selecting on the raw question would refuse before the
-        # rewriter ever ran. Authorization still comes from the selection and
-        # access scope, never from the question text.
-        history_turns = await self._repository.list_turns(answer.session_id)
-        rewrite = getattr(self._qa, "rewrite_question", None)
-        # A rewriter is an optional enhancement. The default deployment has no
-        # REWRITER role at all, and requiring one would fail every answer.
-        from qa_contracts.models import ModelRole as _RewriterRole
-
-        has_rewriter = any(
-            getattr(bound, "role", None) == _RewriterRole.REWRITER for bound in binding.roles
-        )
-        retrieval_question: str | None = None
-        selection_question = answer.question
-        if rewrite is not None and has_rewriter:
-            stub = GenerationRequest(
-                generation_id=f"generation_{uuid.uuid4().hex}",
-                answer_id=answer.answer_id,
-                session_id=answer.session_id,
-                scope_revision=execution["scope_revision"],
-                inference_revision=execution["inference_revision"],
-                binding_id=binding.binding_id,
-                question=answer.question,
-                prompt="pending",
+        previous = await self._repository.prior_answer_context(answer.session_id, answer_id)
+        history_policy = await self._history_policy(answer.session_id, pinned.scope_revision)
+        has_rewriter = any(role.role == ModelRole.REWRITER for role in binding.roles)
+        has_reference = bool(_EXPLICIT_REFERENCE.search(answer.question))
+        selection_question: str | None = answer.question
+        anchor = None
+        rewrite_reason = "disabled"
+        if has_rewriter:
+            history, anchor = await self._followup_history(
+                answer.question, previous, pinned, history_policy
             )
-            try:
-                candidate = await rewrite(answer.question, history_turns, binding, stub)
-            except ValueError as error:
-                # A blank/garbled rewrite is an optional-enhancement failure;
-                # real model/protocol errors still propagate.
-                if "empty query" not in str(error):
-                    raise
-                candidate = answer.question
-            if candidate.strip() and candidate.strip() != answer.question.strip():
-                selection_question = candidate.strip()
-                retrieval_question = selection_question
+            rewrite_reason = "no_history"
+            if history:
+                stub = GenerationRequest(
+                    generation_id=f"generation_{uuid.uuid4().hex}",
+                    answer_id=answer_id,
+                    session_id=answer.session_id,
+                    scope_revision=pinned.scope_revision,
+                    inference_revision=pinned.inference_revision,
+                    binding_id=binding.binding_id,
+                    question=answer.question,
+                    prompt="pending",
+                )
+                try:
+                    selection_question = await self._qa.rewrite_question(
+                        answer.question, history, binding, stub
+                    )
+                    rewrite_reason = (
+                        "clarification" if selection_question is None
+                        else "resolved" if selection_question != answer.question
+                        else "standalone"
+                    )
+                except (
+                    TimeoutError, ValueError, ProviderUnavailable, FeatureNotImplemented,
+                    ModelUnavailable, ModelChanged,
+                ) as error:
+                    rewrite_reason = type(error).__name__
+                    if has_reference:
+                        selection_question = None
+            elif has_reference:
+                selection_question = None
+
+        async def select(question: str):
+            selection = pinned.effective_selection.selection
+            routing = RoutingContext()
+            prepared = await self._qa.prepare_selection(question, selection, routing, frozen_access)
+            retries = 0
+            while True:
+                try:
+                    return await self._qa.select_and_retrieve(
+                        question, prepared, routing, binding, frozen_access,
+                        top_k=self._candidate_pool_k,
+                    )
+                except TransientProviderError as error:
+                    delay = provider_retry_delay(error, retries)
+                    if delay is None:
+                        raise
+                    retries += 1
+                    await self._record_trace(
+                        answer_id, "provider.retry",
+                        details={
+                            "stage": "retrieval", "retry": retries, "delay_ms": int(delay * 1000),
+                        },
+                    )
+                    await asyncio.sleep(delay)
+
+        if selection_question is not None:
+            result, selected = await select(selection_question)
+            if (
+                selection_question != answer.question
+                and anchor is not None
+                and selected is not None
+                and _segment_id(selected.scope) != anchor
+            ):
+                # A concurrent publish or a different auto-routed base can change
+                # the scope between history validation and the retrieval capture.
+                rewrite_reason = "scope_changed"
+                selection_question = None if has_reference else answer.question
+                if selection_question is not None:
+                    result, selected = await select(selection_question)
+        if selection_question is None:
+            selected = None
+            result = SelectionResult(
+                status=SelectionStatus.NEEDS_CLARIFICATION,
+                mode=pinned.effective_selection.selection.mode,
+                reason="the object of the follow-up could not be determined",
+            )
+        retrieval_question = (
+            selection_question if selection_question != answer.question else None
+        )
         await self._record_trace(
             answer_id,
             "query.rewrite",
-            details={"changed": selection_question != answer.question},
+            details={"changed": retrieval_question is not None, "reason_code": rewrite_reason},
             payload={
                 "original_question": answer.question,
                 "retrieval_question": selection_question,
             },
-        )
-        prepared = await self._qa.prepare_selection(
-            selection_question,
-            pinned.effective_selection.selection,
-            RoutingContext(),
-            frozen_access,
-        )
-        result, selected = await self._qa.select_and_retrieve(
-            selection_question,
-            prepared,
-            RoutingContext(),
-            binding,
-            frozen_access,
-            top_k=self._candidate_pool_k,
         )
         if result.status != SelectionStatus.RESOLVED or selected is None:
             # The stream must still end with a terminal event, or every SSE
@@ -880,21 +1000,20 @@ class ConversationService:
                     "selection_result": result,
                 }
             )
-            finalized = await self._repository.finalize_answer(
-                answer.answer_id, final, AnswerTerminal.PENDING.value
-            )
-            await self._append_terminal(
-                answer,
-                "answer.refused",
+            return await self._finish_with_terminal_event(
+                final,
                 reason=result.status.value,
                 binding_id=binding.binding_id,
                 scope_revision=pinned.scope_revision,
                 inference_revision=pinned.inference_revision,
                 scope_id=None,
             )
-            return finalized
         segment_id = _segment_id(selected.scope)
-        turns = await self._repository.list_turns(answer.session_id)
+        turns = [
+            turn for earlier, turn, _, _ in previous
+            if self._answer_authorized(earlier, frozen_access)
+        ]
+        inference = pinned.effective_inference
         # Each ResolvedScope carries a fresh resolved_at, so compare the pinned
         # targets (and policy) rather than whole-model equality; otherwise even
         # a turn from the same segment is rejected by PinnedAnswerContext.
@@ -903,17 +1022,19 @@ class ConversationService:
             for turn in turns
             if isinstance(turn, PinnedTurn)
             and turn.segment_id == segment_id
-            and turn.answer_id != answer.answer_id
-            and turn.resolved_scope.targets == selected.scope.targets
-            and turn.resolved_scope.policy_version == selected.scope.policy_version
+            and turn.scope_revision == pinned.scope_revision
+            and turn.inference_revision == pinned.inference_revision
+            and turn.effective_inference.selection == inference.selection
+            and turn.effective_inference.profile_revision == inference.profile_revision
         ]
         # PinnedAnswerCall requires the call scope and every history turn to be
         # the same object value, and each ResolvedScope has its own resolved_at.
-        # Adopt the earliest turn's scope for this call so both sides match.
         call_scope = pinned_turns[0].resolved_scope if pinned_turns else selected.scope
+        pinned_turns = [
+            turn.model_copy(update={"resolved_scope": call_scope}) for turn in pinned_turns
+        ]
         selected = SelectedRetrieval(
-            # The caller identity is the user's question; the rewritten text is
-            # only the retrieval query, passed separately to the core.
+            # Preserve the identity of the request at the public boundary.
             question=answer.question,
             scope=call_scope,
             binding_id=selected.binding_id,
@@ -935,7 +1056,7 @@ class ConversationService:
                 pinned_turns,
                 segment_id,
                 frozen_access,
-                session_history_policy=await self._history_policy(answer.session_id),
+                session_history_policy=history_policy,
             ),
         )
         generation = GenerationRequest(
@@ -1026,11 +1147,7 @@ class ConversationService:
                         AnswerTerminal.PENDING.value,
                         event,
                         segment_id=segment,
-                        unanswered_issue=(
-                            self._unanswered_issue(scoped)
-                            if event.event == "answer.refused"
-                            else None
-                        ),
+                        unanswered_issue=self._unanswered_issue(terminal_final),
                     )
                     segment_recorded = segment is not None
                     continue
@@ -1105,14 +1222,8 @@ class ConversationService:
                 # A terminal row landed, but the stream broke afterwards. The
                 # row and its event were already committed together.
                 return terminal_final
-            finalized = await self._repository.finalize_answer(
-                answer.answer_id, interrupted, AnswerTerminal.PENDING.value
-            )
-            # Finalize before the event so a client that sees the terminal event
-            # can read the row without a pending race.
-            await self._append_terminal(
+            return await self._finish_with_terminal_event(
                 interrupted,
-                "answer.failed",
                 reason="answer_execution_failed",
                 binding_id=binding.binding_id,
                 scope_revision=pinned.scope_revision,
@@ -1120,7 +1231,6 @@ class ConversationService:
                 scope_id=selected.scope.scope_id,
                 incomplete=any(item.event == "answer.delta" for item in events),
             )
-            return finalized
         finally:
             failed = not any(
                 event.event in {"answer.completed", "answer.refused"} for event in events
@@ -1184,31 +1294,108 @@ class ConversationService:
             )
         return finalized
 
-    async def _history_policy(self, session_id: str):
-        """The session's current history policy; defaults to the safe reset."""
-        from qa_contracts.selection import HistoryPolicy
-
+    async def _history_policy(self, session_id: str, scope_revision: int) -> HistoryPolicy:
         try:
             session = await self._repository.get_session(session_id)
         except NotFound:
             return HistoryPolicy.RESET_ON_SCOPE_CHANGE
-        return session.history_policy
+        if session.scope_revision == scope_revision:
+            return session.history_policy
+        return HistoryPolicy.RESET_ON_SCOPE_CHANGE
+
+    async def _followup_history(
+        self,
+        question: str,
+        previous: list[tuple[Answer, Turn, int, int]],
+        pinned: PinnedRequestContext,
+        policy: HistoryPolicy,
+    ) -> tuple[list[dict[str, str]], str | None]:
+        """Collect resolution context before routing, using only authorized versions."""
+        selection = pinned.effective_selection.selection
+        inference = pinned.effective_inference
+        access = pinned.access
+        history: list[dict[str, str]] = []
+        anchor: str | None = None
+        versions: dict[tuple[tuple[str, str | None], ...], ResolvedScope | None] = {}
+        references_answer = bool(_ANSWER_REFERENCE.search(question))
+        for earlier, turn, scope_revision, inference_revision in reversed(previous):
+            if (
+                not 0 < len(earlier.question) <= 360
+                or not self._answer_authorized(earlier, access)
+                or inference_revision != pinned.inference_revision
+                or earlier.effective_inference is None
+                or earlier.effective_inference.selection != inference.selection
+                or earlier.effective_inference.profile_revision != inference.profile_revision
+            ):
+                continue
+            same_selection = (
+                scope_revision == pinned.scope_revision
+                and earlier.requested_selection == selection
+            )
+            if not same_selection and (
+                policy != HistoryPolicy.CARRY_USER_QUESTIONS or earlier.resolved_scope is None
+            ):
+                continue
+            entry = {"question": earlier.question}
+            if not same_selection:
+                history.append(entry)
+                continue
+            if isinstance(selection, ExplicitSelection):
+                targets = selection.targets
+            elif earlier.resolved_scope is not None:
+                targets = [
+                    KBTarget(kb_id=target.kb_id) for target in earlier.resolved_scope.targets
+                ]
+            else:
+                continue
+            if set(target.kb_id for target in targets) - set(access.kb_ids):
+                continue
+            key = tuple((target.kb_id, target.version_id) for target in targets)
+            if key not in versions:
+                try:
+                    versions[key] = await self._snapshot_reader.resolve_many(targets, access)
+                except (NotFound, ResourceGone, Conflict, PermissionDenied):
+                    versions[key] = None
+            current = versions[key]
+            if current is None:
+                continue
+            former = earlier.resolved_scope
+            if former is None and any(target.version_id is None for target in targets):
+                continue
+            segment = _segment_id(former or current)
+            same_snapshot = (
+                segment == _segment_id(current) and (anchor is None or anchor == segment)
+            )
+            if not same_snapshot and policy != HistoryPolicy.CARRY_USER_QUESTIONS:
+                continue
+            if same_snapshot:
+                anchor = segment
+                if references_answer and isinstance(turn, PinnedTurn) and turn.answer_text:
+                    entry["verified_answer"] = turn.answer_text[:240]
+            history.append(entry)
+        return list(reversed(history)), anchor
 
     @staticmethod
-    def _unanswered_issue(answer: Answer) -> dict:
-        """The issue metadata for a question the system could not answer.
-
-        The terminal row and this issue are written in one transaction and
-        keyed by ``answer_id``; a replayed event or a worker restart therefore
-        cannot create a second issue. ``source=refused_answer`` records that no
-        user action produced it.
-        """
+    def _unanswered_issue(answer: Answer) -> dict | None:
+        """Describe a verified coverage gap for the terminal transaction."""
         from qa_contracts.operations import FeedbackSource
 
+        if answer.status == AnswerTerminal.REFUSED:
+            source = FeedbackSource.REFUSED_ANSWER
+            reason = answer.refusal_reason or "refused"
+        elif answer.status == AnswerTerminal.COMPLETED and (
+            answer.answer_mode == "source_only"
+            or (answer.answer_mode == "partial" and answer.unanswered_facets)
+        ):
+            source = FeedbackSource.UNANSWERED_ANSWER
+            reason = "source_only" if answer.answer_mode == "source_only" else "unanswered_facets"
+        else:
+            return None
         return {
             "issue_id": f"issue_{uuid.uuid4().hex}",
             "question": answer.question,
-            "source": FeedbackSource.REFUSED_ANSWER,
+            "source": source,
+            "reason": reason,
         }
 
     @staticmethod
@@ -1306,10 +1493,9 @@ class ConversationService:
             }
         )
 
-    async def _append_terminal(
+    async def _finish_with_terminal_event(
         self,
         answer: Answer,
-        event_name: str,
         *,
         reason: str,
         binding_id: str | None,
@@ -1317,8 +1503,8 @@ class ConversationService:
         inference_revision: int,
         scope_id: str | None,
         incomplete: bool = False,
-    ) -> None:
-        """Persist one terminal v2 event for a path that produced no generator events."""
+    ) -> Answer:
+        """Commit a service-owned terminal event with its corresponding answer snapshot."""
         from qa_contracts.answers import (
             AnswerFailedData,
             AnswerFailedV2,
@@ -1328,7 +1514,7 @@ class ConversationService:
 
         existing = await self._repository.read_events(answer.answer_id, 0, 1000)
         seq = (existing[-1].seq if existing else 0) + 1
-        if event_name == "answer.refused":
+        if answer.status == AnswerTerminal.REFUSED:
             event = AnswerRefusedV2(
                 answer_id=answer.answer_id,
                 session_id=answer.session_id,
@@ -1350,7 +1536,10 @@ class ConversationService:
                 scope_id=scope_id,
                 data=AnswerFailedData(reason=reason, incomplete=incomplete),
             )
-        await self._repository.append_event(answer.answer_id, event)
+        return await self._repository.finalize_answer_with_event(
+            answer.answer_id, answer, AnswerTerminal.PENDING.value, event,
+            unanswered_issue=self._unanswered_issue(answer),
+        )
 
     async def _fail_before_loop(self, answer: Answer, error: Exception) -> Answer:
         """Turn a pre-generation failure into a durable, honest terminal state.
@@ -1361,10 +1550,11 @@ class ConversationService:
         """
         import logging
 
-        from qa_contracts.errors import APIError
-
+        frames = traceback.extract_tb(error.__traceback__, limit=-1)
+        location = f"{Path(frames[0].filename).name}:{frames[0].lineno}" if frames else "unknown"
         logging.getLogger("qa_service.answers").warning(
-            "answer %s failed before generation: %s", answer.answer_id, type(error).__name__
+            "answer %s failed before generation at %s: %s",
+            answer.answer_id, location, type(error).__name__,
         )
         await self._record_trace(
             answer.answer_id,
@@ -1396,9 +1586,7 @@ class ConversationService:
             binding_id=execution.get("binding_id"),
             scope_id=None,
             data=AnswerFailedData(
-                reason=(
-                    error.message if isinstance(error, APIError) else "answer_execution_failed"
-                ),
+                reason=_error_code(error),
                 incomplete=False,
             ),
         )
@@ -1428,7 +1616,7 @@ class ConversationService:
             top_k=top_k,
             scope=scope,
             binding=binding,
-            vector_scopes=await self._vector_scopes_for(scope, access),
+            search_scopes=await self._search_scopes_for(scope, access),
             retrieval_mode=self._retrieval_mode,
             retrieval_fetch_k=self._retrieval_fetch_k,
         )
@@ -1457,18 +1645,14 @@ class ConversationService:
             top_k=top_k,
             scope=scope,
             binding=binding,
-            vector_scopes=await self._vector_scopes_for(scope, access),
+            search_scopes=await self._search_scopes_for(scope, access),
             retrieval_mode=self._retrieval_mode,
             retrieval_fetch_k=self._retrieval_fetch_k,
         )
         return attach_to_search(result, receipt)
 
-    async def _vector_scopes_for(self, scope: object, access: AccessScope) -> list:
-        """SearchScopes with a real vector index among the pinned targets.
-
-        The snapshot reader is the same authority retrieval used; a scope with
-        no ``vector_index_ref`` is keyword-only and contributes no fingerprint.
-        """
+    async def _search_scopes_for(self, scope: object, access: AccessScope) -> list:
+        """Read the index profiles from the versions that were actually searched."""
         reader = self._snapshot_reader
         if reader is None:
             return []
@@ -1483,8 +1667,7 @@ class ConversationService:
                 )
             except Exception:
                 continue
-            if getattr(search_scope, "vector_index_ref", None) is not None:
-                scopes.append(search_scope)
+            scopes.append(search_scope)
         return scopes
 
     async def search(

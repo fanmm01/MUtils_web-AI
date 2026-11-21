@@ -68,10 +68,24 @@ export interface AnswerCitation {
   revision_id: string;
   revision_digest: string;
   content_hash: string;
+  /** Human-readable locator text; the structured value is kept separately. */
   locator: string | null;
+  /** Structured source locator, never reverse-parsed from the text above. */
+  sourceLocator?: StructuredLocator | null;
   detail: CitationDetail | null;
   detailLoading: boolean;
   detailError: string | null;
+}
+
+export interface StructuredLocator {
+  kind: string;
+  page?: number | null;
+  heading?: string | null;
+  start_line?: number | null;
+  end_line?: number | null;
+  paragraph?: number | null;
+  sheet?: string | null;
+  cell_range?: string | null;
 }
 
 export interface AnswerSource {
@@ -151,7 +165,10 @@ export type WidgetEvent =
   | { type: "history/loaded"; turns: HistoryTurn[] }
   | { type: "submit/failed"; error: ErrorView };
 
-export function createState(options: { initialSelection?: RetrievalSelection | null }): WidgetState {
+export function createState(options: {
+  initialSelection?: RetrievalSelection | null;
+  initialInference?: InferenceSelection | null;
+}): WidgetState {
   return {
     open: false,
     destroyed: false,
@@ -159,7 +176,7 @@ export function createState(options: { initialSelection?: RetrievalSelection | n
     selection: options.initialSelection ?? { mode: "auto" },
     sessionId: null,
     scopeRevision: null,
-    inference: null,
+    inference: options.initialInference ? { ...options.initialInference } : null,
     inferenceRevision: null,
     submitting: false,
     info: null,
@@ -442,11 +459,13 @@ function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState
     case "answer.refused":
       next.status = "refused";
       next.refusalReason = event.data.reason;
+      next.sources = [];
+      next.citations = [];
       break;
     case "answer.failed":
       if (event.data.answer) next = applySnapshot(next, event.data.answer);
       next.status = "failed";
-      next.errorCode = event.data.reason;
+      next.errorCode = event.data.answer?.error_code ?? event.data.reason;
       next.incomplete = event.data.incomplete ?? next.incomplete;
       break;
     case "answer.cancelled":
@@ -601,6 +620,7 @@ function toCitation(citation: {
     revision_digest: citation.revision_digest,
     content_hash: citation.content_hash,
     locator: locator ? describeLocator(locator) : null,
+    sourceLocator: locator,
     detail: null,
     detailLoading: false,
     detailError: null,

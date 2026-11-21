@@ -6,6 +6,7 @@
 import { subscribeAnswer } from "@qa/client";
 import type { AnswerEventV2, Client, InferenceSelection, RetrievalSelection } from "@qa/client";
 import { createKnowledgeSelector, type KnowledgeSelector } from "./selector.js";
+import { createPreviewController, type PreviewController, type PreviewData } from "./preview.js";
 import {
   canSubmit,
   createState,
@@ -20,6 +21,7 @@ import {
   createInferenceSelector,
   createWidgetView,
   type InferenceSelector,
+  type PreviewAnchors,
   type WidgetPosition,
   type WidgetView,
 } from "./view.js";
@@ -30,6 +32,7 @@ export interface ControllerOptions {
   position: WidgetPosition;
   container: HTMLElement;
   initialSelection: RetrievalSelection | null;
+  initialInference?: InferenceSelection | null;
   showKnowledgeSelector: boolean;
   showInferenceSelector: boolean;
 }
@@ -38,6 +41,8 @@ export class WidgetController {
   private state: WidgetState;
   private readonly client: Client;
   private readonly view: WidgetView;
+  private readonly preview: PreviewController;
+  private readonly previewAnchors: PreviewAnchors;
   private readonly selector: KnowledgeSelector | null;
   private readonly inference: InferenceSelector | null;
   private readonly cleanups: Array<() => void> = [];
@@ -63,11 +68,24 @@ export class WidgetController {
 
   constructor(options: ControllerOptions) {
     this.client = options.client;
-    this.state = createState({ initialSelection: options.initialSelection });
+    this.state = createState(options);
+    this.preview = createPreviewController();
+    this.previewAnchors = {
+      citationUrl: (answerId, citationId) =>
+        this.client.getCitationDocumentUrl(answerId, citationId),
+      citationMarkdownUrl: (answerId, citationId) =>
+        this.client.getCitationMarkdownUrl(answerId, citationId),
+      citationKey: (answerId, citationId) => `${answerId}:${citationId}`,
+    };
     this.view = createWidgetView(
-      { title: options.title, position: options.position },
+      {
+        title: options.title,
+        position: options.position,
+        previewAnchors: this.previewAnchors,
+      },
       options.container,
     );
+    this.view.root.append(this.preview.element);
     this.selector = options.showKnowledgeSelector
       ? createKnowledgeSelector(this.state.catalog, this.state.selection, (selection) => {
           void this.applySelection(selection, false);
@@ -184,22 +202,23 @@ export class WidgetController {
         return;
       }
       if (!canSubmit(this.state, question)) return;
-      // The server needs a profile for any answer. Only refuse when the profile
-      // list actually loaded and was empty: a failed list request tells us
-      // nothing, and the server's own answer (e.g. 501 in scaffold mode) must
-      // reach the user instead of a locally invented reason.
-      if (this.inference && this.profileListLoaded && !this.state.inference?.profile_id) {
+      const profile = this.state.inference ?? undefined;
+      // A successful list lets the widget report an unavailable profile before
+      // submitting. If the list request failed, let the server decide.
+      if (this.inference && this.profileListLoaded &&
+        !this.inferenceProfiles.some((item) => item.profile_id === profile?.profile_id)) {
         this.dispatch({
           type: "send/blocked",
           error: {
             title: "未发送问题",
-            message: "服务端没有可用的推理配置；请先在管理端创建配置后再提问。",
+            message: this.inferenceProfiles.length
+              ? "当前推理配置不可用；请选择可用的配置后再提问。"
+              : "服务端没有可用的推理配置；请先在管理端创建配置后再提问。",
             notImplemented: false,
           },
         });
         return;
       }
-      const profile = this.state.inference ?? undefined;
       const requestedSelection = this.state.selection;
       this.dispatch({ type: "submit/start", question });
       try {
@@ -353,13 +372,9 @@ export class WidgetController {
       if (this.state.destroyed) return;
       this.inferenceProfiles = Array.isArray(page.items) ? page.items : [];
       this.profileListLoaded = true;
-      // policy_default is the profile's own default policy, not a placement
-      // filter. Keep the operator's chosen policy and bind the first profile;
-      // the server needs a profile identity even for local_only.
+      // Keep an explicit host or operator choice even if it is unavailable.
       const current = this.state.inference ?? { policy: "local_only" as const, profile_id: null };
-      const profileId = current.profile_id && this.inferenceProfiles.some((profile) => profile.profile_id === current.profile_id)
-        ? current.profile_id
-        : this.inferenceProfiles[0]?.profile_id ?? null;
+      const profileId = current.profile_id ?? this.inferenceProfiles[0]?.profile_id ?? null;
       this.dispatch({ type: "inference/select", inference: { ...current, profile_id: profileId } });
       this.render();
     } catch (error) {
@@ -453,6 +468,7 @@ export class WidgetController {
   destroy(): void {
     if (this.state.destroyed) return;
     this.answerAbort?.abort();
+    this.preview.destroy();
     this.dispatch({ type: "destroy" });
     this.lifetime.abort();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
@@ -534,7 +550,19 @@ export class WidgetController {
       const answerId = turn?.dataset.answerId;
       const citationId = target?.closest<HTMLElement>("[data-citation-id]")?.dataset.citationId;
       if (!target || !answerId) return;
-      if (target.dataset.control === "citation-jump" && citationId) {
+      if (target.dataset.control === "citation-preview" && target.dataset.previewKey) {
+        // A link performs native navigation (including middle/Ctrl click); only
+        // the explicit touch/keyboard button opens the inline preview.
+        if (target instanceof HTMLAnchorElement) return;
+        event.preventDefault();
+        void this.openCitationPreview(answerId, target);
+      } else if (
+        target.dataset.control === "citation-preview-open"
+        && target.dataset.previewKey
+      ) {
+        event.preventDefault();
+        void this.openCitationPreview(answerId, target);
+      } else if (target.dataset.control === "citation-jump" && citationId) {
         const source = target.closest<HTMLElement>(".qa-point-source")
           ?? [...(turn?.querySelectorAll<HTMLElement>(".qa-citations > li[data-citation-id]") ?? [])]
             .find((item) => item.dataset.citationId === citationId);
@@ -548,6 +576,38 @@ export class WidgetController {
         void this.loadCitation(answerId, citationId);
       }
     });
+    // Hover and keyboard focus share one delayed lifecycle. Delegation keeps it
+    // working after renderAnswers replaces a turn node.
+    this.listen(root, "pointerover", (event) => {
+      const target = event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-control="citation-preview"]')
+        : null;
+      if (!(target instanceof HTMLAnchorElement) || !target.dataset.previewKey) return;
+      const answerId = target.closest<HTMLElement>("[data-answer-id]")?.dataset.answerId;
+      if (!answerId) return;
+      this.preview.show(target, () => this.fetchCitationPreview(answerId, target));
+    });
+    this.listen(root, "pointerout", (event) => {
+      const target = event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-control="citation-preview"]')
+        : null;
+      if (target instanceof HTMLAnchorElement) this.preview.hide(target);
+    });
+    this.listen(root, "focusin", (event) => {
+      const target = event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-control="citation-preview"]')
+        : null;
+      if (!(target instanceof HTMLAnchorElement) || !target.dataset.previewKey) return;
+      const answerId = target.closest<HTMLElement>("[data-answer-id]")?.dataset.answerId;
+      if (!answerId) return;
+      this.preview.show(target, () => this.fetchCitationPreview(answerId, target));
+    });
+    this.listen(root, "focusout", (event) => {
+      const target = event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-control="citation-preview"]')
+        : null;
+      if (target instanceof HTMLAnchorElement) this.preview.hide(target);
+    });
     this.listen(form, "submit", (event) => {
       event.preventDefault();
       void this.send(input.value);
@@ -560,8 +620,43 @@ export class WidgetController {
       }
     });
     this.listen(root, "keydown", (event) => {
-      if ((event as KeyboardEvent).key === "Escape") this.close();
+      if ((event as KeyboardEvent).key !== "Escape") return;
+      if (!this.preview.element.hidden) {
+        event.stopPropagation();
+        this.preview.hide();
+        return;
+      }
+      this.close();
     });
+  }
+
+  private async openCitationPreview(answerId: string, anchor: HTMLElement): Promise<void> {
+    this.preview.show(anchor, () => this.fetchCitationPreview(answerId, anchor));
+  }
+
+  private async fetchCitationPreview(
+    answerId: string,
+    anchor: HTMLElement,
+  ): Promise<PreviewData> {
+    const key = anchor.dataset.previewKey ?? "";
+    const citationId = key.slice(key.indexOf(":") + 1);
+    const citation = this.findAnswer(answerId)?.citations.find(
+      (item) => item.citation_id === citationId,
+    );
+    if (!citation) throw new Error("引用已不在当前回答中。");
+    const lookupId = this.findAnswer(answerId)?.sources?.some(
+      (source) => source.citationId === citationId,
+    )
+      ? citation.chunk_id ?? citationId
+      : citationId;
+    const detail = await this.client.getCitation(answerId, lookupId, {
+      signal: this.lifetime.signal,
+    });
+    const context = detail.context;
+    if (!context) {
+      return { status: "unavailable", message: "服务端未提供该引用的阅读上下文。" };
+    }
+    return context as PreviewData;
   }
 
   private listen(target: EventTarget, type: string, handler: (event: Event) => void): void {

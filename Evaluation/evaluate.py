@@ -667,6 +667,7 @@ def _observe(
     hit_by_identity = {
         (hit.kb_id, hit.version_id, hit.revision_id, hit.chunk_id): hit for hit in hits
     }
+    answer_sources = {source.citation.citation_id: source for source in answer.source_evidence}
     for citation in answer.citations:
         if answer_mode is not None and not any(
             citation.citation_id in point.citation_ids for point in answer.answer_points
@@ -675,6 +676,20 @@ def _observe(
         identity = (citation.kb_id, citation.version_id, citation.revision_id, citation.chunk_id)
         expected_qrel = qrel_by_identity.get(identity)
         source_hit = hit_by_identity.get(identity)
+        expanded_source = answer_sources.get(citation.citation_id)
+        anchor_id = expanded_source.expanded_from_chunk_id if expanded_source is not None else None
+        anchor = hit_by_identity.get((*identity[:3], anchor_id)) if anchor_id is not None else None
+        neighbor_match = (
+            expanded_source is not None
+            and expanded_source.citation == citation
+            and anchor is not None
+            and anchor.locator is not None
+            and citation.locator is not None
+            and anchor.locator.kind == citation.locator.kind == "markdown_lines"
+            and bool(anchor.locator.heading) and anchor.locator.heading == citation.locator.heading
+            and hashlib.sha256(citation.quote.encode("utf-8")).hexdigest()
+            == citation.content_hash.removeprefix("sha256:")
+        )
         ok = (
             (citation.kb_id, citation.version_id) in config.published_versions.items()
             and citation.kb_id in case.candidate_kbs
@@ -686,8 +701,8 @@ def _observe(
             and citation.locator == expected_qrel.locator
             # It must also be a chunk this run retrieved, with the same immutable
             # content identity the retriever reported.
-            and source_hit is not None
-            and citation.content_hash == source_hit.content_hash
+            and ((source_hit is not None and citation.content_hash == source_hit.content_hash)
+                 or neighbor_match)
         )
         try:
             detail = adapter.citation(answer.answer_id, citation.citation_id)

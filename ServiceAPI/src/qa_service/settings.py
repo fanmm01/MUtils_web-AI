@@ -12,7 +12,14 @@ from typing import Literal
 from pydantic import Field
 
 from qa_contracts.base import ContractModel
-from qa_contracts.models import RuntimeKind, RuntimeTarget
+from qa_contracts.models import (
+    EXTERNAL_RUNTIME_ID,
+    ExecutionLocation,
+    InferencePolicy,
+    RuntimeKind,
+    RuntimeTarget,
+)
+from qa_contracts.retrieval_text import CONTEXTUAL_KEYWORD_PROFILE
 
 ScaffoldMode = Literal["scaffold", "operational"]
 
@@ -30,7 +37,7 @@ class ChunkingSettings(ContractModel):
 
     target_tokens: int | None = Field(default=None, ge=1)
     overlap_tokens: int | None = Field(default=None, ge=0)
-    keyword_profile: str = "zh-bm25-v1"
+    keyword_profile: str = CONTEXTUAL_KEYWORD_PROFILE
 
     @property
     def configured(self) -> bool:
@@ -86,12 +93,15 @@ class Settings(ContractModel):
     #: bindings. Never accepted from a request; the credential is read from the
     #: environment named by ``QA_EXTERNAL_MODEL_API_KEY`` at call time.
     external_model_endpoint: str | None = None
+    external_model_tag: str | None = None
+    external_model_response_format: Literal["json_schema", "json_object"] = "json_schema"
     #: Server-side authorized local roots (``root_id`` → absolute path).
     source_roots: dict[str, Path] = Field(default_factory=dict)
     selection: SelectionLimits = Field(default_factory=SelectionLimits)
     chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)
     vector: VectorSettings = Field(default_factory=VectorSettings)
     upload: UploadSettings = Field(default_factory=UploadSettings)
+    ocr_language: str | None = None
     organized_answers: bool = True
     retrieval_fetch_k: int = Field(default=30, ge=1)
     candidate_pool_k: int = Field(default=10, ge=1)
@@ -118,6 +128,24 @@ class Settings(ContractModel):
     def is_scaffold(self) -> bool:
         return self.mode == "scaffold"
 
+    @property
+    def external_target(self) -> RuntimeTarget | None:
+        if not (self.external_model_endpoint or "").strip():
+            return None
+        return RuntimeTarget(
+            target_id=EXTERNAL_RUNTIME_ID,
+            kind=RuntimeKind.OPENAI_COMPATIBLE,
+            display_name="OpenAI-compatible",
+            location=ExecutionLocation.CONFIGURED_REMOTE,
+        )
+
+    @property
+    def inference_policies(self) -> list[InferencePolicy]:
+        policies = [InferencePolicy.LOCAL_ONLY]
+        if (self.external_model_endpoint or "").strip():
+            policies.append(InferencePolicy.CONFIGURED)
+        return policies
+
 
 def load_settings(environ: dict[str, str] | None = None) -> Settings:
     """Read ``QA_*`` environment variables without printing or persisting secrets."""
@@ -129,6 +157,11 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
     targets: list[RuntimeTarget] = []
     if raw_targets:
         for entry in json.loads(raw_targets):
+            if (
+                entry["target_id"] == EXTERNAL_RUNTIME_ID
+                or entry.get("kind") == RuntimeKind.OPENAI_COMPATIBLE
+            ):
+                raise ValueError("configure the external runtime with QA_EXTERNAL_MODEL_ENDPOINT")
             targets.append(
                 RuntimeTarget(
                     target_id=entry["target_id"],
@@ -161,6 +194,10 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         external_model_endpoint=(
             env.get("QA_EXTERNAL_MODEL_ENDPOINT", "").strip() or None
         ),
+        external_model_tag=env.get("QA_EXTERNAL_MODEL_TAG", "").strip() or None,
+        external_model_response_format=(
+            env.get("QA_EXTERNAL_MODEL_RESPONSE_FORMAT", "").strip() or "json_schema"
+        ),
         source_roots={key: Path(value) for key, value in roots.items()},
         selection=SelectionLimits(
             max_candidate_kbs=int(env.get("QA_MAX_CANDIDATE_KBS", "20")),
@@ -170,7 +207,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         chunking=ChunkingSettings(
             target_tokens=int(target_tokens) if target_tokens else None,
             overlap_tokens=int(overlap_tokens) if overlap_tokens else None,
-            keyword_profile=env.get("QA_KEYWORD_PROFILE", "zh-bm25-v1"),
+            keyword_profile=env.get("QA_KEYWORD_PROFILE", CONTEXTUAL_KEYWORD_PROFILE),
         ),
         vector=VectorSettings(
             dimension=(
@@ -191,6 +228,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         upload=UploadSettings(
             max_bytes=int(env.get("QA_UPLOAD_MAX_BYTES", str(200 * 1024 * 1024)))
         ),
+        ocr_language=env.get("QA_OCR_LANGUAGE", "").strip() or None,
         retrieval_mode=_retrieval_mode(env.get("QA_RETRIEVAL_MODE")),
         organized_answers=_bool_env(env.get("QA_ORGANIZED_ANSWERS", "true")),
         retrieval_fetch_k=int(env.get("QA_RETRIEVAL_FETCH_K", "30")),

@@ -25,6 +25,7 @@ from qa_contracts.models import (
     ModelRole,
     RoleBinding,
 )
+from qa_contracts.retrieval_text import CONTEXTUAL_KEYWORD_PROFILE
 from qa_contracts.selection import PinnedKBTarget, ResolvedScope
 
 _DIGEST = "sha256:" + "e" * 64
@@ -303,6 +304,33 @@ class Snapshots:
 
     async def search_scope(self, target, access):  # noqa: ANN001, ANN202
         return self.scopes[target.kb_id]
+
+
+@pytest.mark.asyncio
+async def test_contextual_single_snapshot_keeps_dense_passages_in_cosine_order() -> None:
+    class RankedVectors:
+        async def search_authorized(self, vector, scope, k, **kwargs):
+            return [
+                _hit("semantic", "Wait until the indicator turns green."),
+                _hit("overlap", "Release procedure checklist."),
+            ]
+
+    embedder = Embedder()
+    inner = _retriever(
+        keywords=Keywords(), vector_reader=RankedVectors(), embedder=embedder,
+        evidence_reader=Reader(), retrieval_fetch_k=30,
+    )
+    scope = _scope(vector=True).model_copy(
+        update={"keyword_profile": CONTEXTUAL_KEYWORD_PROFILE}
+    )
+    federated = FederatedRetriever(
+        retriever=inner, snapshots=Snapshots({"kb": scope}), embedder=embedder,
+    )
+    federated.set_retrieval_mode("vector")
+    hits = await federated.retrieve(
+        "release procedure", _resolved(), _binding(ModelRole.EMBEDDER), 1, access=_access(),
+    )
+    assert [(hit.chunk_id, hit.channel_ranks) for hit in hits] == [("semantic", {"dense": 1})]
 
 
 @pytest.mark.asyncio

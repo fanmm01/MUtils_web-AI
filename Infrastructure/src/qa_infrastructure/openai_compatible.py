@@ -20,7 +20,9 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator, Mapping
-from typing import Any
+from contextlib import aclosing
+from hashlib import sha256
+from typing import Any, Literal
 
 import httpx
 
@@ -28,16 +30,36 @@ from qa_contracts.answers import DraftFragment, GenerationRequest
 from qa_contracts.errors import (
     InferencePolicyViolation,
     ModelCapabilityMissing,
+    ModelChanged,
     ModelUnavailable,
     ProviderUnavailable,
+    TransientProviderError,
     ValidationFailed,
 )
 from qa_contracts.models import (
+    EXTERNAL_RUNTIME_ID,
     ExecutionLocation,
     InferencePolicy,
+    ModelRef,
     ModelRole,
     RoleBinding,
 )
+
+from .provider_failures import provider_response_error, provider_transport_error
+
+
+async def _is_upstream_failure(response: httpx.Response) -> bool:
+    """Some gateways report their own upstream failures as HTTP 400."""
+    if response.status_code != 400:
+        return False
+    async with aclosing(response.aiter_bytes(chunk_size=4096)) as chunks:
+        body = await anext(chunks, b"")
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return False
+    error = parsed.get("error") if isinstance(parsed, Mapping) else None
+    return isinstance(error, Mapping) and error.get("type") == "upstream_error"
 
 
 class OpenAICompatibleRuntime:
@@ -48,12 +70,21 @@ class OpenAICompatibleRuntime:
         *,
         endpoint: str,
         api_key_env: str = "QA_EXTERNAL_MODEL_API_KEY",
+        model_tag: str | None = None,
+        response_format: Literal["json_schema", "json_object"] = "json_schema",
         transport: httpx.AsyncBaseTransport | None = None,
         timeout: float = 30.0,
     ) -> None:
-        if not endpoint.startswith(("http://", "https://")):
+        parsed = httpx.URL(endpoint)
+        if parsed.scheme not in {"http", "https"} or not parsed.host:
             raise ValueError("external model endpoint must be an absolute HTTP URL")
-        self._endpoint = endpoint.rstrip("/")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError(
+                "external model endpoint cannot contain credentials, query, or fragment"
+            )
+        self._endpoint = str(parsed).rstrip("/").removesuffix("/v1")
+        self._model_tag = model_tag
+        self._response_format = response_format
         self._api_key_env = api_key_env
         self._transport = transport
         self._timeout = timeout
@@ -96,30 +127,49 @@ class OpenAICompatibleRuntime:
         return value.strip() if value and value.strip() else None
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
         key = self._credential()
-        if key is not None:
-            headers["Authorization"] = f"Bearer {key}"
-        return headers
+        if key is None:
+            raise ProviderUnavailable(
+                f"the external model has no credential ({self._api_key_env} is unset)"
+            )
+        return {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
+
+    def model_ref(self, tag: str) -> ModelRef:
+        if self._model_tag is not None and tag != self._model_tag:
+            raise ModelUnavailable(tag, "external model is outside the configured catalog")
+        deployment = sha256(f"{self._endpoint}\0{tag}".encode()).hexdigest()
+        return ModelRef(
+            model_id=f"{EXTERNAL_RUNTIME_ID}:{deployment}",
+            runtime_target_id=EXTERNAL_RUNTIME_ID,
+            exact_tag=tag,
+        )
 
     # -- operations -------------------------------------------------------
     async def list_models(self) -> list[str]:
         """Discovery is read-only and requires the operator's credential."""
         response = await self._request("GET", "/v1/models", None)
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise ProviderUnavailable("external runtime returned an invalid model list") from exc
         data = body.get("data") if isinstance(body, Mapping) else None
         if not isinstance(data, list):
             raise ProviderUnavailable("external runtime returned an invalid model list")
         names: list[str] = []
         for entry in data:
-            if isinstance(entry, Mapping) and isinstance(entry.get("id"), str):
-                names.append(str(entry["id"]))
+            tag = entry.get("id") if isinstance(entry, Mapping) else None
+            if isinstance(tag, str) and tag and (self._model_tag is None or tag == self._model_tag):
+                names.append(tag)
         return names
 
     async def stream(
         self, request: GenerationRequest, binding: RoleBinding
     ) -> AsyncIterator[DraftFragment]:
         self._require_remote_allowed(binding, ModelRole.GENERATOR)
+        if binding.runtime_target_id == EXTERNAL_RUNTIME_ID:
+            configured = self.model_ref(binding.identity.exact_tag)
+            if configured.model_id != binding.identity.model_id:
+                raise ModelChanged("configured deployment", "changed deployment")
         if not request.prompt.strip():
             raise ValidationFailed([])
         payload = {
@@ -134,15 +184,26 @@ class OpenAICompatibleRuntime:
         if request.temperature is not None:
             payload["temperature"] = request.temperature
         if request.response_schema is not None:
-            payload["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "grounded_answer", "strict": True,
-                    "schema": request.response_schema,
-                },
-            }
-        client = self._http()
-        async with client.stream(
+            if self._response_format == "json_object":
+                payload["response_format"] = {"type": "json_object"}
+            else:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "grounded_answer", "strict": True,
+                        "schema": request.response_schema,
+                    },
+                }
+        try:
+            async for fragment in self._stream_response(payload, binding.identity.exact_tag):
+                yield fragment
+        except httpx.HTTPError as exc:
+            raise provider_transport_error(
+                exc, "external runtime stream failed or timed out"
+            ) from exc
+
+    async def _stream_response(self, payload: dict, tag: str) -> AsyncIterator[DraftFragment]:
+        async with self._http().stream(
             "POST", f"{self._endpoint}/v1/chat/completions",
             headers=self._headers(), json=payload,
         ) as response:
@@ -152,18 +213,20 @@ class OpenAICompatibleRuntime:
                 )
             if response.status_code == 404:
                 raise ModelUnavailable(
-                    binding.identity.exact_tag, "external runtime does not serve this model"
+                    tag, "external runtime does not serve this model"
                 )
-            if response.status_code >= 400:
-                raise ProviderUnavailable(
-                    f"external runtime returned HTTP {response.status_code}"
+            if not response.is_success:
+                raise provider_response_error(
+                    response, "external runtime",
+                    upstream_failure=await _is_upstream_failure(response),
                 )
+            finished = False
             async for line in response.aiter_lines():
-                if not line.startswith("data: "):
+                if not line.startswith("data:"):
                     continue
-                data = line[len("data: "):].strip()
+                data = line[len("data:"):].strip()
                 if data == "[DONE]":
-                    break
+                    return
                 try:
                     chunk = json.loads(data)
                 except json.JSONDecodeError as exc:
@@ -173,10 +236,15 @@ class OpenAICompatibleRuntime:
                 choices = chunk.get("choices") if isinstance(chunk, Mapping) else None
                 if not isinstance(choices, list) or not choices:
                     continue
-                delta = choices[0].get("delta") if isinstance(choices[0], Mapping) else None
+                if not isinstance(choices[0], Mapping):
+                    continue
+                finished |= bool(choices[0].get("finish_reason"))
+                delta = choices[0].get("delta")
                 text = delta.get("content") if isinstance(delta, Mapping) else None
                 if isinstance(text, str) and text:
                     yield DraftFragment(text=text)
+            if not finished:
+                raise TransientProviderError("external runtime stream ended before completion")
 
     async def embed(
         self,
@@ -216,12 +284,6 @@ class OpenAICompatibleRuntime:
     async def _request(
         self, method: str, path: str, payload: dict[str, Any] | None
     ) -> httpx.Response:
-        if self._credential() is None and self._api_key_env:
-            # A configured deployment with no credential must say so plainly
-            # rather than attempt an unauthenticated billable call.
-            raise ProviderUnavailable(
-                f"the external model has no credential ({self._api_key_env} is unset)"
-            )
         client = self._http()
         try:
             response = await client.request(
@@ -231,18 +293,18 @@ class OpenAICompatibleRuntime:
                 json=payload,
             )
         except httpx.HTTPError as exc:
-            raise ProviderUnavailable("external runtime request failed") from exc
+            raise provider_transport_error(exc, "external runtime request failed") from exc
         if response.status_code == 401:
             raise ProviderUnavailable("the external model rejected the configured credential")
-        if response.status_code >= 400:
-            raise ProviderUnavailable(
-                f"external runtime returned HTTP {response.status_code}"
-            )
+        if not response.is_success:
+            raise provider_response_error(response, "external runtime")
         return response
 
 
 def build_external_runtime(
-    *, endpoint: str | None, api_key_env: str = "QA_EXTERNAL_MODEL_API_KEY"
+    *, endpoint: str | None, api_key_env: str = "QA_EXTERNAL_MODEL_API_KEY",
+    model_tag: str | None = None,
+    response_format: Literal["json_schema", "json_object"] = "json_schema",
 ) -> OpenAICompatibleRuntime | None:
     """Build the adapter only for an operator-configured endpoint.
 
@@ -251,7 +313,10 @@ def build_external_runtime(
     """
     if not endpoint or not endpoint.strip():
         return None
-    return OpenAICompatibleRuntime(endpoint=endpoint, api_key_env=api_key_env)
+    return OpenAICompatibleRuntime(
+        endpoint=endpoint, api_key_env=api_key_env, model_tag=model_tag,
+        response_format=response_format,
+    )
 
 
 __all__ = ["OpenAICompatibleRuntime", "build_external_runtime"]

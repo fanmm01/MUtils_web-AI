@@ -23,7 +23,7 @@ from qa_contracts.answers import (
     PinnedRequestContext,
     validate_answer_event_sequence_v2,
 )
-from qa_contracts.errors import ProviderUnavailable
+from qa_contracts.errors import ProviderUnavailable, TransientProviderError
 from qa_contracts.knowledge import Chunk, Locator, LocatorKind, Revision
 from qa_contracts.models import (
     EffectiveInference,
@@ -106,7 +106,10 @@ def point(text, refs=None, point_id=None):
     return item
 
 
-def fixture(responses, *, text="办理时间为15个工作日。申请需要身份证。", trace=None):
+def fixture(
+    responses, *, text="办理时间为15个工作日。申请需要身份证。",
+    question="办理时间和申请材料是什么？", trace=None,
+):
     reader = Reader(text)
     identity = ModelIdentity(
         model_id="small",
@@ -167,7 +170,7 @@ def fixture(responses, *, text="办理时间为15个工作日。申请需要身�
         scope_revision=1,
         inference_revision=1,
         binding_id="binding",
-        question="办理时间和申请材料是什么？",
+        question=question,
         prompt="pending",
     )
     call = PinnedAnswerCall(
@@ -228,7 +231,8 @@ async def test_first_numeric_error_receives_specific_feedback_then_repairs():
         }
     )
     final = events[-1].data.answer
-    assert final.answer_mode == "organized"
+    assert final.answer_mode == "partial"
+    assert "申请材料" in final.coverage_note
     assert "15个工作日" in final.text and "30" not in final.text
     assert [req.stage for req in generator.calls] == [
         "selection",
@@ -306,6 +310,88 @@ async def test_legal_empty_selection_does_not_retry_or_organize():
 
 
 @pytest.mark.asyncio
+async def test_unique_fact_recovers_when_the_selector_returns_empty():
+    events, generator, _ = await run(
+        {"selection": '{"selected":[],"evidence":[]}'},
+        text="中央 C 的 MIDI 编号是 60。",
+        question="中央 C 的 MIDI 编号是什么？",
+    )
+    answer = events[-1].data.answer
+    assert answer.answer_mode == "organized"
+    assert "60" in answer.text and answer.citations[0].quote == "中央 C 的 MIDI 编号是 60。"
+    assert [request.stage for request in generator.calls] == ["selection"]
+    assert [event.event for event in events][-3:] == [
+        "citation.ready", "answer.delta", "answer.completed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sourced_but_unresponsive_number_cannot_stream():
+    events, _, _ = await run(
+        {
+            "selection": '{"selected":[1]}',
+            "organization": json.dumps({"points": [point("每八度差 12。")]}),
+            "organization_repair": '{"repairs":[],"abandoned":["p1"]}',
+        },
+        text="中央 C 的 MIDI 编号是 60。每八度差 12。",
+        question="中央 C 的 MIDI 编号是什么？",
+    )
+    assert events[-1].data.answer.answer_mode == "organized"
+    assert events[-1].data.answer.text.strip() == "中央 C 的 MIDI 编号是 60。"
+    assert not any(
+        event.event == "answer.delta" and "12" in event.data.text for event in events
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "text", "expected"),
+    [
+        ("比中央 C 高一个八度的 MIDI 编号是多少？",
+         "- MIDI 编号：C4 = 60，中央 C，每八度差 12", "72（60 + 12）"),
+        ("设备配额减少一个标准批次后，还有多少米？",
+         "设备配额为 36 米。每减少一个标准批次，需要减去 4 米。", "32米（36 − 4）"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_integers_are_derived_from_cited_source(question, text, expected):
+    events, generator, _ = await run({}, text=text, question=question)
+    answer = events[-1].data.answer
+    assert answer.text.strip() == expected
+    assert answer.citations[0].quote == text
+    assert generator.calls == []
+    assert [event.event for event in events][-3:] == [
+        "citation.ready", "answer.delta", "answer.completed",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("question", "text", "reason"),
+    [
+        ("这台设备的采购价格是多少？", "设备配额为 36 米。", "no_evidence"),
+        ("设备配额增加一个标准批次后是多少米？",
+         "设备配额为 36 米。每增加一个标准批次，增加 4 升。", "insufficient_calculation_evidence"),
+        ("设备配额增加一个标准批次后是多少米？",
+         "设备配额为 36 米。每增加一个标准批次，增加 4 米。"
+         "每增加一个标准批次，增加 6 米。", "conflicting_evidence"),
+        ("设备配额扩大百分之三十再减半是多少？",
+         "设备配额为 36 米。", "unsupported_calculation"),
+        ("设备配额增加一个标准批次再减一米是多少？",
+         "设备配额为 36 米。每增加一个标准批次，增加 4 米。", "unsupported_calculation"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_refusal_never_streams_unrelated_candidates(question, text, reason):
+    events, _, _ = await run(
+        {"selection": '{"selected":[1]}'}, text=text, question=question
+    )
+    assert events[-1].event == "answer.refused"
+    assert events[-1].data.reason == reason
+    retrieved = next(event for event in events if event.event == "retrieval.completed")
+    assert retrieved.data.source_evidence == []
+    assert not any(event.event in {"answer.delta", "citation.ready"} for event in events)
+
+
+@pytest.mark.asyncio
 async def test_unknown_selection_corrected_once_without_loading_unknown_id():
     events, generator, reader = await run(
         {
@@ -314,7 +400,7 @@ async def test_unknown_selection_corrected_once_without_loading_unknown_id():
             "organization": json.dumps({"points": [point("申请需要身份证。")]}),
         }
     )
-    assert len(generator.calls) == 3 and events[-1].data.answer.answer_mode == "organized"
+    assert len(generator.calls) == 3 and events[-1].data.answer.answer_mode == "partial"
     assert "99" in generator.calls[1].prompt
     assert all(ids == ["real-chunk"] for ids, _, _ in reader.reads)
 
@@ -351,7 +437,7 @@ async def test_similar_but_distinct_verified_initial_points_are_not_dropped():
         "organization": json.dumps({"points": [
             point("办理服务A需要15个工作日。"), point("办理服务B需要15个工作日。"),
         ]}),
-    }, text=text)
+        }, text=text, question="办理服务A和办理服务B分别要多久？")
     assert len(events[-1].data.answer.answer_points) == 2
     assert len(generator.calls) == 2
 
@@ -374,6 +460,63 @@ async def test_provider_failure_does_not_become_repair():
     )
     assert events[-1].event == "answer.failed" and len(generator.calls) == 2
     assert events[-1].data.answer.source_evidence
+
+
+@pytest.mark.asyncio
+async def test_retry_discards_incomplete_private_selector_output(monkeypatch):
+    monkeypatch.setattr("qa_assistant.calls._RETRY_DELAYS", (0.0, 0.0))
+    failure = TransientProviderError("connection lost")
+    selections = iter([['{"selected":', failure], [failure], '{"selected":[1]}'])
+    events, generator, _ = await run(
+        {
+            "selection": lambda _: next(selections),
+            "organization": json.dumps({"points": [point("办理时间为15个工作日。")]}),
+        },
+        question="办理时间是多久？",
+    )
+    assert events[-1].event == "answer.completed"
+    assert [event.event for event in events].count("answer.delta") == 1
+    attempts = generator.calls[:3]
+    assert [req.stage for req in attempts] == ["selection"] * 3
+    assert len({req.generation_id for req in attempts}) == 3
+    assert len({(req.binding_id, req.prompt, req.attempt) for req in attempts}) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("question", "terminal"),
+    [("办理时间是多久？", "answer.completed"), ("办理费用是多少？", "answer.failed")],
+)
+async def test_selector_exhaustion_uses_verified_direct_answer(monkeypatch, question, terminal):
+    monkeypatch.setattr("qa_assistant.calls._RETRY_DELAYS", (0.0, 0.0))
+    events, generator, _ = await run(
+        {"selection": TransientProviderError("unavailable")}, question=question,
+    )
+    assert events[-1].event == terminal
+    assert [req.stage for req in generator.calls] == ["selection"] * 3
+    final = events[-1].data.answer
+    if terminal == "answer.completed":
+        assert "15个工作日" in final.text and final.citations
+    else:
+        assert final.error_code == "PROVIDER_UNAVAILABLE"
+        assert not final.text and not final.source_evidence
+
+
+@pytest.mark.asyncio
+async def test_interrupted_stream_keeps_verified_prefix_without_replaying(monkeypatch):
+    monkeypatch.setattr("qa_assistant.calls._RETRY_DELAYS", (0.0, 0.0))
+    events, generator, _ = await run({
+        "selection": '{"selected":[1]}',
+        "organization": [
+            '{"points": [' + json.dumps(point("申请需要身份证。")),
+            TransientProviderError("connection lost"),
+        ],
+    })
+    assert [req.stage for req in generator.calls] == ["selection", "organization"]
+    assert events[-1].event == "answer.failed" and events[-1].data.incomplete
+    assert events[-1].data.answer.text == "申请需要身份证。\n"
+    assert [event.event for event in events].count("answer.delta") == 1
+    assert [event.event for event in events].count("citation.ready") == 1
 
 
 @pytest.mark.asyncio

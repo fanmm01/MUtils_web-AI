@@ -41,8 +41,6 @@ async def scaffold_scope(request: Request) -> AccessScope:
     """
     container: Container = request.app.state.container
     kb_ids, _from_explicit_list = await _granted_kb_ids(container)
-    from qa_contracts.models import InferencePolicy
-
     profile_ids: list[str] = []
     if container.store is not None and container.store.opened:
         try:
@@ -57,9 +55,7 @@ async def scaffold_scope(request: Request) -> AccessScope:
         kb_ids=kb_ids,
         can_manage_kb=True,
         can_manage_models=True,
-        # The single-user local operator is explicitly granted the local policy;
-        # an empty allow-list means "no policy", per the frozen contract.
-        allowed_policies=[InferencePolicy.LOCAL_ONLY],
+        allowed_policies=container.settings.inference_policies,
         allowed_profile_ids=profile_ids,
     )
 

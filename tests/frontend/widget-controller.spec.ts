@@ -138,7 +138,7 @@ test("a permanently failing stream ends the turn instead of spinning forever", a
   const shadow = document.querySelector("qa-widget")?.shadowRoot;
   if (!shadow) throw new Error("shadow missing");
   ask(shadow, "断流问题");
-  await vi.waitFor(() => expect(shadow.textContent).toContain("STREAM_DISCONNECTED"), { timeout: 15_000 });
+  await vi.waitFor(() => expect(shadow.textContent).toContain("与问答服务的连接已中断"), { timeout: 15_000 });
   expect(shadow.querySelector<HTMLTextAreaElement>("textarea.qa-input")?.disabled).toBe(false);
 }, 20_000);
 
@@ -150,6 +150,40 @@ test("an inference change with no session is kept as the next session default", 
   // No session yet: changing the selection must not send a PATCH.
   select.dispatchEvent(new Event("change", { bubbles: true }));
   expect(fake.calls.some((call) => call.method === "PATCH" && /\/inference$/.test(call.path))).toBe(false);
+});
+
+test.each([true, false])("a host can choose an external profile with selector visible = %s", async (visible) => {
+  const fake = createFakeApi();
+  fake.state.profiles = [
+    { profile_id: "profile_one", revision: "r1", policy_default: "local_only" },
+    { profile_id: "cloud-answer", revision: "r1", policy_default: "configured" },
+  ];
+  const inference = { profile_id: "cloud-answer", policy: "configured" } as const;
+  const handle = mount({ client: fake.client, initialInference: inference, showInferenceSelector: visible });
+  handles.push(handle);
+  handle.open();
+  const shadow = document.querySelector("qa-widget")!.shadowRoot!;
+  ask(shadow, "使用第三方模型");
+  await vi.waitFor(() => expect(fake.calls.find((call) => call.method === "POST" && /\/answers$/.test(call.path))?.body)
+    .toMatchObject({ inference }));
+  expect(fake.calls.find((call) => call.method === "POST" && call.path === "/v1/sessions")?.body)
+    .toMatchObject({ inference });
+  if (visible) {
+    expect(shadow.querySelector<HTMLSelectElement>("select[name=inference_profile]")?.value).toBe("cloud-answer");
+    expect(shadow.querySelector<HTMLSelectElement>("select[name=inference_policy]")?.value).toBe("configured");
+  }
+});
+
+test("an unavailable host profile does not switch to another model", async () => {
+  const fake = createFakeApi();
+  fake.state.profiles = [{ profile_id: "profile_one", revision: "r1", policy_default: "local_only" }];
+  const handle = mount({ client: fake.client, initialInference: { profile_id: "missing", policy: "configured" } });
+  handles.push(handle);
+  handle.open();
+  const shadow = document.querySelector("qa-widget")!.shadowRoot!;
+  ask(shadow, "使用指定模型");
+  await vi.waitFor(() => expect(shadow.querySelector(".qa-status")?.textContent).toContain("当前推理配置不可用"));
+  expect(fake.calls.some((call) => call.method === "POST" && call.path === "/v1/sessions")).toBe(false);
 });
 
 test("an inference selector without any profile refuses to send", async () => {

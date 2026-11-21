@@ -6,6 +6,7 @@ import hashlib
 import json
 import uuid
 
+from qa_contracts.answers import Answer, AnswerTerminal
 from qa_contracts.base import utc_now
 from qa_contracts.errors import Conflict, NotFound, PermissionDenied, ValidationFailed
 from qa_contracts.operations import (
@@ -117,13 +118,17 @@ class FeedbackService:
             assert_issue_transition(issue.status, IssueStatus.RESOLVED)
         except ValueError as error:
             raise ValidationFailed([{"field": "status", "reason": str(error)}]) from error
-        await self._validate_linked_revision(issue, request, principal, access)
+        original = await self._validate_linked_revision(issue, request, principal, access)
         retest_answer_id = self._retest_answer_for(issue, request)
+        if request.verify_supplement:
+            await self._verify_supplement(original, request, retest_answer_id, principal, access)
         # A resolution must carry evidence: a linked supplemental revision, a
         # proven-successful retest, or an explicit note. A recorded retest id
         # alone is not proof: pending/failed/cancelled/refused answers describe
         # attempts, not verification.
-        proven_retest = await self._retest_is_completed(retest_answer_id, principal, access)
+        proven_retest = request.verify_supplement or await self._retest_is_completed(
+            retest_answer_id, principal, access
+        )
         if not (request.linked_revision_id or proven_retest or request.note.strip()):
             raise ValidationFailed(
                 [
@@ -144,6 +149,7 @@ class FeedbackService:
                     "resolution_note": request.note,
                     "linked_version_id": request.linked_version_id,
                     "linked_revision_id": request.linked_revision_id,
+                    "supplement_verified": request.verify_supplement,
                     "retest_answer_id": retest_answer_id,
                     "resolved_by": principal.principal_id,
                     "resolved_at": now,
@@ -201,7 +207,7 @@ class FeedbackService:
         request: IssueResolution,
         principal: Principal,
         access: object | None = None,
-    ) -> None:
+    ) -> Answer | None:
         """A resolution must link a published revision in the original answer's KB."""
         if request.linked_version_id is None and request.linked_revision_id is None:
             return
@@ -271,6 +277,61 @@ class FeedbackService:
                     }
                 ]
             )
+        return answer
+
+    async def _verify_supplement(
+        self,
+        original: Answer | None,
+        request: IssueResolution,
+        retest_answer_id: str | None,
+        principal: Principal,
+        access: object | None,
+    ) -> None:
+        if original is None or not retest_answer_id:
+            raise ValidationFailed([{
+                "field": "verify_supplement",
+                "reason": "a published supplement and a recorded retest are required",
+            }])
+        if self._conversations is None or self._snapshots is None:
+            raise NotFound("snapshot or conversation service")
+        retest = await self._conversations.get_answer(retest_answer_id, principal, access)
+        if (
+            retest.status != AnswerTerminal.COMPLETED
+            or retest.answer_mode in {"source_only", "refused"}
+            or retest.incomplete
+            or retest.unanswered_facets
+            or retest.question != original.question
+            or not retest.text.strip()
+        ):
+            raise ValidationFailed([{
+                "field": "retest_answer_id",
+                "reason": "the retest must answer the original question in full",
+            }])
+        supplement = next((
+            citation for citation in retest.citations
+            if citation.version_id == request.linked_version_id
+            and citation.revision_id == request.linked_revision_id
+            and citation.quote.strip()
+        ), None)
+        if supplement is None:
+            raise ValidationFailed([{
+                "field": "linked_revision_id",
+                "reason": "the retest must cite the linked published revision",
+            }])
+        original_targets = original.resolved_scope.targets if original.resolved_scope else []
+        matching_target = next(
+            (target for target in original_targets if target.kb_id == supplement.kb_id), None
+        )
+        if matching_target is None:
+            return
+        old = await self._snapshots.get(matching_target.version_id)
+        if old.version_id == supplement.version_id or (
+            supplement.revision_id in old.document_revisions.values()
+        ):
+            raise ValidationFailed([{
+                "field": "linked_revision_id",
+                "reason": "the supplement must be new to the original snapshot",
+            }])
 
     async def retest(
         self,
@@ -302,6 +363,8 @@ class FeedbackService:
             )
             if replay is not None:
                 return replay
+        if issue.supplement_verified:
+            raise Conflict("an issue open for verification", "a verified supplement")
         from qa_contracts.answers import SubmitAnswer
 
         answer = await self._conversations.get_answer(issue.answer_id, principal, access)

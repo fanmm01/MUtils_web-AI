@@ -14,6 +14,7 @@ from qa_contracts.errors import FeatureNotImplemented, ModelCapabilityMissing, P
 from qa_contracts.knowledge import SearchScope
 from qa_contracts.models import EmbeddingProfile, InferenceBinding, ModelRole, RoleBinding
 from qa_contracts.operations import AccessScope
+from qa_contracts.retrieval_text import CONTEXTUAL_KEYWORD_PROFILE
 from qa_contracts.selection import PinnedKBTarget, ProfileGroup, ResolvedScope
 
 if TYPE_CHECKING:
@@ -557,7 +558,15 @@ class FederatedRetriever:
         if failures:
             raise failures[0]
         per_kb = dict(outcomes)
-        all_candidates = self._merge_all(query, per_kb)
+        if (
+            len(search_scopes) == 1
+            and search_scopes[0].keyword_profile == CONTEXTUAL_KEYWORD_PROFILE
+        ):
+            # These ranks already describe one index. Applying the cross-KB
+            # lexical score here can overwrite exact cosine and fusion ranks.
+            all_candidates = next(iter(per_kb.values()))
+        else:
+            all_candidates = self._merge_all(query, per_kb)
         if mode == "fusion_rerank":
             # Only the explicit rerank arm reranks the merged pool; ``fusion``
             # must stay plain RRF so the ablation measures what it claims.

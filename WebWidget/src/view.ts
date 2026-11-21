@@ -11,6 +11,16 @@ import css from "./styles.css?inline";
 export type MessageRole = "notice" | "user" | "assistant" | "refusal";
 export type WidgetPosition = "bottom-right" | "bottom-left";
 
+/** DOM hooks for the citation/document preview; no request is made here. */
+export interface PreviewAnchors {
+  /** URL for one citation's fixed-revision reader. */
+  citationUrl(answerId: string, citationId: string): string | null;
+  /** URL for the full Markdown of that citation (not shown as a link by default). */
+  citationMarkdownUrl(answerId: string, citationId: string): string | null;
+  /** Stable identity used by the preview cache and late-response guard. */
+  citationKey(answerId: string, citationId: string): string;
+}
+
 export interface PanelParts {
   panel: HTMLElement;
   /** The scrolling region that holds scope, messages and status. */
@@ -158,7 +168,7 @@ export function createInferenceSelector(): InferenceSelector {
     note.textContent = availableProfiles.length === 0
       ? "尚未检测到可用的推理配置；请让管理员先检测运行时并创建/绑定推理配置。"
       : configured
-        ? "按服务端推理配置的策略发送；切换对下一轮问答生效。"
+        ? "此配置可使用外接模型生成回答；切换对下一轮问答生效。"
         : "仅使用本地运行时；所选配置的模型仍在本机执行，服务端不允许回退到远程。";
   };
   return {
@@ -176,12 +186,16 @@ export function createInferenceSelector(): InferenceSelector {
       const wanted = touched && knownProfile
         ? profile.value
         : current?.profile_id ?? (profiles.length === 1 ? profiles[0]?.profile_id ?? "" : "");
+      const listed = profiles.some((item) => item.profile_id === wanted);
       profile.replaceChildren(
         ...(profiles.length === 0
           ? [h("option", { value: "" }, "（无可用配置）")]
-          : profiles.map((item) => h("option", { value: item.profile_id }, `${item.profile_id} @ ${item.revision}`))),
+          : [
+            ...(!listed ? [h("option", { value: "", disabled: true }, "请选择推理配置")] : []),
+            ...profiles.map((item) => h("option", { value: item.profile_id }, `${item.profile_id} @ ${item.revision}`)),
+          ]),
       );
-      profile.value = wanted && profiles.some((item) => item.profile_id === wanted) ? wanted : "";
+      profile.value = listed ? wanted : "";
       note.dataset.revision = revision === null ? "" : String(revision);
       if (state === "loading" && profiles.length === 0) {
         note.textContent = "正在读取服务端推理配置…";
@@ -208,7 +222,7 @@ export function renderMessage(role: MessageRole, text: string): HTMLElement {
 }
 
 export function createWidgetView(
-  options: { title: string; position: WidgetPosition },
+  options: { title: string; position: WidgetPosition; previewAnchors?: PreviewAnchors },
   container: HTMLElement,
 ): WidgetView {
   const id = `qa-widget-${++uid}`;
@@ -276,7 +290,7 @@ export function createWidgetView(
       for (const answer of wanted) {
         const existing = [...parts.messages.querySelectorAll<HTMLElement>(".qa-turn")]
           .find((node) => node.dataset.answerId === answer.answerId);
-        const fresh = renderTurn(answer);
+        const fresh = renderTurn(answer, options.previewAnchors);
         if (openAnswers.has(answer.answerId)) {
           const box = fresh.querySelector<HTMLDetailsElement>(".qa-citation-box");
           if (box) box.open = true;
@@ -324,7 +338,53 @@ export function createWidgetView(
   };
 }
 
-function renderTurn(answer: AnswerState): HTMLElement {
+function citationMeta(
+  answerId: string,
+  citation: AnswerState["citations"][number],
+  title: string,
+  anchors?: PreviewAnchors,
+): HTMLElement {
+  const locator = citation.locator ? ` · ${citation.locator}` : "";
+  const url = anchors?.citationUrl(answerId, citation.citation_id) ?? null;
+  const key = anchors?.citationKey(answerId, citation.citation_id) ?? "";
+  const label = `${title}${locator}`;
+  if (!url) {
+    return h("p", { class: "qa-citation-meta" }, label);
+  }
+  const link = h(
+    "a",
+    {
+      class: "qa-citation-location",
+      href: url,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      "data-control": "citation-preview",
+      "data-preview-key": key,
+      "aria-label": `阅读固定版本：${label}`,
+    },
+    label,
+  );
+  const previewButton = h(
+    "button",
+    {
+      type: "button",
+      class: "qa-link qa-preview-toggle",
+      "data-control": "citation-preview-open",
+      "data-preview-key": key,
+      "aria-label": `预览上下文：${label}`,
+    },
+    "预览上下文",
+  );
+  return h(
+    "p",
+    { class: "qa-citation-meta" },
+    link,
+    " ",
+    previewButton,
+  );
+}
+
+function renderTurn(answer: AnswerState, anchors?: PreviewAnchors): HTMLElement {
   const body = h("div", {
     class: "qa-answer-body",
     // Only a pending answer is a live region: that is the text that changes
@@ -341,7 +401,8 @@ function renderTurn(answer: AnswerState): HTMLElement {
     body.append(h("p", { class: "qa-note", role: "note" }, "仅提供检索原文，未形成通过核验的 AI 整理。"));
   }
   if (answer.sentences.length === 0 && points.length === 0 && answer.status === "pending") {
-    body.append(h("p", { class: "qa-typing" }, "正在检索并生成…"));
+    body.append(h("p", { class: "qa-typing" },
+      sources.length ? "已找到相关资料，正在核验回答…" : "正在检索相关资料…"));
   } else if (points.length && answer.answerMode !== "source_only") {
     const list = h("ul", { class: "qa-answer-points" });
     for (const point of points) {
@@ -363,9 +424,12 @@ function renderTurn(answer: AnswerState): HTMLElement {
           "aria-label": `查看原文 ${ref}`,
         }, `[${ref}]`),
         h("blockquote", { class: "qa-point-source-quote" }, renderSafeText(citation.quote)),
-        h("p", { class: "qa-citation-meta" },
+        citationMeta(
+          answer.answerId,
+          citation,
           source?.documentTitle || citation.detail?.document_title || "原文片段",
-          citation.locator ? ` · ${citation.locator}` : ""));
+          anchors,
+        ));
         item.append(original);
       }
       list.append(item);
@@ -396,8 +460,13 @@ function renderTurn(answer: AnswerState): HTMLElement {
             source.selectionReason ? ` · ${source.selectionReason}` : ""),
         ] : []),
         h("blockquote", {}, renderSafeText(citation.quote)),
-        h("p", { class: "qa-citation-meta" }, `${citation.kb_id} · ${citation.version_id} · ${citation.revision_id}`,
-          citation.locator ? ` · ${citation.locator}` : ""),
+        citationMeta(
+          answer.answerId,
+          citation,
+          source?.documentTitle || citation.detail?.document_title || "文档（未提供标题）",
+          anchors,
+        ),
+        h("p", { class: "qa-citation-meta" }, `${citation.kb_id} · ${citation.version_id} · ${citation.revision_id}`),
         detailsButton,
       );
       if (citation.detail) {
@@ -421,8 +490,30 @@ function renderTurn(answer: AnswerState): HTMLElement {
   if (answer.inference) nodes.push(h("p", { class: "qa-answer-meta" },
     `推理修订：${answer.inference.profileRevision ?? "未提供"} · ${answer.inference.roles.join("、") || "无角色"}`));
   nodes.push(body);
-  if (answer.status === "refused") nodes.push(renderMessage("refusal", `无法回答：${answer.refusalReason ?? "证据不足"}`));
-  else if (answer.status === "failed") nodes.push(renderMessage("notice", `回答失败${answer.incomplete ? "（输出不完整）" : ""}：${answer.errorCode ?? "未知错误"}`));
+  if (answer.status === "refused") {
+    const reasons: Record<string, string> = {
+      no_evidence: "当前知识库没有足够资料回答这个问题。",
+      conflicting_evidence: "当前资料存在冲突，请补充适用条件或说明要以哪份资料为准。",
+      needs_clarification: "请补充你要查询的对象或适用条件。",
+      unsupported_calculation: "当前只支持由原文验证的一次同单位整数加减。",
+      insufficient_calculation_evidence: "当前资料缺少可核验的计算数值或条件。",
+    };
+    const reason = answer.refusalReason ?? "证据不足";
+    nodes.push(renderMessage("refusal", `无法回答：${reasons[reason] ?? reason}`));
+  }
+  else if (answer.status === "failed") {
+    const reasons: Record<string, string> = {
+      PROVIDER_UNAVAILABLE: "模型服务暂时不可用，暂时无法完成回答。请稍后重试。",
+      MODEL_UNAVAILABLE: "当前配置的模型不可用，请联系管理员检查模型配置。",
+      MODEL_CAPABILITY_MISSING: "当前配置缺少问答所需的模型能力，请联系管理员。",
+      MODEL_CHANGED: "模型配置已变化，请重新选择模型后再试。",
+      INFERENCE_POLICY_VIOLATION: "当前推理策略无法使用所选模型，请检查配置。",
+      STREAM_DISCONNECTED: "与问答服务的连接已中断，请稍后查看结果。",
+    };
+    const message = reasons[answer.errorCode ?? ""] ?? "暂时无法完成回答，请稍后重试。";
+    const prefix = answer.incomplete ? "输出不完整，已保留中断前核验的内容。" : "";
+    nodes.push(renderMessage("notice", `${message}${prefix}`));
+  }
   else if (answer.status === "cancelled") nodes.push(renderMessage("notice", answer.incomplete ? "回答已取消（输出不完整）。" : "回答已取消。"));
   if (answer.answerId && ["completed", "refused"].includes(answer.status)) {
     const actions = h("div", { class: "qa-feedback" },

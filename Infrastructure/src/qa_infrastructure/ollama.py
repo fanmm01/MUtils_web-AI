@@ -29,6 +29,7 @@ from qa_contracts.errors import (
     ModelUnavailable,
     PermissionDenied,
     ProviderUnavailable,
+    TransientProviderError,
     ValidationFailed,
 )
 from qa_contracts.model_ports import authorize_discovery
@@ -55,6 +56,8 @@ from qa_contracts.models import (
     TransferState,
     authorize_role_binding,
 )
+
+from .provider_failures import provider_response_error, provider_transport_error
 
 
 class _MissingLocalModel(ModelUnavailable):
@@ -100,14 +103,14 @@ class HttpxOllamaTransport:
         except httpx.HTTPError as exc:
             # A raw httpx error escapes every ``except APIError`` handler and
             # kills the worker loop; transport failures are provider failures.
-            raise ProviderUnavailable("runtime request failed") from exc
+            raise provider_transport_error(exc, "runtime request failed") from exc
         return _response_json(response)
 
     async def post_json(self, url: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
         try:
             response = await self._client.post(url, json=dict(body))
         except httpx.HTTPError as exc:
-            raise ProviderUnavailable("runtime request failed") from exc
+            raise provider_transport_error(exc, "runtime request failed") from exc
         return _response_json(response)
 
     async def _stream(self, url: str, body: Mapping[str, Any]):
@@ -134,7 +137,7 @@ class HttpxOllamaTransport:
                         )
                     ):
                         raise ProviderUnavailable("model_memory_insufficient")
-                _raise_status(response.status_code)
+                _raise_status(response)
                 async for line in response.aiter_lines():
                     if not line:
                         continue
@@ -147,7 +150,7 @@ class HttpxOllamaTransport:
                     if isinstance(parsed, dict):
                         yield parsed
         except httpx.HTTPError as exc:
-            raise ProviderUnavailable("runtime request failed") from exc
+            raise provider_transport_error(exc, "runtime request failed") from exc
 
     def stream_json(self, url: str, body: Mapping[str, Any]):
         return self._stream(url, body)
@@ -531,7 +534,8 @@ class OllamaRuntime:
             if isinstance(text, str) and text:
                 yield DraftFragment(text=text)
             if item.get("done") is True:
-                break
+                return
+        raise TransientProviderError("runtime stream ended before completion")
 
     async def cancel_call(self, handle: TransferHandle) -> CancelResult:
         del handle
@@ -814,7 +818,7 @@ def _response_json(response: httpx.Response) -> Mapping[str, Any]:
             and re.fullmatch(r"json: unsupported value: (?:NaN|[+-]?Inf)", error)
         ):
             raise _UnembeddableInput("runtime returned a non-finite vector")
-    _raise_status(response.status_code)
+    _raise_status(response)
     try:
         body = response.json()
     except ValueError as exc:
@@ -824,11 +828,11 @@ def _response_json(response: httpx.Response) -> Mapping[str, Any]:
     return body
 
 
-def _raise_status(status: int) -> None:
-    if status < 200 or status >= 300:
-        if status == 404:
+def _raise_status(response: httpx.Response) -> None:
+    if not response.is_success:
+        if response.status_code == 404:
             raise ModelUnavailable("unknown", "runtime endpoint returned not found")
-        raise ProviderUnavailable(f"runtime returned HTTP {status}")
+        raise provider_response_error(response, "runtime")
 
 
 def _optional_string(value: object) -> str | None:

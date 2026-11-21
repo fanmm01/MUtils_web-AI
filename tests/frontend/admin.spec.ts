@@ -386,6 +386,36 @@ test("testSelectAndImportDirectory", async () => {
   navigate("versions");
   await vi.waitFor(() => expect(textOf(root, `tr[data-version-id="${version.version_id}"]`)).toContain("活动版本"));
 });
+test("document list title opens the pinned reader and previews on hover", async () => {
+  let docId = "";
+  let revisionId = "";
+  const { fake, root } = mountAdmin({
+    setup: (fake) => {
+      const kbId = fake.seedKB("阅读").kb_id;
+      const doc = fake.seedDocument(kbId, "长文.md", "# 标题\n\n第一段。", "src_read", "long.md");
+      docId = doc.document_id;
+      revisionId = doc.latest_revision_id;
+      return `#/content?kb=${kbId}`;
+    },
+  });
+  const row = await vi.waitFor(() => find<HTMLTableRowElement>(root, `tr[data-document-id="${docId}"]`));
+  const link = find<HTMLAnchorElement>(row, "a[data-control=document-preview]");
+  expect(link.getAttribute("href")).toContain(`/v1/documents/${docId}/read`);
+  expect(link.getAttribute("href")).toContain(`revision_id=${revisionId}`);
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+
+  link.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+  await vi.waitFor(() =>
+    expect(callsTo(fake, "GET", `/v1/documents/${docId}/preview`)).toHaveLength(1),
+  );
+  const request = callsTo(fake, "GET", `/v1/documents/${docId}/preview`)[0];
+  expect(request?.query.get("revision_id")).toBe(revisionId);
+  await vi.waitFor(() => expect(textOf(root, ".qa-hover-preview")).toContain("第一段"));
+  // The separate editor entry point is unchanged.
+  expect(find<HTMLButtonElement>(row, "button", "查看/编辑")).not.toBeNull();
+});
+
 test("testEditAndPublishContent", async () => {
   let kbId = "";
   let docId = "";
@@ -999,6 +1029,47 @@ test("models page creates the first inference profile from verified models", asy
   });
   await vi.waitFor(() => expect(textOf(root)).toContain("已新建推理配置 local-default"));
   expect(fake.state.profiles.map((profile) => profile.profile_id)).toContain("local-default");
+});
+
+test("models page offers an external generator with the configured policy", async () => {
+  const remote = "openai-compatible";
+  const modelId = remote + ":gateway-model";
+  const { fake, root } = mountAdmin({
+    setup: (fake) => {
+      vi.spyOn(fake.client, "modelCapabilities").mockResolvedValue({
+        mode: "operational",
+        runtimes: [{ kind: "openai_compatible", supports_install: "absent" }],
+      });
+      fake.state.runtimes = [{
+        target_id: remote, kind: "openai_compatible", running: "present",
+        observed_at: "2026-11-20T00:00:00Z",
+      }];
+      fake.state.models = [{
+        model_id: modelId, runtime_target_id: remote, exact_tag: "gateway-model",
+        identity_status: "unresolved", digest: null,
+      }];
+      return "#/models";
+    },
+  });
+  await waitText(root, "gateway-model");
+  const creator = find<HTMLFieldSetElement>(root, 'fieldset[aria-label="新建推理配置"]');
+  const policy = find<HTMLSelectElement>(creator, "select[name=new_policy_default]");
+  const generator = find<HTMLSelectElement>(creator, "select[name=new_role_generator]");
+  const embedder = find<HTMLSelectElement>(creator, "select[name=new_role_embedder]");
+  const option = (field: HTMLSelectElement) => [...field.options].some((row) => row.value === modelId);
+  expect(option(generator)).toBe(false);
+  policy.value = "configured";
+  policy.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(option(generator)).toBe(true));
+  expect(option(embedder)).toBe(false);
+  generator.value = modelId;
+  click(creator, "新建推理配置");
+  await vi.waitFor(() => expect(callsTo(fake, "POST", "/v1/inference-profiles")).toHaveLength(1));
+  expect(callsTo(fake, "POST", "/v1/inference-profiles")[0]?.body).toMatchObject({
+    policy_default: "configured",
+    roles: { generator: { model_id: modelId, identity_status: "unresolved" } },
+  });
+  expect(find<HTMLButtonElement>(root, "button", "生成安装预览").disabled).toBe(true);
 });
 
 test("a resume that supersedes the install is followed in a new job card", async () => {

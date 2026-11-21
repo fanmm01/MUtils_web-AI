@@ -471,6 +471,7 @@ class SourceEvidence(ContractModel):
     document_title: str = ""
     selected: bool = False
     selection_reason: str = "candidate"
+    expanded_from_chunk_id: ID | None = None
 
 
 class CitationCheckResult(ContractModel):
@@ -480,10 +481,67 @@ class CitationCheckResult(ContractModel):
     issues: list[ValidationIssue] = Field(default_factory=list)
 
 
+class ReadingContextLine(ContractModel):
+    """One line of the server-owned reading projection, not the raw file line."""
+
+    line: int = Field(ge=1)
+    text: str = ""
+    cited: bool = False
+
+
+class ReadingContextWindow(ContractModel):
+    """A bounded window around one citation range in the reading projection."""
+
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    cited_ranges: list[tuple[int, int]] = Field(default_factory=list)
+    lines: list[ReadingContextLine] = Field(default_factory=list)
+
+
+class CitationReadingContext(ContractModel):
+    """Reader-safe excerpt around a verified citation.
+
+    ``status`` never claims a precise location that the stored projection cannot
+    prove. ``unavailable`` and ``ambiguous`` still carry the verified quote so a
+    reader can inspect the evidence without a fabricated line number.
+    """
+
+    projection_version: str = "reading-v1"
+    status: Literal["mapped", "ambiguous", "unavailable"] = "unavailable"
+    basis: str = ""
+    message: str = ""
+    quoted: str = ""
+    document_id: ID | None = None
+    reading_format: Literal["markdown", "text", "qa", "unavailable"] = "unavailable"
+    cited_ranges: list[tuple[int, int]] = Field(default_factory=list)
+    windows: list[ReadingContextWindow] = Field(default_factory=list)
+    total_lines: int = Field(default=0, ge=0)
+    truncated: bool = False
+
+
+class DocumentReadingPreview(ContractModel):
+    """Bounded preview for a document-list entry at an explicit revision."""
+
+    document_id: ID
+    revision_id: ID
+    revision_digest: str
+    kb_id: ID
+    document_title: str
+    kb_name: str = ""
+    context: CitationReadingContext
+    document_path: str
+
+
 class CitationDetail(ContractModel):
     citation: Citation
     kb_name: str
     document_title: str
+    document_id: ID | None = None
+    #: API-relative HTML reader path; the full document was authorized already.
+    document_path: str = ""
+    #: API-relative ``text/markdown`` path for agents and the CLI.
+    document_markdown_path: str = ""
+    context: CitationReadingContext | None = None
 
 
 class DraftFragment(ContractModel):
@@ -553,6 +611,7 @@ class Answer(ContractModel):
     answer_points: list[AnswerPoint] = Field(default_factory=list)
     source_evidence: list[SourceEvidence] = Field(default_factory=list)
     answer_mode: Literal["organized", "partial", "source_only", "refused"] | None = None
+    unanswered_facets: list[str] = Field(default_factory=list)
     coverage_note: str = ""
     trace_id: str | None = None
     incomplete: bool = False
@@ -931,5 +990,6 @@ PinnedAnswerCall.model_rebuild()
 Hit.model_rebuild()
 Citation.model_rebuild()
 CitationDetail.model_rebuild()
+DocumentReadingPreview.model_rebuild()
 SearchResult.model_rebuild()
 AskResponse.model_rebuild()

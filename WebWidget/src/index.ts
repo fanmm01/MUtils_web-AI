@@ -4,8 +4,10 @@
  * the host supplies, never from these options.
  */
 
-import { createClient, type Client, type RetrievalSelection } from "@qa/client";
+import { createClient, type Client, type InferenceSelection, type RetrievalSelection } from "@qa/client";
 import { WidgetController } from "./controller.js";
+import { createPreviewController } from "./preview.js";
+import type { PreviewController, PreviewData } from "./preview.js";
 import type { WidgetPosition } from "./view.js";
 
 export interface WidgetOptions {
@@ -15,6 +17,8 @@ export interface WidgetOptions {
   getCredential?: () => string | null | Promise<string | null>;
   /** Default scope for the first session; omitted means auto selection. */
   initialSelection?: RetrievalSelection | null;
+  /** Select a server inference profile for the first session. */
+  initialInference?: InferenceSelection & { profile_id: string };
   title?: string;
   position?: WidgetPosition;
   /** Where the widget host element is appended; defaults to document.body. */
@@ -36,6 +40,10 @@ export interface WidgetHandle {
 
 export type { WidgetPosition };
 
+/** Shared by the embedded widget and the admin document list. */
+export { createPreviewController };
+export type { PreviewController, PreviewData };
+
 export function mount(options: WidgetOptions): WidgetHandle {
   const client = options.client ?? defaultClient(options);
   const controller = new WidgetController({
@@ -44,6 +52,7 @@ export function mount(options: WidgetOptions): WidgetHandle {
     position: options.position ?? "bottom-right",
     container: options.container ?? document.body,
     initialSelection: options.initialSelection ?? null,
+    initialInference: options.initialInference ?? null,
     showKnowledgeSelector: options.showKnowledgeSelector ?? true,
     showInferenceSelector: options.showInferenceSelector ?? true,
   });

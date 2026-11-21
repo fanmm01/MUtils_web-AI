@@ -11,19 +11,26 @@ into an empty success.
 
 from __future__ import annotations
 
+import asyncio
+import codecs
 import io
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from threading import Lock
+from typing import TYPE_CHECKING, BinaryIO
 
 from qa_contracts.knowledge import Locator, ParsedBlock, ParsedDocument
+
+if TYPE_CHECKING:
+    from pypdfium2 import PdfPage
 
 SUPPORTED_EXTENSIONS: tuple[str, ...] = ("md", "txt", "doc", "docx", "xls", "xlsx", "pdf")
 
 _TEXT_ENCODINGS = ("utf-8-sig", "utf-8", "gb18030")
+_PDFIUM_LOCK = Lock()  # PDFium calls must be serialized across threads.
 
 
 class ParseFailure(Exception):
@@ -41,6 +48,7 @@ class ParseOptions:
     ocr_enabled: bool = False
     conversion_timeout_seconds: int = 60
     diagnostics: list[str] = field(default_factory=list)
+    ocr_language: str = "eng"
 
 
 @dataclass(slots=True)
@@ -56,7 +64,13 @@ def detect_kind(relative_path: str) -> str | None:
 
 
 def _decode(data: bytes) -> tuple[str, str]:
-    for encoding in _TEXT_ENCODINGS:
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encodings = ("utf-32",)
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encodings = ("utf-16",)
+    else:
+        encodings = _TEXT_ENCODINGS
+    for encoding in encodings:
         try:
             return data.decode(encoding), encoding
         except UnicodeDecodeError:
@@ -109,17 +123,21 @@ def _line_blocks(text: str, kind: str) -> list[ParsedBlock]:
 
 
 class TextParser:
-    async def parse(self, stream: BinaryIO, options: ParseOptions) -> ParsedDocument:
+    async def parse(self, stream: BinaryIO, options: ParseOptions, kind: str) -> ParsedDocument:
         data = stream.read()
         if len(data) > options.max_bytes:
             raise ParseFailure("FILE_TOO_LARGE", "file exceeds the configured size limit")
         text, encoding = _decode(data)
-        return ParsedDocument(blocks=_line_blocks(text, "md" if _looks_markdown(text) else "txt"),
-                              diagnostics=[f"decoded as {encoding}"])
-
-
-def _looks_markdown(text: str) -> bool:
-    return any(line.lstrip().startswith("#") for line in text.splitlines()[:50])
+        # The block text is stripped and blank lines are joined for indexing.
+        # Keep a separate reading projection that preserves the decoded file's
+        # own line structure; it never enters Revision.digest or chunk identity.
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        return ParsedDocument(
+            blocks=_line_blocks(text, kind),
+            diagnostics=[f"decoded as {encoding}"],
+            reading_text=normalized,
+            reading_format="markdown" if kind == "md" else "text",
+        )
 
 
 class WordParser:
@@ -259,6 +277,9 @@ def _parse_xls(data: bytes) -> ParsedDocument:
 
 
 class PDFParser:
+    def __init__(self, ocr: OCRAdapter | None = None) -> None:
+        self._ocr = ocr or OCRAdapter()
+
     async def parse(self, stream: BinaryIO, options: ParseOptions) -> ParsedDocument:
         data = stream.read()
         if len(data) > options.max_bytes:
@@ -271,17 +292,17 @@ class PDFParser:
             reader = PdfReader(io.BytesIO(data))
             if reader.is_encrypted:
                 try:
-                    reader.decrypt("")
+                    unlocked = reader.decrypt("")
                 except Exception as exc:
-                    raise ParseFailure(
-                        "ENCRYPTED_DOCUMENT", "PDF requires a password"
-                    ) from exc
+                    raise ParseFailure("ENCRYPTED_DOCUMENT", "PDF requires a password") from exc
+                if not unlocked:
+                    raise ParseFailure("ENCRYPTED_DOCUMENT", "PDF requires a password")
             pages: list[ParsedBlock] = []
-            empty_pages = 0
+            empty_pages: list[int] = []
             for number, page in enumerate(reader.pages, start=1):
                 text = (page.extract_text() or "").strip()
                 if not text:
-                    empty_pages += 1
+                    empty_pages.append(number)
                     continue
                 pages.append(
                     ParsedBlock(text=text, locator=Locator(kind="pdf_page", page=number))
@@ -291,48 +312,151 @@ class PDFParser:
         except Exception as exc:
             raise ParseFailure("CORRUPT_DOCUMENT", "PDF could not be opened") from exc
         diagnostics = [f"{len(reader.pages)} page(s) read"]
+        unresolved = len(empty_pages)
         if empty_pages:
-            diagnostics.append(f"{empty_pages} page(s) have no text layer")
-        if empty_pages and not pages:
-            if not options.ocr_enabled:
+            diagnostics.append(f"{len(empty_pages)} page(s) have no text layer")
+            if options.ocr_enabled:
+                try:
+                    recognized = await self._ocr.extract(
+                        io.BytesIO(data), options, page_numbers=empty_pages
+                    )
+                except ParseFailure as failure:
+                    if not pages:
+                        raise
+                    diagnostics.append(f"{failure.code}: {failure.message}")
+                else:
+                    pages.extend(recognized)
+                    pages.sort(key=lambda block: block.locator.page or 0)
+                    unresolved -= len(recognized)
+                    diagnostics.append(f"OCR extracted text from {len(recognized)} page(s)")
+                    if unresolved:
+                        diagnostics.append(f"{unresolved} page(s) yielded no OCR text")
+                    if not pages:
+                        raise ParseFailure("OCR_NO_TEXT", "OCR did not recognize any PDF text")
+            elif not pages:
                 raise ParseFailure(
                     "OCR_REQUIRED", "the PDF has no text layer; enable OCR explicitly"
                 )
-            raise ParseFailure(
-                "OCR_UNAVAILABLE", "OCR is enabled but no OCR adapter is configured"
-            )
-        return ParsedDocument(blocks=pages, diagnostics=diagnostics, needs_ocr=bool(empty_pages))
+        return ParsedDocument(blocks=pages, diagnostics=diagnostics, needs_ocr=bool(unresolved))
 
 
 class OCRAdapter:
-    """Dependency report only; OCR execution is not configured in P2-A1."""
+    """Recognize rendered PDF pages with a local Tesseract process."""
 
     def check_dependencies(self) -> ParserCapability:
+        if shutil.which("tesseract") is None:
+            return ParserCapability("ocr", available=False, diagnostic="tesseract is not on PATH")
+        return ParserCapability("ocr", available=True)
+
+    async def extract(
+        self, stream: BinaryIO, options: ParseOptions, *, page_numbers: list[int] | None = None
+    ) -> list[ParsedBlock]:
         binary = shutil.which("tesseract")
         if binary is None:
-            return ParserCapability("ocr", available=False, diagnostic="tesseract is not on PATH")
-        return ParserCapability(
-            "ocr", available=False,
-            diagnostic="tesseract found, but page rasterization/OCR is not configured yet",
-        )
+            raise ParseFailure("OCR_UNAVAILABLE", "Tesseract is not on the worker PATH")
+        data = stream.read(options.max_bytes + 1)
+        if len(data) > options.max_bytes:
+            raise ParseFailure("FILE_TOO_LARGE", "file exceeds the configured size limit")
+        return await asyncio.to_thread(self._extract, data, options, binary, page_numbers)
 
-    async def extract(self, stream: BinaryIO, options: ParseOptions) -> list[ParsedBlock]:
-        del stream, options
-        raise ParseFailure("OCR_UNAVAILABLE", "OCR extraction is not configured in this phase")
+    @staticmethod
+    def _extract(
+        data: bytes, options: ParseOptions, binary: str, page_numbers: list[int] | None
+    ) -> list[ParsedBlock]:
+        try:
+            import pypdfium2
+        except ImportError as exc:  # pragma: no cover - dependency is declared
+            raise ParseFailure("OCR_UNAVAILABLE", "PDFium is not installed") from exc
+
+        try:
+            languages = subprocess.run(
+                [binary, "--list-langs"], capture_output=True, check=True,
+                timeout=options.conversion_timeout_seconds,
+            ).stdout.decode("utf-8", errors="replace").splitlines()
+        except subprocess.TimeoutExpired as exc:
+            raise ParseFailure("OCR_TIMEOUT", "checking Tesseract languages timed out") from exc
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise ParseFailure(
+                "OCR_UNAVAILABLE", "Tesseract language data could not be checked"
+            ) from exc
+        if not set(options.ocr_language.split("+")).issubset(languages):
+            raise ParseFailure("OCR_UNAVAILABLE", "configured Tesseract language data is missing")
+
+        try:
+            with _PDFIUM_LOCK:
+                document = pypdfium2.PdfDocument(data)
+                numbers = page_numbers if page_numbers is not None else range(1, len(document) + 1)
+        except pypdfium2.PdfiumError as exc:
+            raise ParseFailure("OCR_RENDER_FAILED", "PDF could not be opened for OCR") from exc
+        blocks: list[ParsedBlock] = []
+        try:
+            for number in numbers:
+                try:
+                    with _PDFIUM_LOCK:
+                        image = _render_ocr_page(document[number - 1])
+                except pypdfium2.PdfiumError as exc:
+                    raise ParseFailure(
+                        "OCR_RENDER_FAILED", f"could not render page {number}"
+                    ) from exc
+                try:
+                    result = subprocess.run(
+                        [binary, "stdin", "stdout", "-l", options.ocr_language],
+                        input=image, capture_output=True, check=True,
+                        timeout=options.conversion_timeout_seconds,
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    raise ParseFailure("OCR_TIMEOUT", f"OCR timed out on page {number}") from exc
+                except OSError as exc:
+                    raise ParseFailure("OCR_UNAVAILABLE", "Tesseract could not be started") from exc
+                except subprocess.CalledProcessError as exc:
+                    raise ParseFailure(
+                        "OCR_FAILED",
+                        f"OCR failed on page {number}; check Tesseract and its language data",
+                    ) from exc
+                text = result.stdout.decode("utf-8", errors="replace").strip()
+                if text:
+                    blocks.append(
+                        ParsedBlock(text=text, locator=Locator(kind="pdf_page", page=number))
+                    )
+        finally:
+            with _PDFIUM_LOCK:
+                document.close()
+        return blocks
+
+
+def _render_ocr_page(page: PdfPage) -> bytes:
+    """Render at up to 300 DPI and cap raster size in either dimension."""
+    try:
+        scale = min(300 / 72, 4096 / max(page.get_size()))
+        bitmap = page.render(scale=scale, grayscale=True)
+        try:
+            # PGM encodes rows without PDFium's optional stride padding.
+            pixels = bytes(bitmap.buffer)
+            rows = (
+                pixels[start:start + bitmap.width]
+                for start in range(0, bitmap.stride * bitmap.height, bitmap.stride)
+            )
+            return f"P5\n{bitmap.width} {bitmap.height}\n255\n".encode("ascii") + b"".join(rows)
+        finally:
+            bitmap.close()
+    finally:
+        page.close()
 
 
 class LegacyWordAdapter:
     """Convert ``.doc`` with a controlled, timeout-bound LibreOffice process."""
 
     def check_dependencies(self) -> ParserCapability:
-        binary = shutil.which("soffice") or shutil.which("libreoffice")
+        binary = self._binary()
         return ParserCapability(
             "doc", available=binary is not None,
             diagnostic="" if binary else "LibreOffice (soffice) is not on PATH",
         )
 
     def convert(self, data: bytes, options: ParseOptions) -> bytes:
-        binary = shutil.which("soffice") or shutil.which("libreoffice")
+        if len(data) > options.max_bytes:
+            raise ParseFailure("FILE_TOO_LARGE", "file exceeds the configured size limit")
+        binary = self._binary()
         if binary is None:
             raise ParseFailure(
                 "CONVERSION_UNAVAILABLE", ".doc requires a local LibreOffice converter"
@@ -340,10 +464,11 @@ class LegacyWordAdapter:
         with tempfile.TemporaryDirectory(prefix="qa-doc-") as workdir:
             source = Path(workdir) / "input.doc"
             source.write_bytes(data)
+            profile = (Path(workdir) / "profile").as_uri()
             try:
                 subprocess.run(
-                    [binary, "--headless", "--convert-to", "docx", "--outdir", workdir,
-                     str(source)],
+                    [binary, f"-env:UserInstallation={profile}", "--headless",
+                     "--convert-to", "docx", "--outdir", workdir, str(source)],
                     cwd=workdir,
                     check=True,
                     timeout=options.conversion_timeout_seconds,
@@ -353,10 +478,18 @@ class LegacyWordAdapter:
                 raise ParseFailure("CONVERSION_TIMEOUT", "document conversion timed out") from exc
             except subprocess.CalledProcessError as exc:
                 raise ParseFailure("CONVERSION_FAILED", "document conversion failed") from exc
+            except OSError as exc:
+                raise ParseFailure(
+                    "CONVERSION_UNAVAILABLE", "LibreOffice could not be started"
+                ) from exc
             converted = Path(workdir) / "input.docx"
             if not converted.is_file():
                 raise ParseFailure("CONVERSION_FAILED", "converter produced no document")
             return converted.read_bytes()
+
+    @staticmethod
+    def _binary() -> str | None:
+        return shutil.which("soffice.com") or shutil.which("soffice") or shutil.which("libreoffice")
 
 
 class ParserRegistry:
@@ -365,13 +498,15 @@ class ParserRegistry:
         *,
         ocr: OCRAdapter | None = None,
         legacy_word: LegacyWordAdapter | None = None,
+        default_options: ParseOptions | None = None,
     ) -> None:
         self._text = TextParser()
         self._word = WordParser()
         self._excel = ExcelParser()
-        self._pdf = PDFParser()
         self._ocr = ocr or OCRAdapter()
+        self._pdf = PDFParser(self._ocr)
         self._legacy_word = legacy_word or LegacyWordAdapter()
+        self._default_options = default_options or ParseOptions()
 
     def capabilities(self) -> list[ParserCapability]:
         document = self._legacy_word.check_dependencies()
@@ -389,11 +524,9 @@ class ParserRegistry:
     async def parse(
         self, kind: str, stream: BinaryIO, options: ParseOptions | None = None
     ) -> ParsedDocument:
-        resolved = options or ParseOptions()
-        if kind == "md":
-            return await self._text.parse(stream, resolved)
-        if kind == "txt":
-            return await self._text.parse(stream, resolved)
+        resolved = options or self._default_options
+        if kind in {"md", "txt"}:
+            return await self._text.parse(stream, resolved, kind)
         if kind == "docx":
             return await self._word.parse(stream, resolved)
         if kind == "xlsx" or kind == "xls":
@@ -401,7 +534,8 @@ class ParserRegistry:
         if kind == "pdf":
             return await self._pdf.parse(stream, resolved)
         if kind == "doc":
-            converted = self._legacy_word.convert(stream.read(), resolved)
+            data = stream.read(resolved.max_bytes + 1)
+            converted = await asyncio.to_thread(self._legacy_word.convert, data, resolved)
             parsed = await self._word.parse(io.BytesIO(converted), resolved)
             parsed.diagnostics.append(
                 "positions map to the converted document, not the .doc binary"

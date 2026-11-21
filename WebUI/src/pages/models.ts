@@ -67,6 +67,8 @@ const POLICY_LABEL: Record<InferenceSelection["policy"] & string, string> = {
   configured: "configured（按配置）",
 };
 
+const EXTERNAL_RUNTIME_ID = "openai-compatible";
+
 export function renderModelsPage(ctx: PageContext): HTMLElement {
   const capabilityStatus = createStatusArea();
   const capabilityFacts = h("dl", { class: "facts" });
@@ -225,7 +227,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     field("配置 ID（可选）", newProfileId),
     field("默认策略", newProfilePolicy),
     ...[...newProfileRoles].map(([role, select]) => field(ROLE_LABEL[role], select)),
-    h("p", { class: "note" }, "列出已通过运行时验证、或由确定性本地适配器承担的角色对应模型；身份未解析的模型不能写入配置。"),
+    h("p", { class: "note" }, "本地模型按已验证角色选择。切换到按配置策略后，可为生成角色选择服务端已发现的外接模型。"),
     toolbar(button("新建推理配置", () => void createProfile())),
     newProfileStatus.element,
   );
@@ -238,6 +240,10 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       // token_counter; requiring a runtime probe for them made a usable profile
       // impossible to create here.
       const choices = [...models.values()].filter((model) => {
+        if (model.runtime_target_id === EXTERNAL_RUNTIME_ID) {
+          return role === "generator" && newProfilePolicy.value === "configured"
+            && runtimeCapabilities.has("openai_compatible");
+        }
         const adapted = (model.locally_adapted_roles ?? []).includes(role);
         const proven = (model.verified_roles ?? []).includes(role);
         return (adapted || proven) && (model.identity_status ?? "unresolved") === "resolved";
@@ -249,11 +255,22 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       select.value = choices.some((model) => model.model_id === current) ? current : "";
     }
   };
+  newProfilePolicy.addEventListener("change", renderRoleChoices);
   const createProfile = async (): Promise<void> => {
     const roles: Partial<Record<ModelRole, ModelIdentity>> = {};
     for (const [role, select] of newProfileRoles) {
       const model = models.get(select.value);
       if (!model) continue;
+      if (model.runtime_target_id === EXTERNAL_RUNTIME_ID && role === "generator"
+        && newProfilePolicy.value === "configured") {
+        roles[role] = {
+          model_id: model.model_id,
+          exact_tag: model.exact_tag,
+          identity_status: "unresolved",
+          runtime_target_id: model.runtime_target_id,
+        };
+        continue;
+      }
       if ((model.identity_status ?? "unresolved") !== "resolved" || !model.digest) {
         newProfileStatus.done(`模型 ${model.exact_tag} 的身份未解析，不能绑定到角色 ${ROLE_LABEL[role]}。`);
         return;
@@ -406,7 +423,9 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const discoveryTable = dataTable("检测结果", ["目标", "运行中", "已安装", "版本", "诊断"]);
 
   const renderTargets = (): void => {
-    const choices = [...runtimeTargets.values()].filter((runtime) => runtimeCapabilities.has(runtime.kind));
+    const choices = [...runtimeTargets.values()]
+      .filter((runtime) => runtimeCapabilities.has(runtime.kind)
+        && runtimeCapabilities.get(runtime.kind)?.supports_install !== "absent");
     targetSelect.replaceChildren(
       ...(choices.length === 0
         ? [h("option", { value: "" }, "（无可用运行时）")]
@@ -439,6 +458,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
         ] as Array<[string, string]>).flatMap(([term, value]) => [h("dt", {}, term), h("dd", {}, value)]),
       );
       if (runtimeCapabilities.size > 0) renderTargets();
+      renderRoleChoices();
       status.done("以上为服务端当前公开的能力；运行时目标只能来自服务端 allow-list。");
     } catch (error) {
       factsElement.replaceChildren();
@@ -483,6 +503,9 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     const targets = [...runtimeTargets.values()]
       .filter((runtime) => runtimeCapabilities.has(runtime.kind))
       .map((runtime) => runtime.target_id);
+    if (runtimeCapabilities.has("openai_compatible") && !targets.includes(EXTERNAL_RUNTIME_ID)) {
+      targets.push(EXTERNAL_RUNTIME_ID);
+    }
     const outcome = await attempt(discoverStatus, "检测运行时", () =>
       ctx.client.discoverRuntimes(targets, { signal: ctx.signal }),
     );

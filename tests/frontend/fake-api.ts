@@ -1175,6 +1175,57 @@ export function createFakeApi(): FakeApi {
       const revision = wanted ? stored.revisions.find((item) => item.revision_id === wanted) : stored.revisions.at(-1);
       return revision ? { status: 200, body: { document: stored.doc, revision } } : notFound("revision");
     }],
+    ["GET", /^\/v1\/documents\/([^/]+)\/preview$/, ([id], query) => {
+      const stored = state.documents.get(id as string);
+      if (!stored) return notFound("document");
+      const wanted = query.get("revision_id");
+      const revision = wanted ? stored.revisions.find((item) => item.revision_id === wanted) : undefined;
+      if (!revision) return notFound("revision");
+      const lines = (revision.normalized_text ?? "").split("\n");
+      return {
+        status: 200,
+        body: {
+          document_id: stored.doc.document_id,
+          revision_id: revision.revision_id,
+          revision_digest: "sha256:" + "0".repeat(64),
+          kb_id: stored.doc.kb_id,
+          document_title: stored.doc.title,
+          kb_name: "",
+          context: {
+            projection_version: "reading-v1",
+            status: "mapped",
+            basis: "fixed-revision-normalized-text",
+            message: "文档开头预览。",
+            reading_format: "text",
+            cited_ranges: [],
+            windows: [
+              {
+                start_line: 1,
+                end_line: Math.min(lines.length, 12),
+                cited_ranges: [],
+                lines: lines.slice(0, 12).map((text, index) => ({
+                  line: index + 1, text, cited: false,
+                })),
+              },
+            ],
+            total_lines: lines.length,
+            truncated: lines.length > 12,
+          },
+          document_path: `/v1/documents/${stored.doc.document_id}/read?revision_id=${revision.revision_id}`,
+        },
+      };
+    }],
+    ["GET", /^\/v1\/documents\/([^/]+)\/read$/, ([id], query) => {
+      const stored = state.documents.get(id as string);
+      if (!stored) return notFound("document");
+      const wanted = query.get("revision_id");
+      const revision = wanted ? stored.revisions.find((item) => item.revision_id === wanted) : undefined;
+      if (!revision) return notFound("revision");
+      return {
+        status: 200,
+        body: `<!doctype html><html><body><main>${revision.normalized_text ?? ""}</main></body></html>`,
+      };
+    }],
     ["PATCH", /^\/v1\/documents\/([^/]+)$/, ([id], _q, body) => {
       const stored = state.documents.get(id as string);
       if (!stored || stored.doc.deleted) return notFound("document");

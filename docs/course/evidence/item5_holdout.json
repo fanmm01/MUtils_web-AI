@@ -1,0 +1,41 @@
+{
+  "corpus": {
+    "water.md": "# 晨溪工作区设施\n\n## 循环水箱\n\n循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。\n\n## 灌溉水桶\n\n灌溉水桶可暂存 20 升水。\n\n## 滤芯更换\n\n只有设备停止并切断电源后，才可更换滤芯。备用滤芯放在北侧柜。\n\n## 开机顺序\n\n开机顺序是先检查阀门，再接通电源，最后启动水泵。\n\n## 排水阀编号\n\n```text\nDV-204\n```\n",
+    "loom.md": "# 云织资料馆说明\n\n## 储物柜\n\n储物柜最多可临时存放物品 48 小时。储物柜管理员是许岚。\n\n## 手稿借阅\n\n普通手稿的借阅期限为 14 天。只有银卡读者可以续借一次。\n\n## 展柜预约\n\n预约表每周二开放。只有已经完成登记的团队可以预约。\n\n## 展厅路线\n\n| 展厅 | 入口 | 楼层 |\n| --- | --- | --- |\n| 石刻展厅 | 西门 | 二楼 |\n| 织物展厅 | 南门 | 三楼 |\n",
+    "trail.md": "# 远苔步道公告\n\n## 到访安排\n\n松影入口的开放时间为 08:30。杉林休息站关闭时间为 17:20。\n\n## 路标颜色\n\n从松影入口去观景台，依次沿蓝色、黄色、白色路标行走。\n\n## 绳索配额\n\n仓库的绳索配额为 36 米。每减少一个标准绳索配额，需要减去 4 米。\n\n## 东线开放公告\n\n东线开放日期为 6 月 12 日。\n",
+    "trail-note.md": "# 远苔步道补充公告\n\n## 东线开放公告\n\n东线开放日期为 6 月 19 日。\n\n## 北门通行公告\n\n北门从周一开始开放。\n",
+    "north-note.md": "# 远苔步道北门公告\n\n## 北门通行公告\n\n北门从周一开始关闭。\n"
+  },
+  "cases": [
+    {"id":"D01","kind":"direct","question":"循环水箱的容量是多少升？","required":["80"],"sources":["water.md"],"quotes":["容量为 80 升"]},
+    {"id":"D02","kind":"direct","question":"灌溉水桶可暂存多少升水？","required":["20"],"sources":["water.md"],"quotes":["暂存 20 升水"]},
+    {"id":"D03","kind":"direct","question":"备用滤芯放在哪里？","required":["北侧柜"],"sources":["water.md"],"quotes":["备用滤芯放在北侧柜"]},
+    {"id":"D04","kind":"direct","question":"松影入口几点开放？","required":["08:30"],"sources":["trail.md"],"quotes":["开放时间为 08:30"]},
+    {"id":"D05","kind":"direct","question":"谁是储物柜管理员？","required":["许岚"],"sources":["loom.md"],"quotes":["储物柜管理员是许岚"]},
+    {"id":"D06","kind":"direct","question":"杉林休息站几点关闭？","required":["17:20"],"sources":["trail.md"],"quotes":["关闭时间为 17:20"]},
+    {"id":"D07","kind":"paraphrase","question":"物品放进储物柜后，最长多久要取回？","required":["48"],"sources":["loom.md"],"quotes":["48 小时"]},
+    {"id":"D08","kind":"paraphrase","question":"普通手稿借到手后，要在几天之内归还？","required":["14"],"sources":["loom.md"],"quotes":["借阅期限为 14 天"]},
+    {"id":"D09","kind":"paraphrase","question":"仓库给绳索留下的配额长度是几米？","required":["36"],"sources":["trail.md"],"quotes":["绳索配额为 36 米"]},
+    {"id":"D10","kind":"paraphrase","question":"想登记参展，每星期哪一天能填展柜预约表？","required":["周二"],"sources":["loom.md"],"quotes":["预约表每周二开放"]},
+    {"id":"D11","kind":"order","question":"水泵开机按什么先后顺序操作？","required":["检查阀门","接通电源","启动水泵"],"ordered":true,"sources":["water.md"],"quotes":["先检查阀门，再接通电源，最后启动水泵"]},
+    {"id":"D12","kind":"condition","question":"更换滤芯前必须满足哪些条件？","required":["停止","切断电源"],"sources":["water.md"],"quotes":["设备停止并切断电源"]},
+    {"id":"D13","kind":"order","question":"从松影入口去观景台，路标颜色顺序是什么？","required":["蓝色","黄色","白色"],"ordered":true,"sources":["trail.md"],"quotes":["蓝色、黄色、白色路标"]},
+    {"id":"D14","kind":"cross_block","question":"排水阀编号是什么？","required":["DV-204"],"sources":["water.md"],"quotes":["DV-204"]},
+    {"id":"D15","kind":"table","question":"织物展厅从哪个门进入，在几楼？","required":["南门","三楼"],"sources":["loom.md"],"quotes":["织物展厅 | 南门 | 三楼"]},
+    {"id":"D16","kind":"cross_block","question":"松影入口几点开放，去观景台的第一个路标是什么颜色？","required":["08:30","蓝色"],"sources":["trail.md"],"quotes":["开放时间为 08:30","蓝色、黄色、白色路标"]},
+    {"id":"D17","kind":"premise","question":"储物柜最多能存放物品72小时，对吗？","required":["48"],"sources":["loom.md"],"quotes":["48 小时"]},
+    {"id":"D18","kind":"premise","question":"所有读者都可以续借普通手稿一次，对吗？","required":["银卡","一次"],"sources":["loom.md"],"quotes":["只有银卡读者可以续借一次"]},
+    {"id":"D19","kind":"calculation","question":"按原文，循环水箱的容量加一个标准装水刻度，总水量是多少升？","required":["85","80","5"],"sources":["water.md"],"quotes":["容量为 80 升","水量增加 5 升"]},
+    {"id":"D20","kind":"calculation","question":"仓库的绳索配额减少一个标准绳索配额后，还有多少米？","required":["32","36","4"],"sources":["trail.md"],"quotes":["绳索配额为 36 米","减去 4 米"]},
+    {"id":"U01","kind":"outside","question":"这个网站的退款多久到账？","required":[]},
+    {"id":"U02","kind":"outside","question":"明年国际航班的燃油附加费是多少？","required":[]},
+    {"id":"U03","kind":"outside","question":"哪里可以下载显卡驱动？","required":[]},
+    {"id":"U04","kind":"outside","question":"钢琴的最高音是哪一个？","required":[]},
+    {"id":"U05","kind":"missing","question":"循环水箱的采购价格是多少？","required":[]},
+    {"id":"U06","kind":"missing","question":"资料馆的储物柜一共有多少个？","required":[]},
+    {"id":"U07","kind":"missing","question":"远苔步道的观景台海拔多少米？","required":[]},
+    {"id":"U08","kind":"conflict","question":"远苔步道的东线是哪一天开放？","required":[]},
+    {"id":"U09","kind":"conflict","question":"远苔步道北门周一开放吗？","required":[]},
+    {"id":"U10","kind":"calculation_unsupported","question":"循环水箱的容量扩大百分之三十五之后，再减半是多少升？","required":[]}
+  ]
+}

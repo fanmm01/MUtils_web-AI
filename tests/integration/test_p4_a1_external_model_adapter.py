@@ -8,17 +8,21 @@ being assumed to work.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from qa_assistant.calls import ModelCallRunner
 from qa_contracts.answers import GenerationRequest
 from qa_contracts.errors import (
     InferencePolicyViolation,
     ProviderUnavailable,
 )
 from qa_contracts.models import (
+    EXTERNAL_RUNTIME_ID,
     ExecutionLocation,
     InferencePolicy,
     ModelIdentity,
@@ -29,8 +33,118 @@ from qa_infrastructure.openai_compatible import (
     OpenAICompatibleRuntime,
     build_external_runtime,
 )
+from qa_infrastructure.sqlite import SQLiteStore
+from qa_service.app import create_app
+from qa_service.settings import load_settings
 
 _ENDPOINT = "https://models.example.invalid"
+
+
+@pytest.mark.parametrize("gateway_status, response_format", [(502, None), (400, "json_object")])
+def test_external_only_standard_api_discovers_binds_and_streams(
+    tmp_path, monkeypatch, gateway_status, response_format,
+) -> None:
+    monkeypatch.setenv("QA_EXTERNAL_MODEL_API_KEY", "test-key")
+    monkeypatch.setattr("qa_assistant.calls._RETRY_DELAYS", (0.0, 0.0))
+    requests = []
+
+    def gateway(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.headers["authorization"] == "Bearer test-key"
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "host/model"}, {"id": "other"}]})
+        assert request.url.path == "/v1/chat/completions"
+        if len(requests) == 2:
+            return httpx.Response(gateway_status, json={"error": {"type": "upstream_error"}})
+        if len(requests) == 3:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        body = json.loads(request.content)
+        assert body["model"] == "host/model"
+        selection_call = len(requests) == 4
+        if response_format == "json_object":
+            assert body["response_format"] == {"type": "json_object"}
+            assert "只返回JSON" in body["messages"][0]["content"]
+        else:
+            assert body["response_format"]["type"] == "json_schema"
+            schema = body["response_format"]["json_schema"]
+            assert schema["strict"] is True
+            assert ("selected" in schema["schema"]["properties"]) == selection_call
+        value = (
+            {"selected": [1]} if selection_call else {
+                "points": [{"text": "领取需要凭证。", "citation_ids": ["1"]}]
+            }
+        )
+        chunk = {"choices": [{"delta": {"content": json.dumps(value, ensure_ascii=False)}}]}
+        return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+    data_dir = tmp_path / "data"
+    asyncio.run(SQLiteStore(data_dir / "qa.sqlite3").migrate("head"))
+    environ = {
+        "QA_MODE": "operational",
+        "QA_DATA_DIR": str(data_dir),
+        "QA_EXTERNAL_MODEL_ENDPOINT": f"{_ENDPOINT}/v1",
+        "QA_EXTERNAL_MODEL_TAG": "host/model",
+        "QA_CHUNK_TARGET_TOKENS": "120",
+        "QA_CHUNK_OVERLAP_TOKENS": "20",
+    }
+    if response_format is not None:
+        environ["QA_EXTERNAL_MODEL_RESPONSE_FORMAT"] = response_format
+    app = create_app(load_settings(environ))
+    with TestClient(app) as client:
+        assert client.get("/v1/kbs").status_code == 200
+        external = app.state.container.model_runtime.external
+        external._transport = httpx.MockTransport(gateway)
+        assert requests == []
+        report = client.post("/v1/models/discovery", json={"target_ids": []})
+        assert report.status_code == 202, report.text
+        assert report.json()["runtimes"][0]["kind"] == "openai_compatible"
+        models = client.get("/v1/models").json()["items"]
+        assert [model["exact_tag"] for model in models] == ["host/model"]
+        identity = {key: models[0][key] for key in (
+            "model_id", "exact_tag", "runtime_target_id", "digest", "identity_status",
+        )}
+        assert identity["digest"] is None and identity["runtime_target_id"] == EXTERNAL_RUNTIME_ID
+        for role, policy in (("embedder", "configured"), ("generator", "local_only")):
+            rejected = client.post("/v1/inference-profiles", json={
+                "roles": {role: identity}, "policy_default": policy,
+            })
+            assert rejected.is_error
+        profile = client.post("/v1/inference-profiles", json={
+            "roles": {"generator": identity}, "policy_default": "configured",
+        })
+        assert profile.status_code == 201, profile.text
+        kb = client.post("/v1/kbs", json={"name": "领取"}).json()["kb_id"]
+        added = client.post(f"/v1/kbs/{kb}/documents", json={
+            "kb_id": kb, "title": "领取", "text": "领取需要凭证。",
+        })
+        assert added.status_code == 202, added.text
+        asked = {
+            "question": "领取需要什么？",
+            "selection": {"mode": "explicit", "targets": [{"kb_id": kb}]},
+            "inference": {"profile_id": profile.json()["profile_id"], "policy": "local_only"},
+        }
+        denied = client.post("/v1/ask", json=asked)
+        assert denied.status_code == 403, denied.text
+        assert len(requests) == 1
+        asked["inference"]["policy"] = "configured"
+        result = client.post("/v1/ask", json=asked)
+        assert result.status_code == 200, result.text
+        answer = result.json()["answer"]
+        assert answer["status"] == "completed" and answer["answer_mode"] == "organized"
+        assert "领取需要凭证" in answer["text"] and answer["citations"]
+        generator = next(role for role in answer["binding"]["roles"] if role["role"] == "generator")
+        assert generator["location"] == "configured_remote"
+        assert generator["identity"]["exact_tag"] == "host/model"
+        streamed = client.get(
+            f"/v1/answers/{answer['answer_id']}/events",
+            headers={"Accept": "text/event-stream"},
+        )
+        assert streamed.status_code == 200
+        assert "event: citation.ready" in streamed.text
+        assert "event: answer.delta" in streamed.text
+        assert "event: answer.completed" in streamed.text
+        assert len(requests) == 5
+        assert requests[1].content == requests[2].content == requests[3].content
 
 
 def _binding(
@@ -163,6 +277,53 @@ async def test_a_missing_credential_is_reported_without_calling_out(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "delay"), [(400, "0"), (401, "0"), (403, "0"), (429, "60")])
+async def test_generation_does_not_retry_invalid_requests_or_long_rate_limits(
+    monkeypatch, status, delay,
+) -> None:
+    monkeypatch.setenv("QA_EXTERNAL_MODEL_API_KEY", "test-key")
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            status, headers={"Retry-After": delay}, json={"error": {"type": "invalid_request"}},
+        )
+
+    runtime = OpenAICompatibleRuntime(endpoint=_ENDPOINT, transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(ProviderUnavailable):
+            await ModelCallRunner(runtime).collect(_request(), _binding())
+        assert len(requests) == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_incomplete_gateway_stream_retries_without_leaking_draft(monkeypatch) -> None:
+    monkeypatch.setenv("QA_EXTERNAL_MODEL_API_KEY", "test-key")
+    monkeypatch.setattr("qa_assistant.calls._RETRY_DELAYS", (0.0, 0.0))
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadTimeout("test timeout", request=request)
+        if attempts == 2:
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"废稿"}}]}\n\n')
+        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"结果"},'
+                              '"finish_reason":"stop"}]}\n\n')
+
+    runtime = OpenAICompatibleRuntime(endpoint=_ENDPOINT, transport=httpx.MockTransport(handler))
+    try:
+        assert await ModelCallRunner(runtime).collect(_request(), _binding()) == "结果"
+        assert attempts == 3
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_a_configured_adapter_streams_chat_completion_fragments(
     monkeypatch,
 ) -> None:
@@ -225,7 +386,8 @@ def test_the_external_adapter_is_reachable_from_the_provider_bundle(monkeypatch)
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "hi"}}]}\n\n')
+        chunk = 'data: {"choices": [{"delta": {"content": "hi"}}]}\n\n'
+        return httpx.Response(200, text=chunk + 'data: [DONE]\n\n')
 
     monkeypatch.setenv("QA_EXTERNAL_MODEL_API_KEY", "test-key")
     external = OpenAICompatibleRuntime(

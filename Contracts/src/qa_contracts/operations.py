@@ -78,6 +78,7 @@ class FeedbackSource(StrEnum):
 
     USER_DISLIKE = "user_dislike"
     REFUSED_ANSWER = "refused_answer"
+    UNANSWERED_ANSWER = "unanswered_answer"
     MANUAL_REPORT = "manual_report"
 
 
@@ -137,6 +138,8 @@ class Issue(ContractModel):
     # Additive P4: who recorded it, how, who owns it and how it ended.
     source: FeedbackSource = FeedbackSource.USER_DISLIKE
     feedback_id: ID | None = None
+    reason: str = ""
+    supplement_verified: bool = False
     assigned_principal_id: ID | None = None
     resolution_note: str = ""
     resolved_by: ID | None = None
@@ -156,6 +159,7 @@ class IssueResolution(ContractModel):
     linked_version_id: ID | None = None
     linked_revision_id: ID | None = None
     retest_answer_id: ID | None = None
+    verify_supplement: bool = False
 
 
 class IssueQuery(ContractModel):

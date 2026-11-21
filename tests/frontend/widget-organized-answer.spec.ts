@@ -88,6 +88,35 @@ test("retrieval originals survive cancellation before any generated point", () =
   view.remove();
 });
 
+test("a refusal clears historical retrieval candidates and explains the reason", () => {
+  let state = stream(pending(), "retrieval.completed", {
+    hit_count: 1, source_evidence: [evidence(2, false)],
+  }, 1);
+  state = stream(state, "answer.refused", { reason: "conflicting_evidence" }, 2);
+  expect(state.history[0]?.sources).toEqual([]);
+  expect(state.history[0]?.citations).toEqual([]);
+  const view = createWidgetView({ title: "测试", position: "bottom-right" }, document.body);
+  view.renderAnswers(state.history, null);
+  expect(view.messages.textContent).toContain("当前资料存在冲突");
+  expect(view.messages.textContent).not.toContain("额外候选原文");
+  view.remove();
+});
+
+test("provider failure explains retry without hiding an already verified point", () => {
+  const state = stream(pending(), "answer.failed", {
+    reason: "answer_execution_failed", incomplete: true,
+    answer: answer({ status: "failed", error_code: "PROVIDER_UNAVAILABLE", incomplete: true }),
+  }, 1);
+  const view = createWidgetView({ title: "测试", position: "bottom-right" }, document.body);
+  view.renderAnswers(state.history, null);
+  expect(view.messages.textContent).toContain("模型服务暂时不可用");
+  expect(view.messages.textContent).toContain("请稍后重试");
+  expect(view.messages.textContent).toContain("已保留中断前核验的内容");
+  expect(view.messages.textContent).toContain("需要15个工作日");
+  expect(view.messages.textContent).not.toContain("PROVIDER_UNAVAILABLE");
+  view.remove();
+});
+
 test("final selection replaces retrieval candidates and stays authoritative on replay", () => {
   let state = stream(pending(), "retrieval.completed", {
     hit_count: 2, source_evidence: [evidence(1, false), evidence(2, false)],
@@ -183,6 +212,78 @@ test("each citation number immediately shows only its own original without expan
   expect(points[0]?.textContent).not.toContain(citation(2).quote);
   expect(view.messages.querySelectorAll("script")).toHaveLength(0);
   view.remove();
+});
+
+test("citation location is a pinned reader link with a hover context preview", async () => {
+  const fake = createFakeApi();
+  const kb = fake.seedKB("预览");
+  fake.seedVersion(kb.kb_id, "published", {}, true);
+  const getCitation = vi.fn(async () => ({
+    citation: citation(1),
+    kb_name: "预览库",
+    document_title: "办理说明",
+    document_path: "/v1/answers/answer_1/citations/citation_1/document",
+    document_markdown_path: (
+      "/v1/answers/answer_1/citations/citation_1/document?format=markdown"
+    ),
+    context: {
+      projection_version: "reading-v1",
+      status: "mapped",
+      basis: "fixed-revision-normalized-text",
+      message: "",
+      reading_format: "text",
+      cited_ranges: [[1, 1]],
+      windows: [{
+        start_line: 1,
+        end_line: 2,
+        cited_ranges: [[1, 1]],
+        lines: [
+          { line: 1, text: citation(1).quote, cited: true },
+          { line: 2, text: "下一行", cited: false },
+        ],
+      }],
+      total_lines: 2,
+      truncated: false,
+    },
+  }));
+  const client = {
+    ...fake.client,
+    getHistory: async () => [],
+    submitAnswer: async () => ({ answer: answer(), handle: null }),
+    getCitation,
+    getCitationDocumentUrl: (answerId: string, citationId: string) =>
+      `http://api.test/v1/answers/${answerId}/citations/${citationId}/document#citation`,
+    getCitationMarkdownUrl: (answerId: string, citationId: string) =>
+      `http://api.test/v1/answers/${answerId}/citations/${citationId}/document?format=markdown`,
+  };
+  const handle = mount({ client: client as never, showInferenceSelector: false, showKnowledgeSelector: false });
+  handles.push(handle);
+  handle.open();
+  const shadow = document.querySelector("qa-widget")!.shadowRoot!;
+  const input = shadow.querySelector<HTMLTextAreaElement>("textarea")!;
+  input.value = "需要多久？";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  const location = await vi.waitFor(() => {
+    const link = shadow.querySelector<HTMLAnchorElement>(".qa-point-source .qa-citation-location");
+    expect(link).not.toBeNull();
+    return link!;
+  });
+  expect(location.href).toBe(
+    "http://api.test/v1/answers/answer_1/citations/citation_1/document#citation",
+  );
+  expect(location.target).toBe("_blank");
+  expect(location.rel).toBe("noopener noreferrer");
+  expect(location.href).not.toContain("token");
+  // The verified original still sits immediately after the numeric marker.
+  const marker = shadow.querySelector<HTMLButtonElement>(".qa-point-source [data-control=citation-jump]")!;
+  expect(marker.nextElementSibling?.classList.contains("qa-point-source-quote")).toBe(true);
+
+  location.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+  await vi.waitFor(() => expect(getCitation).toHaveBeenCalled());
+  await vi.waitFor(() =>
+    expect(shadow.querySelector(".qa-hover-preview")?.textContent).toContain(citation(1).quote),
+  );
+  expect(shadow.querySelector(".qa-hover-preview .cited")).not.toBeNull();
 });
 
 test("replayed deltas, final snapshots and history never duplicate points or original sources", () => {
@@ -283,7 +384,9 @@ test("controller jumps to the matching original and fetches candidate details wi
   expect(shadow.activeElement?.classList.contains("qa-point-source")).toBe(true);
   expect(shadow.activeElement?.getAttribute("data-citation-id")).toBe("citation_1");
   expect(getCitation).not.toHaveBeenCalled();
-  const candidate = shadow.querySelector<HTMLButtonElement>('.qa-citations li[data-citation-id="citation_2"] button')!;
+  const candidate = shadow.querySelector<HTMLButtonElement>(
+    '.qa-citations li[data-citation-id="citation_2"] [data-control="citation"]',
+  )!;
   candidate.click();
   await vi.waitFor(() => expect(getCitation).toHaveBeenCalledWith("answer_1", "immutable_chunk_2", expect.anything()));
   await vi.waitFor(() => expect(shadow.textContent).toContain("候选详情"));

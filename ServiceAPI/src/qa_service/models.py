@@ -12,21 +12,31 @@ from __future__ import annotations
 import uuid
 
 from qa_contracts.errors import (
+    InferencePolicyViolation,
+    ModelCapabilityMissing,
     ModelChanged,
+    ModelUnavailable,
     NotFound,
     PermissionDenied,
     ProviderUnavailable,
 )
+from qa_contracts.model_ports import authorize_discovery
 from qa_contracts.models import (
+    EXTERNAL_RUNTIME_ID,
     AccessScope,
     DiscoveryReport,
     DiscoveryRequest,
+    ExecutionLocation,
     InferencePolicy,
     InferenceProfile,
+    ModelIdentity,
     ModelQuery,
     ModelRef,
+    ModelRole,
+    Presence,
     ProfileSummary,
     PutInferenceProfile,
+    RuntimeKind,
     RuntimeStatus,
 )
 from qa_infrastructure.ollama import (
@@ -35,6 +45,7 @@ from qa_infrastructure.ollama import (
     OllamaInstaller,
     OllamaRuntime,
 )
+from qa_infrastructure.openai_compatible import OpenAICompatibleRuntime, build_external_runtime
 
 from .container import Container
 
@@ -66,6 +77,7 @@ class ModelRuntimeService:
         guard: InferenceGuard,
         targets: list,
         jobs: object | None = None,
+        external: OpenAICompatibleRuntime | None = None,
     ) -> None:
         self._repository = repository
         self._calls = call_repository
@@ -75,13 +87,22 @@ class ModelRuntimeService:
         self._guard = guard
         self._targets = list(targets)
         self._jobs = jobs
+        self.external = external
 
     @classmethod
     def from_container(cls, container: Container) -> ModelRuntimeService | None:
         settings = container.settings
-        if not settings.runtime_endpoints or container.model_repository is None:
+        if container.model_repository is None or (
+            not settings.runtime_endpoints and settings.external_target is None
+        ):
             return None
         targets = [target for target in settings.runtime_targets if target.configured]
+        external_target = settings.external_target
+        external = build_external_runtime(
+            endpoint=settings.external_model_endpoint,
+            model_tag=settings.external_model_tag,
+            response_format=settings.external_model_response_format,
+        )
         runtime = OllamaRuntime(
             targets=targets,
             endpoints=settings.runtime_endpoints,
@@ -97,7 +118,7 @@ class ModelRuntimeService:
                 kb_ids=[],
                 can_manage_kb=False,
                 can_manage_models=False,
-                allowed_policies=[InferencePolicy.LOCAL_ONLY],
+                allowed_policies=settings.inference_policies,
                 allowed_profile_ids=[],
             ),
         )
@@ -121,29 +142,60 @@ class ModelRuntimeService:
             discovery=discovery,
             installer=installer,
             guard=guard,
-            targets=targets,
+            targets=[*targets, external_target] if external_target is not None else targets,
             jobs=container.jobs,
+            external=external,
         )
 
     async def discover(
         self, request: DiscoveryRequest, access: AccessScope
     ) -> DiscoveryReport:
-        if not access.can_manage_models:
-            raise PermissionDenied("model discovery")
-        report = await self._discovery.discover(request, self._targets, access)
+        selected = authorize_discovery(request, self._targets, access)
+        local_ids = [
+            target.target_id for target in selected if target.target_id != EXTERNAL_RUNTIME_ID
+        ]
+        if local_ids:
+            report = await self._discovery.discover(
+                DiscoveryRequest(target_ids=local_ids), self._targets, access
+            )
+        else:
+            report = DiscoveryReport(
+                report_id=f"discovery_{uuid.uuid4().hex}", host_id="service-host"
+            )
+        if any(target.target_id == EXTERNAL_RUNTIME_ID for target in selected):
+            assert self.external is not None
+            try:
+                tags = await self.external.list_models()
+            except ProviderUnavailable as error:
+                external_status = RuntimeStatus(
+                    target_id=EXTERNAL_RUNTIME_ID,
+                    kind=RuntimeKind.OPENAI_COMPATIBLE,
+                    diagnostic=error.message,
+                )
+            else:
+                models = [self.external.model_ref(tag) for tag in sorted(set(tags))]
+                await self._repository.replace_model_catalog(EXTERNAL_RUNTIME_ID, models)
+                external_status = RuntimeStatus(
+                    target_id=EXTERNAL_RUNTIME_ID,
+                    kind=RuntimeKind.OPENAI_COMPATIBLE,
+                    running=Presence.PRESENT,
+                    diagnostic=None if tags else "No configured model was found at the endpoint.",
+                )
+            report.runtimes.append(external_status)
         await self._repository.save_discovery(report)
         # Enumerate and persist the observed catalog for each probed target so
         # ordinary listing stays offline; the report itself keeps only statuses.
         for status in report.runtimes:
-            from qa_contracts.models import RuntimeTarget
-
             target = next(
                 (item for item in self._targets if item.target_id == status.target_id),
                 None,
             )
-            if target is None or status.running != "present":
+            if (
+                target is None
+                or target.target_id == EXTERNAL_RUNTIME_ID
+                or status.running != Presence.PRESENT
+            ):
                 continue
-            del RuntimeTarget
             observed = await self._all_models(target)
             for model in observed:
                 await self._repository.save_model(model)
@@ -177,6 +229,24 @@ class ModelRuntimeService:
 
     async def get_model(self, model_id: str) -> ModelRef:
         return await self._repository.get_model(model_id)
+
+    async def _require_external_identity(
+        self, identity: ModelIdentity, role: ModelRole, policy: InferencePolicy
+    ) -> None:
+        if self.external is None:
+            raise ProviderUnavailable("the external model endpoint is not configured")
+        if policy != InferencePolicy.CONFIGURED:
+            raise InferencePolicyViolation(role.value)
+        if role != ModelRole.GENERATOR:
+            raise ModelCapabilityMissing(role.value)
+        current = self.external.model_ref(identity.exact_tag)
+        if (
+            identity.model_id != current.model_id
+            or identity.digest is not None
+            or identity.identity_status != "unresolved"
+        ):
+            raise ModelChanged("configured deployment", "changed deployment")
+        await self._repository.get_model(current.model_id)
 
     def follow(self, handle: object):
         return self._installer.follow(handle)
@@ -386,7 +456,6 @@ class ModelRuntimeService:
         if not access.can_manage_models:
             raise PermissionDenied("verify model")
         model = await self._repository.get_model(model_id)
-        from qa_contracts.models import ModelIdentity
 
         identity = ModelIdentity(
             model_id=model.model_id,
@@ -395,6 +464,11 @@ class ModelRuntimeService:
             identity_status=model.identity_status,
             runtime_target_id=model.runtime_target_id,
         )
+        if model.runtime_target_id == EXTERNAL_RUNTIME_ID:
+            if InferencePolicy.CONFIGURED not in access.allowed_policies:
+                raise PermissionDenied("verify external model")
+            # Only text generation is bound to the external service.
+            return await self._verify_external(identity, roles)
         verified: list = []
         failed: list = []
         locally_adapted: list = []
@@ -454,6 +528,40 @@ class ModelRuntimeService:
         await self._repository.save_verification(result, model_digest=model.digest)
         return result
 
+    async def _verify_external(self, identity: ModelIdentity, roles: list[ModelRole]):
+        from qa_contracts.answers import GenerationRequest
+        from qa_contracts.models import ModelVerification, RoleBinding
+
+        await self._require_external_identity(
+            identity, ModelRole.GENERATOR, InferencePolicy.CONFIGURED
+        )
+        assert self.external is not None
+        verified = []
+        if ModelRole.GENERATOR in roles:
+            binding = RoleBinding(
+                role=ModelRole.GENERATOR, policy=InferencePolicy.CONFIGURED,
+                identity=identity, location=ExecutionLocation.CONFIGURED_REMOTE,
+                runtime_target_id=EXTERNAL_RUNTIME_ID,
+            )
+            request = GenerationRequest(
+                generation_id="call_verify_generator", answer_id="answer_verify",
+                session_id="session_verify", scope_revision=0, inference_revision=0,
+                binding_id="verify", question="verify", prompt="Reply only with OK.",
+                max_tokens=128,
+            )
+            try:
+                async for fragment in self.external.stream(request, binding):
+                    if fragment.text.strip() and not verified:
+                        verified.append(ModelRole.GENERATOR)
+            except (ProviderUnavailable, ModelUnavailable):
+                verified.clear()
+        result = ModelVerification(
+            model_id=identity.model_id, target_id=EXTERNAL_RUNTIME_ID,
+            verified_roles=verified, failed_roles=[role for role in roles if role not in verified],
+        )
+        await self._repository.save_verification(result, model_digest=None)
+        return result
+
     async def build_binding(self, profile_id: str, active_scopes: list | None = None) -> object:
         """Materialize one immutable binding from a persisted profile revision.
 
@@ -465,9 +573,7 @@ class ModelRuntimeService:
         """
         from qa_contracts.models import (
             CandidateEmbedder,
-            ExecutionLocation,
             InferenceBinding,
-            ModelRole,
             RoleBinding,
         )
 
@@ -477,6 +583,8 @@ class ModelRuntimeService:
             runtime_target_id = identity.runtime_target_id
             if runtime_target_id is None:
                 raise ProviderUnavailable("profile role has no configured runtime target")
+            if runtime_target_id == EXTERNAL_RUNTIME_ID:
+                await self._require_external_identity(identity, role, profile.policy_default)
             target = next(
                 (item for item in self._targets if item.target_id == runtime_target_id),
                 None,
@@ -488,7 +596,7 @@ class ModelRuntimeService:
                     role=role,
                     policy=profile.policy_default,
                     identity=identity,
-                    location=ExecutionLocation.LOCAL,
+                    location=target.location,
                     runtime_target_id=runtime_target_id,
                 )
             )
@@ -572,6 +680,11 @@ class ModelRuntimeService:
     ) -> InferenceProfile:
         if not access.can_manage_models:
             raise PermissionDenied("create inference profile")
+        for role, identity in req.roles.items():
+            if identity.runtime_target_id == EXTERNAL_RUNTIME_ID:
+                if InferencePolicy.CONFIGURED not in access.allowed_policies:
+                    raise PermissionDenied("configure external model")
+                await self._require_external_identity(identity, role, req.policy_default)
         resolved = profile_id or req.profile_id or f"profile_{uuid.uuid4().hex}"
         existing: InferenceProfile | None = None
         try:

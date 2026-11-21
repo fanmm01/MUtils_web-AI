@@ -411,6 +411,7 @@ class EvidenceGuard:
         evidence: RevisionEvidenceReader,
         *,
         on_quarantined: Callable[[Hit, str], None] | None = None,
+        candidate_limit: int | None = None,
     ) -> list[SourceEvidence]:
         """Read trusted candidates in input order, isolating only injection text.
 
@@ -424,6 +425,30 @@ class EvidenceGuard:
         call.request.assert_scope_authorized(call.resolved_scope)
         if any(hit.kb_id not in call.request.access.kb_ids for hit in hits):
             raise PermissionDenied("read retrieval evidence")
+        origins: dict[str, str] = {}
+        load_neighbors = getattr(evidence, "load_markdown_neighbors", None)
+        if candidate_limit is not None and callable(load_neighbors):
+            anchors = [hit for hit in hits[:3] if not self._contains_prompt_injection(hit.text)]
+            neighbors = await load_neighbors(anchors, call.resolved_scope, call.request.access)
+            original_ids = {hit.chunk_id for hit in hits}
+            expanded = []
+            for hit in hits:
+                expanded.append(hit)
+                for chunk in neighbors.get(hit.chunk_id, []):
+                    if (chunk.kb_id, chunk.version_id, chunk.revision_id) != (
+                        hit.kb_id, hit.version_id, hit.revision_id,
+                    ):
+                        raise PermissionDenied("read evidence outside the anchor revision")
+                    if chunk.chunk_id in original_ids or chunk.chunk_id in origins:
+                        continue
+                    origins[chunk.chunk_id] = hit.chunk_id
+                    expanded.append(Hit(
+                        kb_id=chunk.kb_id, version_id=chunk.version_id,
+                        revision_id=chunk.revision_id, chunk_id=chunk.chunk_id,
+                        content_hash=chunk.content_hash, text=chunk.text,
+                        locator=chunk.locator, score=hit.score,
+                    ))
+            hits = expanded[:candidate_limit]
         ids = [hit.chunk_id for hit in hits]
         chunks, citations, metadata = await self._organized_provenance(ids, call, evidence)
         by_id = {chunk.chunk_id: chunk for chunk in chunks}
@@ -443,6 +468,7 @@ class EvidenceGuard:
                     citation=citations[hit.chunk_id],
                     kb_name=labels.kb_name,
                     document_title=labels.document_title,
+                    expanded_from_chunk_id=origins.get(hit.chunk_id),
                 )
             )
         return sources
@@ -509,6 +535,8 @@ class EvidenceGuard:
         call: PinnedAnswerCall,
         binding: RoleBinding,
         evidence: RevisionEvidenceReader,
+        *,
+        question: str | None = None,
     ) -> CitationCheckResult:
         """Validate mapped real chunk IDs and return only observable content facts.
 
@@ -572,7 +600,10 @@ class EvidenceGuard:
             return CitationCheckResult(supported=False, reason=issues[0].reason_code, issues=issues)
         organized = getattr(self._support_checker, "check_organized", None)
         if callable(organized):
-            supported = await organized(sentence.text, chunks, binding, call)
+            supported = await organized(
+                sentence.text, chunks, binding, call,
+                **({"question": question} if question is not None else {}),
+            )
         else:
             # Injectable legacy/test checkers remain usable, but the same hard
             # fact rules above always precede their result.

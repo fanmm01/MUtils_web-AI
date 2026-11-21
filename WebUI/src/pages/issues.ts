@@ -1,7 +1,7 @@
 /** Feedback inbox and the public-API supplement, publish, retest, resolve flow. */
 
 import { subscribeAnswer } from "@qa/client";
-import type { AnswerEventV2, Issue, IssueStatus, RetrievalSelection } from "@qa/client";
+import type { Answer, AnswerEventV2, Issue, IssueStatus, RetrievalSelection } from "@qa/client";
 import { dataTable, facts, formatTime, idText, row } from "../components/data.js";
 import {
   attempt,
@@ -27,6 +27,15 @@ const STATUS_OPTIONS: ReadonlyArray<readonly [IssueStatus | "", string]> = [
   ["resolved", "已解决"],
 ];
 const STATUS_LABEL: Record<IssueStatus, string> = { open: "待处理", linked: "已关联补库", resolved: "已解决" };
+const DIAGNOSIS_LABEL: Record<string, string> = {
+  no_evidence: "资料不足",
+  conflicting_evidence: "来源冲突",
+  needs_clarification: "需要澄清问题",
+  unsupported_calculation: "计算超出支持范围",
+  insufficient_calculation_evidence: "缺少计算所需资料",
+  source_only: "仅返回候选原文",
+  unanswered_facets: "关键子问题未覆盖",
+};
 
 export function renderIssuesPage(ctx: PageContext): HTMLElement {
   const status = createStatusArea();
@@ -120,6 +129,7 @@ export function openIssue(issue: Issue, slot: HTMLElement): void {
       ["状态", STATUS_LABEL[issue.status ?? "open"]],
       ["回答 ID", idText(issue.answer_id)],
       ["原反馈 ID", idText(issue.feedback_id ?? null)],
+      ["补库验证", issue.supplement_verified ? "补库已验证" : "—"],
       ["分配给", idText(issue.assigned_principal_id ?? null)],
       ["关联修订", idText(issue.linked_revision_id ?? null)],
       ["关联版本", idText(issue.linked_version_id ?? null)],
@@ -169,6 +179,9 @@ async function issueWorkspace(
   let linkedVersionId: string | null = issue.linked_version_id ?? null;
   let linkedRevisionId: string | null = issue.linked_revision_id ?? null;
   let retestAnswerId: string | null = issue.retest_answer_id ?? null;
+  let retested: Answer | null = null;
+  let retestPending = false;
+  let resolvePending = false;
   let createdVersionId: string | null = null;
   let createdRevisionId: string | null = null;
   /** KB and content kind the current draft was created under; publishing must use them, not a changed selector. */
@@ -244,6 +257,19 @@ async function issueWorkspace(
   createButton.disabled = targetOptions.length === 0 || issue.status === "resolved";
   let supplementPending = false;
   const sourceContent: HTMLElement[] = [];
+  const reason = issue.reason || original.refusal_reason;
+  const originalTargets = original.resolved_scope?.targets ?? [];
+  const generator = original.binding?.roles?.find((role) => role.role === "generator");
+  sourceContent.push(facts([
+    ["诊断原因", reason ? (DIAGNOSIS_LABEL[reason] ?? reason) : (issue.feedback_id ? "用户不认可" : "—")],
+    ["原知识库快照", originalTargets.map((target) => `${target.kb_id} · ${target.version_id}`).join("；") || "—"],
+    ["原生成模型", generator ? `${generator.identity.exact_tag} · ${generator.identity.runtime_target_id} · ${generator.identity.digest ?? "—"}` : "—"],
+  ]));
+  if (original.coverage_note) sourceContent.push(note(original.coverage_note));
+  if (original.unanswered_facets?.length) {
+    sourceContent.push(h("ul", { "aria-label": "未覆盖的子问题" },
+      ...original.unanswered_facets.map((facet) => h("li", {}, facet))));
+  }
   if (original.text) sourceContent.push(h("details", {}, h("summary", {}, "原回答"), h("div", {}, original.text)));
   if (original.citations?.length) sourceContent.push(h("details", {}, h("summary", {}, `原回答引用（${original.citations.length}）`),
     h("ul", {}, ...original.citations.map((citation) => h("li", {},
@@ -253,14 +279,64 @@ async function issueWorkspace(
   sourceSlot.replaceChildren(...sourceContent);
 
   const retestButton = button("复测原问题", () => void runRetest());
-  retestButton.disabled = !linkedVersionId || !profileSelect.value || issue.status === "resolved";
-  profileSelect.addEventListener("change", () => {
-    retestButton.disabled = !linkedVersionId || !profileSelect.value || issue.status === "resolved";
-  });
   const resolutionNote = h("textarea", { name: "resolution_note", rows: "3" });
   resolutionNote.value = issue.resolution_note ?? "";
-  const resolveButton = button("记录解决结论", () => void resolve());
-  resolveButton.disabled = !retestAnswerId || !linkedVersionId || issue.status === "resolved";
+  const resolveButton = button("记录解决结论", () => void resolve(false));
+  const verifyButton = button("确认补库已验证", () => void resolve(true));
+  profileSelect.addEventListener("change", updateWorkflowButtons);
+  if (retestAnswerId) {
+    retested = await ctx.client.getAnswer(retestAnswerId, { signal: ctx.signal }).catch(() => null);
+    if (retested) showRetest(retested);
+  }
+  updateWorkflowButtons();
+
+  function hasSupplementEvidence(): boolean {
+    return Boolean(retested?.status === "completed"
+      && retested.answer_mode !== "source_only" && retested.answer_mode !== "refused"
+      && retested.question === issue.question && retested.text?.trim()
+      && !retested.incomplete && !retested.unanswered_facets?.length
+      && retested.citations?.some((citation) => citation.version_id === linkedVersionId
+        && citation.revision_id === linkedRevisionId && citation.quote.trim()));
+  }
+
+  function updateWorkflowButtons(): void {
+    const locked = retestPending || resolvePending || issue.status === "resolved";
+    retestButton.disabled = locked || !linkedVersionId || !profileSelect.value;
+    resolveButton.disabled = locked || !linkedVersionId || !retestAnswerId;
+    verifyButton.disabled = resolveButton.disabled || !hasSupplementEvidence();
+  }
+
+  function showRetest(answer: Answer): void {
+    answerSlot.replaceChildren(
+      h("h4", {}, `复测结果：${answer.status ?? "未知"}`),
+      answer.text ? h("p", {}, answer.text) : note("复测未返回文本，请检查终态和引用。"),
+      facts([
+        ["复测回答", idText(answer.answer_id)],
+        ["引用数", String(answer.citations?.length ?? 0)],
+      ]),
+    );
+    if (answer.citations?.length) {
+      answerSlot.append(h("ul", { "aria-label": "复测引用" }, ...answer.citations.map((citation) =>
+        h("li", {},
+          h("blockquote", {}, citation.quote),
+          h("a", {
+            href: ctx.client.getCitationDocumentUrl(answer.answer_id, citation.citation_id),
+            target: "_blank",
+            rel: "noopener noreferrer",
+          }, "打开复测引用原文"),
+          h("p", {}, `${citation.kb_id} · ${citation.version_id} · ${citation.revision_id}`),
+        ))));
+    }
+    if (hasSupplementEvidence()) {
+      if (issue.status !== "resolved") {
+        answerSlot.append(note("复测已引用本次补充修订。核对回答和原文后确认补库已验证。"));
+      }
+    } else {
+      const detail = answer.coverage_note || answer.refusal_reason || answer.error_code;
+      if (detail) answerSlot.append(note(DIAGNOSIS_LABEL[detail] ?? detail));
+      answerSlot.append(note("验证补库需要完整回答，并引用本次补充修订。"));
+    }
+  }
 
   async function createSupplement(): Promise<void> {
     if (supplementPending) return;
@@ -276,10 +352,14 @@ async function issueWorkspace(
       const created = await attempt(supplementStatus, "创建补充内容", async () => {
         if (contentKind === "qa") {
           if (!qaAnswer.value.trim()) throw new Error("请填写补充答案。");
-          return ctx.client.createQA(kbId, { kb_id: kbId, question: issue.question, answer: qaAnswer.value.trim() }, { signal: ctx.signal });
+          return ctx.client.createQA(kbId, {
+            kb_id: kbId, question: issue.question, answer: qaAnswer.value.trim(), stage: true,
+          }, { signal: ctx.signal });
         }
         if (!documentTitle.value.trim() || !documentText.value.trim()) throw new Error("请填写文档标题和正文。");
-        return ctx.client.createDocument(kbId, { kb_id: kbId, title: documentTitle.value.trim(), text: documentText.value.trim() }, { signal: ctx.signal });
+        return ctx.client.createDocument(kbId, {
+          kb_id: kbId, title: documentTitle.value.trim(), text: documentText.value.trim(), stage: true,
+        }, { signal: ctx.signal });
       });
       if (!created.ok) {
         // A failed attempt must stay retryable.
@@ -345,8 +425,7 @@ async function issueWorkspace(
       linkedVersionId = listed.value.version_id;
       linkedRevisionId = createdRevisionId;
       supplementStatus.ok(`补充修订已发布；等待原问题复测。版本 ${linkedVersionId}，修订 ${linkedRevisionId}。`);
-      retestButton.disabled = !profileSelect.value;
-      resolveButton.disabled = !retestAnswerId;
+      updateWorkflowButtons();
     } finally {
       supplementPending = false;
       // A failed publish stays retryable: every attempt re-reads the active
@@ -356,8 +435,11 @@ async function issueWorkspace(
   }
 
   async function runRetest(): Promise<void> {
-    if (!linkedVersionId || !linkedRevisionId || !profileSelect.value) return;
-    retestButton.disabled = true;
+    if (retestPending || resolvePending || !linkedVersionId || !linkedRevisionId || !profileSelect.value) return;
+    retestPending = true;
+    retested = null;
+    updateWorkflowButtons();
+    delete answerSlot.dataset.text;
     answerSlot.replaceChildren(note("已受理复测，等待回答事件…"));
     // Retest the knowledge base the supplement was published to, not whatever
     // the selector shows now.
@@ -374,11 +456,16 @@ async function issueWorkspace(
       },
       { idempotencyKey: newKey("retest"), signal: ctx.signal },
     ));
-    if (!outcome.ok) { retestButton.disabled = false; return; }
+    if (!outcome.ok) {
+      retestPending = false;
+      updateWorkflowButtons();
+      return;
+    }
     retestAnswerId = outcome.value.handle?.answer_id ?? outcome.value.answer?.answer_id ?? null;
     if (!retestAnswerId) {
       workspaceStatus.done("服务端没有返回复测回答 ID。", answerSlot);
-      retestButton.disabled = false;
+      retestPending = false;
+      updateWorkflowButtons();
       return;
     }
     const fresh = await attempt(workflowStatus, "刷新问题修订", () => ctx.client.getIssue(issue.issue_id, { signal: ctx.signal }));
@@ -387,29 +474,19 @@ async function issueWorkspace(
       overview.replaceChildren();
       openIssue(issue, overview);
     }
-    const retested = outcome.value.answer && outcome.value.answer.status !== "pending"
+    retested = outcome.value.answer && outcome.value.answer.status !== "pending"
       ? outcome.value.answer
       : await streamRetest(ctx, retestAnswerId, answerSlot, workflowStatus);
-    if (retested) {
-      const outcome = retested.status ?? "未知";
-      answerSlot.replaceChildren(
-        h("h4", {}, `复测结果：${outcome}`),
-        retested.text ? h("p", {}, retested.text) : note("复测未返回文本，请检查终态和引用。"),
-        facts([["复测回答", idText(retested.answer_id)], ["引用数", String(retested.citations?.length ?? 0)]]),
-      );
-      // The server records the retest even when it refused or failed; say so
-      // rather than implying the retest proved the supplement works.
-      if (outcome !== "completed") {
-        answerSlot.append(note(`复测终态为 ${outcome}，不能视为补充内容已验证；仍可按服务端记录保存解决结论，但请在说明中写明原因。`));
-      }
-    }
-    resolveButton.disabled = !linkedVersionId || !retestAnswerId;
-    retestButton.disabled = false;
+    if (retested) showRetest(retested);
+    retestPending = false;
+    updateWorkflowButtons();
   }
 
-  async function resolve(): Promise<void> {
-    if (!linkedVersionId || !linkedRevisionId || !retestAnswerId) return;
-    resolveButton.disabled = true;
+  async function resolve(verifySupplement: boolean): Promise<void> {
+    if (retestPending || resolvePending || !linkedVersionId || !linkedRevisionId || !retestAnswerId) return;
+    if (verifySupplement && !hasSupplementEvidence()) return;
+    resolvePending = true;
+    updateWorkflowButtons();
     const outcome = await attempt(workflowStatus, "记录解决结论", () => ctx.client.resolveIssue(issue.issue_id, {
       expected_revision: issue.revision,
       status: "resolved",
@@ -417,23 +494,24 @@ async function issueWorkspace(
       linked_version_id: linkedVersionId,
       linked_revision_id: linkedRevisionId,
       retest_answer_id: retestAnswerId,
+      ...(verifySupplement ? { verify_supplement: true } : {}),
     }, { signal: ctx.signal }));
+    resolvePending = false;
     if (!outcome.ok) {
-      resolveButton.disabled = false;
       if (isConflict(outcome.error)) {
         const latest = await ctx.client.getIssue(issue.issue_id, { signal: ctx.signal }).catch(() => null);
         if (latest) { issue = latest; overview.replaceChildren(); openIssue(issue, overview); }
       }
+      updateWorkflowButtons();
       return;
     }
     issue = outcome.value;
-    overview.replaceChildren();
-    openIssue(issue, overview);
-    workflowStatus.ok("解决结论已由服务端记录。");
+    if (retested) showRetest(retested);
+    workflowStatus.ok(issue.supplement_verified ? "补库已验证，结论已记录。" : "解决结论已由服务端记录。");
     refreshList();
     // Re-open the workspace from the server's returned issue so the overview
     // shows 已解决/处理结论 instead of the pre-resolve snapshot.
-    for (const control of [createButton, publishButton, retestButton, resolveButton]) control.disabled = true;
+    for (const control of [createButton, publishButton, retestButton, resolveButton, verifyButton]) control.disabled = true;
     overview.replaceChildren();
     openIssue(issue, overview);
   }
@@ -442,7 +520,7 @@ async function issueWorkspace(
     field("原回答知识库", targetSelect), field("补充类型", kind), qaFields, documentFields,
     toolbar(createButton, publishButton), supplementStatus.element,
     field("复测推理配置", profileSelect), toolbar(retestButton), answerSlot,
-    field("解决说明", resolutionNote), toolbar(resolveButton), workflowStatus.element,
+    field("解决说明", resolutionNote), toolbar(resolveButton, verifyButton), workflowStatus.element,
   );
   // Two different empty-scope cases: the answer pinned no scope and the catalog
   // offered no base (nothing can be linked), versus no scope but a usable

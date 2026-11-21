@@ -22,6 +22,30 @@ const EXCLUDED = {
   issue_ticket_v1_widget_tickets_post:
     "widget tickets are issued by the host's own backend after its identity check (plan §4.10)",
 };
+/** Browser navigation and downloads use URL builders without SDK fetch. */
+const READING_URLS = {
+  getCitationDocumentUrl: {
+    call: (c) => c.getCitationDocumentUrl("answer/one", "cite/two"),
+    operation: "citation_document_v1_answers__answer_id__citations__citation_id__document_get",
+    path: "/v1/answers/answer%2Fone/citations/cite%2Ftwo/document",
+    query: {},
+    hash: "#citation",
+  },
+  getCitationMarkdownUrl: {
+    call: (c) => c.getCitationMarkdownUrl("answer/one", "cite/two"),
+    operation: "citation_document_v1_answers__answer_id__citations__citation_id__document_get",
+    path: "/v1/answers/answer%2Fone/citations/cite%2Ftwo/document",
+    query: { format: "markdown" },
+    hash: "",
+  },
+  getDocumentReadingUrl: {
+    call: (c) => c.getDocumentReadingUrl("doc/one", "rev/two"),
+    operation: "read_document_v1_documents__document_id__read_get",
+    path: "/v1/documents/doc%2Fone/read",
+    query: { revision_id: "rev/two" },
+    hash: "#document-start",
+  },
+};
 /** Operations whose body the contract cannot declare. */
 const RAW_BODY = {
   upload_file_v1_uploads__batch_id__files_put:
@@ -68,6 +92,7 @@ const CALLS = {
   listDocuments: (c) => c.listDocuments("kb1"),
   createDocument: (c) => c.createDocument("kb1", { kb_id: "kb1", title: "t" }),
   getDocument: (c) => c.getDocument("d1"),
+  getDocumentPreview: (c) => c.getDocumentPreview("d1", "r1"),
   updateDocument: (c) => c.updateDocument("d1", { kb_id: "kb1", title: "t" }),
   deleteDocument: (c) => c.deleteDocument("d1", "r1"),
   listQA: (c) => c.listQA("kb1"),
@@ -155,6 +180,7 @@ const EXPECTED_OPERATIONS = {
   listDocuments: "list_documents_v1_kbs__kb_id__documents_get",
   createDocument: "create_document_v1_kbs__kb_id__documents_post",
   getDocument: "get_document_v1_documents__document_id__get",
+  getDocumentPreview: "preview_document_v1_documents__document_id__preview_get",
   updateDocument: "update_document_v1_documents__document_id__patch",
   deleteDocument: "delete_document_v1_documents__document_id__delete",
   listQA: "list_qa_v1_kbs__kb_id__qa_pairs_get",
@@ -324,6 +350,16 @@ test("every OpenAPI operation is reached by an SDK entry point or excluded with 
     await invoke(client);
     for (const call of calls) reached.add(operationOf(call)?.id);
   }
+  for (const { call, operation, path, query, hash } of Object.values(READING_URLS)) {
+    const { calls, client } = recorder();
+    const url = new URL(call(client));
+    assert.equal(operationOf({ method: "GET", url })?.id, operation);
+    assert.equal(url.pathname, path);
+    assert.deepEqual(Object.fromEntries(url.searchParams), query);
+    assert.equal(url.hash, hash);
+    assert.equal(calls.length, 0);
+    reached.add(operation);
+  }
   const ids = new Set(operations.map((op) => op.id));
   for (const id of [...Object.keys(EXCLUDED), ...Object.keys(RAW_BODY)]) {
     assert.ok(ids.has(id), `listed operation ${id} no longer exists in docs/openapi.json`);
@@ -338,5 +374,5 @@ test("every OpenAPI operation is reached by an SDK entry point or excluded with 
 test("the parity table lists exactly the SDK's methods", () => {
   const { client } = recorder();
   const methods = Object.keys(client).filter((name) => !["request", "stream"].includes(name));
-  assert.deepEqual(methods.sort(), Object.keys(CALLS).sort());
+  assert.deepEqual(methods.sort(), Object.keys({ ...CALLS, ...READING_URLS }).sort());
 });

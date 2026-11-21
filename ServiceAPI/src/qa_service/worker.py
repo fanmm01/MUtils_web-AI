@@ -420,7 +420,9 @@ async def _execute_model_verify(bundle, jobs, job) -> str:
     access = AccessScope(
         principal_id="local-operator",
         can_manage_models=True,
-        allowed_policies=[InferencePolicy.LOCAL_ONLY],
+        # This job was already authorized on submission. verify_model still
+        # checks that the external target is configured on this worker.
+        allowed_policies=[InferencePolicy.LOCAL_ONLY, InferencePolicy.CONFIGURED],
     )
     try:
         verification = await models.verify_model(

@@ -46,7 +46,7 @@ _NUMERIC_FIELDS = frozenset({
     "input_tokens", "output_tokens", "total_tokens", "omitted_count", "rank", "score",
     "truncated", "fallback", "retry", "succeeded", "failed", "hit_count", "safe_count",
     "quarantined_count", "target_count", "pending_count", "accepted_count", "unresolved_count",
-    "max_tokens", "temperature", "usage_known", "cancelled", "changed",
+    "max_tokens", "temperature", "usage_known", "cancelled", "changed", "delay_ms",
 })
 _DIGEST_FIELDS = frozenset({"digest", "prompt_digest", "output_digest", "input_digest"})
 _HIDDEN_FIELDS = frozenset({
@@ -77,6 +77,7 @@ REASON_MESSAGES = {
     "output_truncated": "模型输出达到长度限制。",
     "model_call_started": "开始本轮模型调用。",
     "provider_completed": "本轮模型调用正常结束。",
+    "provider_retry": "模型服务暂时不可用，正在重试。",
     "model_call_failed": "本轮模型调用失败。",
     "cancelled": "执行已取消。",
     "consumer_closed": "调用方已结束读取模型输出。",
@@ -122,6 +123,7 @@ REASON_MESSAGES = {
 }
 _REASON_ALIASES = {
     "ProviderUnavailable": "provider_unavailable", "ModelUnavailable": "model_unavailable",
+    "TransientProviderError": "provider_unavailable",
     "ModelChanged": "model_changed", "ModelCapabilityMissing": "model_capability_missing",
     "InferencePolicyViolation": "inference_policy_violation",
     "PermissionDenied": "permission_denied", "FeatureNotImplemented": "feature_not_implemented",
@@ -150,6 +152,7 @@ _STAGE_CODES = {
     "retrieval.candidates": "retrieval_candidates_ready",
     "prompt.budget": "context_budget_exceeded",
     "model.call.started": "model_call_started", "repair.requested": "repair_requested",
+    "provider.retry": "provider_retry",
     "repair.exhausted": "repair_exhausted",
 }
 _STAGE_OUTCOME_CODES = {

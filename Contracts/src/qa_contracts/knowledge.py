@@ -65,6 +65,10 @@ class ParsedDocument(ContractModel):
     blocks: list[ParsedBlock] = Field(default_factory=list)
     diagnostics: list[str] = Field(default_factory=list)
     needs_ocr: bool = False
+    #: Deterministic reading projection source, when the parser preserved it.
+    #: Not part of ``Revision.digest()``; it is sealed separately per snapshot.
+    reading_text: str = ""
+    reading_format: str = ""
 
 
 class ChunkProfile(ContractModel):

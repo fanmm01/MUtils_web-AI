@@ -90,6 +90,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/answers/{answer_id}/citations/{citation_id}/document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Citation Document
+         * @description Read-only full document for one authorized citation.
+         *
+         *     ``format=html`` is the human reader page; ``format=markdown`` is the exact
+         *     same projection as ``text/markdown`` for agents and the CLI. Authorization
+         *     and the pinned revision come from the same path as the citation detail.
+         */
+        get: operations["citation_document_v1_answers__answer_id__citations__citation_id__document_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/answers/{answer_id}/events": {
         parameters: {
             query?: never;
@@ -175,6 +199,46 @@ export interface paths {
         head?: never;
         /** Update Document */
         patch: operations["update_document_v1_documents__document_id__patch"];
+        trace?: never;
+    };
+    "/v1/documents/{document_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Document
+         * @description Bounded reading preview for the revision the document list showed.
+         */
+        get: operations["preview_document_v1_documents__document_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/documents/{document_id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Document
+         * @description Read-only Markdown HTML for the exact revision named by the list.
+         */
+        get: operations["read_document_v1_documents__document_id__read_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/inference-profiles": {
@@ -1129,6 +1193,8 @@ export interface components {
             text?: string;
             /** Trace Id */
             trace_id?: string | null;
+            /** Unanswered Facets */
+            unanswered_facets?: string[];
             /** Used Kb Ids */
             used_kb_ids?: string[];
         };
@@ -1289,10 +1355,84 @@ export interface components {
         /** CitationDetail */
         CitationDetail: {
             citation: components["schemas"]["Citation"];
+            context?: components["schemas"]["CitationReadingContext"] | null;
+            /** Document Id */
+            document_id?: string | null;
+            /**
+             * Document Markdown Path
+             * @default
+             */
+            document_markdown_path?: string;
+            /**
+             * Document Path
+             * @default
+             */
+            document_path?: string;
             /** Document Title */
             document_title: string;
             /** Kb Name */
             kb_name: string;
+        };
+        /**
+         * CitationReadingContext
+         * @description Reader-safe excerpt around a verified citation.
+         *
+         *     ``status`` never claims a precise location that the stored projection cannot
+         *     prove. ``unavailable`` and ``ambiguous`` still carry the verified quote so a
+         *     reader can inspect the evidence without a fabricated line number.
+         */
+        CitationReadingContext: {
+            /**
+             * Basis
+             * @default
+             */
+            basis?: string;
+            /** Cited Ranges */
+            cited_ranges?: [
+                number,
+                number
+            ][];
+            /** Document Id */
+            document_id?: string | null;
+            /**
+             * Message
+             * @default
+             */
+            message?: string;
+            /**
+             * Projection Version
+             * @default reading-v1
+             */
+            projection_version?: string;
+            /**
+             * Quoted
+             * @default
+             */
+            quoted?: string;
+            /**
+             * Reading Format
+             * @default unavailable
+             * @enum {string}
+             */
+            reading_format?: "markdown" | "text" | "qa" | "unavailable";
+            /**
+             * Status
+             * @default unavailable
+             * @enum {string}
+             */
+            status?: "mapped" | "ambiguous" | "unavailable";
+            /**
+             * Total Lines
+             * @default 0
+             */
+            total_lines?: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated?: boolean;
+            /** Windows */
+            windows?: components["schemas"]["ReadingContextWindow"][];
         };
         /**
          * ContentKind
@@ -1368,6 +1508,30 @@ export interface components {
         DocumentDetail: {
             document: components["schemas"]["Document"];
             revision: components["schemas"]["Revision"];
+        };
+        /**
+         * DocumentReadingPreview
+         * @description Bounded preview for a document-list entry at an explicit revision.
+         */
+        DocumentReadingPreview: {
+            context: components["schemas"]["CitationReadingContext"];
+            /** Document Id */
+            document_id: string;
+            /** Document Path */
+            document_path: string;
+            /** Document Title */
+            document_title: string;
+            /** Kb Id */
+            kb_id: string;
+            /**
+             * Kb Name
+             * @default
+             */
+            kb_name?: string;
+            /** Revision Digest */
+            revision_digest: string;
+            /** Revision Id */
+            revision_id: string;
         };
         /** EffectiveInference */
         EffectiveInference: {
@@ -1518,7 +1682,7 @@ export interface components {
          * @description How the feedback/issue originated; never inferred from the client.
          * @enum {string}
          */
-        FeedbackSource: "user_dislike" | "refused_answer" | "manual_report";
+        FeedbackSource: "user_dislike" | "refused_answer" | "unanswered_answer" | "manual_report";
         /**
          * ForkDocument
          * @description Fork the manual copy; server allocates the new document ID.
@@ -1853,6 +2017,11 @@ export interface components {
             /** Question */
             question: string;
             /**
+             * Reason
+             * @default
+             */
+            reason?: string;
+            /**
              * Resolution Note
              * @default
              */
@@ -1871,6 +2040,11 @@ export interface components {
             source?: components["schemas"]["FeedbackSource"];
             /** @default open */
             status?: components["schemas"]["IssueStatus"];
+            /**
+             * Supplement Verified
+             * @default false
+             */
+            supplement_verified?: boolean;
         };
         /** IssueResolution */
         IssueResolution: {
@@ -1893,6 +2067,11 @@ export interface components {
              * @constant
              */
             status?: "resolved";
+            /**
+             * Verify Supplement
+             * @default false
+             */
+            verify_supplement?: boolean;
         };
         /**
          * IssueStatus
@@ -2174,8 +2353,8 @@ export interface components {
          * ModelIdentity
          * @description An exact tag is an alias; only a resolved digest pins model bytes.
          *
-         *     An adapter must compare this identity with a fresh runtime observation before
-         *     every call. A mutable tag alone cannot promise reproducible results.
+         *     Local model calls check a fresh runtime observation. A configured remote
+         *     deployment can pin the endpoint and alias, leaving model bytes unresolved.
          */
         ModelIdentity: {
             /** Digest */
@@ -2399,6 +2578,41 @@ export interface components {
             /** Retrieval Roles Ready */
             retrieval_roles_ready?: boolean | null;
         };
+        /**
+         * ReadingContextLine
+         * @description One line of the server-owned reading projection, not the raw file line.
+         */
+        ReadingContextLine: {
+            /**
+             * Cited
+             * @default false
+             */
+            cited?: boolean;
+            /** Line */
+            line: number;
+            /**
+             * Text
+             * @default
+             */
+            text?: string;
+        };
+        /**
+         * ReadingContextWindow
+         * @description A bounded window around one citation range in the reading projection.
+         */
+        ReadingContextWindow: {
+            /** Cited Ranges */
+            cited_ranges?: [
+                number,
+                number
+            ][];
+            /** End Line */
+            end_line: number;
+            /** Lines */
+            lines?: components["schemas"]["ReadingContextLine"][];
+            /** Start Line */
+            start_line: number;
+        };
         /** ResolveImportConflicts */
         ResolveImportConflicts: {
             /** Decisions */
@@ -2569,7 +2783,7 @@ export interface components {
          * RuntimeKind
          * @enum {string}
          */
-        RuntimeKind: "ollama" | "lm_studio" | "llama_cpp";
+        RuntimeKind: "ollama" | "lm_studio" | "llama_cpp" | "openai_compatible";
         /** RuntimeStatus */
         RuntimeStatus: {
             /** Diagnostic */
@@ -2778,6 +2992,8 @@ export interface components {
             document_title?: string;
             /** Evidence Id */
             evidence_id: string;
+            /** Expanded From Chunk Id */
+            expanded_from_chunk_id?: string | null;
             /**
              * Kb Name
              * @default
@@ -3008,6 +3224,7 @@ export type CapabilitiesBody = components['schemas']['CapabilitiesBody'];
 export type ChangeReceipt = components['schemas']['ChangeReceipt'];
 export type Citation = components['schemas']['Citation'];
 export type CitationDetail = components['schemas']['CitationDetail'];
+export type CitationReadingContext = components['schemas']['CitationReadingContext'];
 export type ContentKind = components['schemas']['ContentKind'];
 export type CreateKB = components['schemas']['CreateKB'];
 export type CreateSession = components['schemas']['CreateSession'];
@@ -3015,6 +3232,7 @@ export type DiscoveryReport = components['schemas']['DiscoveryReport'];
 export type DiscoveryRequest = components['schemas']['DiscoveryRequest'];
 export type Document = components['schemas']['Document'];
 export type DocumentDetail = components['schemas']['DocumentDetail'];
+export type DocumentReadingPreview = components['schemas']['DocumentReadingPreview'];
 export type EffectiveInference = components['schemas']['EffectiveInference'];
 export type EffectiveSelection = components['schemas']['EffectiveSelection'];
 export type EmbeddingProfile = components['schemas']['EmbeddingProfile'];
@@ -3080,6 +3298,8 @@ export type PutInferenceProfile = components['schemas']['PutInferenceProfile'];
 export type PutQA = components['schemas']['PutQA'];
 export type QAPair = components['schemas']['QAPair'];
 export type Readiness = components['schemas']['Readiness'];
+export type ReadingContextLine = components['schemas']['ReadingContextLine'];
+export type ReadingContextWindow = components['schemas']['ReadingContextWindow'];
 export type ResolveImportConflicts = components['schemas']['ResolveImportConflicts'];
 export type ResolvedScope = components['schemas']['ResolvedScope'];
 export type RetestRequest = components['schemas']['RetestRequest'];
@@ -3583,6 +3803,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CitationDetail"];
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
+    citation_document_v1_answers__answer_id__citations__citation_id__document_get: {
+        parameters: {
+            query?: {
+                format?: string;
+            };
+            header?: never;
+            path: {
+                answer_id: string;
+                citation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Error response */
@@ -4380,6 +4715,234 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangeReceipt"];
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
+    preview_document_v1_documents__document_id__preview_get: {
+        parameters: {
+            query: {
+                revision_id: string;
+            };
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentReadingPreview"];
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
+    read_document_v1_documents__document_id__read_get: {
+        parameters: {
+            query: {
+                revision_id: string;
+            };
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Error response */

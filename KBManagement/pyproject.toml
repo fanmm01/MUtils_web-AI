@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "qa-contracts",
     "pypdf>=4.2,<7",
+    "pypdfium2>=5,<6",
     "openpyxl>=3.1,<4",
     "python-docx>=1.1,<2",
     "xlrd>=2.0,<3",

@@ -47,7 +47,7 @@ async def _model_services(container: ContainerDep):
             "no runtime endpoint is configured on this server: start through"
             " `python scripts/run.py up` (loads .env and probes"
             " http://127.0.0.1:11434), or export QA_RUNTIME_TARGETS and"
-            " QA_RUNTIME_ENDPOINTS before starting qa-api"
+            " QA_RUNTIME_ENDPOINTS or QA_EXTERNAL_MODEL_ENDPOINT before starting qa-api"
         )
     return services.models
 
@@ -92,6 +92,19 @@ async def model_capabilities(
                 # continues from missing blobs (Ollama's own semantics).
                 supports_cancel=Presence.UNKNOWN,
                 supports_resume=Presence.PRESENT,
+            )
+        )
+    external = container.settings.external_target
+    if external is not None:
+        runtimes.append(
+            RuntimeCapability(
+                kind=external.kind,
+                supports_list=Presence.PRESENT,
+                supports_stream=Presence.PRESENT,
+                supports_embed=Presence.ABSENT,
+                supports_install=Presence.ABSENT,
+                supports_cancel=Presence.ABSENT,
+                supports_resume=Presence.ABSENT,
             )
         )
     return ModelCapabilities(

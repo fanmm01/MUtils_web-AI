@@ -6,7 +6,7 @@ import asyncio
 import json
 
 from fastapi import APIRouter, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from qa_contracts.answers import (
     Answer,
@@ -234,6 +234,66 @@ async def get_citation(
     return await services.conversations.get_citation(
         answer_id, citation_id, principal, scope
     )
+
+
+def _reader_headers() -> dict[str, str]:
+    return {
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+
+@router.get("/v1/answers/{answer_id}/citations/{citation_id}/document")
+async def citation_document(
+    answer_id: str,
+    citation_id: str,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
+    format: str = "html",
+):
+    """Read-only full document for one authorized citation.
+
+    ``format=html`` is the human reader page; ``format=markdown`` is the exact
+    same projection as ``text/markdown`` for agents and the CLI. Authorization
+    and the pinned revision come from the same path as the citation detail.
+    """
+    services = await services_for(container)
+    assert services.conversations is not None
+    reading, detail = await services.conversations.citation_reading(
+        answer_id, citation_id, principal, scope
+    )
+    if format not in {"html", "markdown"}:
+        raise ValidationFailed(
+            [ErrorDetail(field="format", reason="must be html or markdown")]
+        )
+    if format == "markdown":
+        from ..citation_reading import CitationReadingService
+
+        markdown = CitationReadingService.full_markdown(reading)
+        return Response(
+            content=markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers=_reader_headers(),
+        )
+    from ..document_view import render_reader_page
+
+    title = detail.document_title or detail.citation.revision_id
+    meta = (
+        f"{detail.kb_name} · 修订 {detail.citation.revision_id}"
+        f" · 版本 {detail.citation.version_id}"
+    )
+    context = detail.context
+    assert context is not None
+    page = render_reader_page(
+        title=title,
+        meta=meta,
+        projection_text=reading.projection.text,
+        reading_format=reading.projection.reading_format,
+        context=context,
+    )
+    return HTMLResponse(content=page.html, headers=_reader_headers())
 
 
 @router.get(

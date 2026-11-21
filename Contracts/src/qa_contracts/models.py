@@ -23,6 +23,10 @@ class RuntimeKind(StrEnum):
     OLLAMA = "ollama"
     LM_STUDIO = "lm_studio"
     LLAMA_CPP = "llama_cpp"
+    OPENAI_COMPATIBLE = "openai_compatible"
+
+
+EXTERNAL_RUNTIME_ID = "openai-compatible"
 
 
 class ModelRole(StrEnum):
@@ -163,8 +167,8 @@ class ModelRef(ContractModel):
 class ModelIdentity(ContractModel):
     """An exact tag is an alias; only a resolved digest pins model bytes.
 
-    An adapter must compare this identity with a fresh runtime observation before
-    every call. A mutable tag alone cannot promise reproducible results.
+    Local model calls check a fresh runtime observation. A configured remote
+    deployment can pin the endpoint and alias, leaving model bytes unresolved.
     """
 
     model_id: ID
