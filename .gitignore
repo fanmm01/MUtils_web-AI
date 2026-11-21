@@ -3,9 +3,20 @@ var/
 data/
 models/
 
+# Local source documents; keep the Markdown fixtures used by live acceptance tests.
+/初始语料库/*
+!/初始语料库/music/
+/初始语料库/music/*
+!/初始语料库/music/*.md
+
 # Local evaluation runs: reports embed corpus-derived questions/notes and pinned
 # local paths. Only the checked-in Evaluation/fixtures may be committed.
 artifacts/
+
+# Local review and verification scratch output
+/.review-tmp/
+/.verify-tmp/
+/verify-tmp/
 
 # Python
 .venv/
@@ -14,15 +25,18 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 .coverage
+.coverage.*
 htmlcov/
 
 # Node / TypeScript
 node_modules/
 dist/
 *.tsbuildinfo
-tests/frontend/e2e/test-results/
-tests/frontend/e2e/test-results-p4/
+/tests/frontend/e2e/test-results/
+/tests/frontend/e2e/test-results-*/
+playwright-report/
 
 # Environment and secrets
 .env
@@ -34,3 +48,4 @@ tests/frontend/e2e/test-results-p4/
 Thumbs.db
 .idea/
 .vscode/
+.claude/settings.local.json
