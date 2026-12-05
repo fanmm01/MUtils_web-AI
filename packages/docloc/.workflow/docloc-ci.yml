@@ -1,0 +1,31 @@
+version: '1.0'
+name: docloc-ci
+displayName: docloc CI & Release Verification
+triggers:
+  push:
+    branches:
+      precise:
+        - main
+  pr:
+    branches:
+      precise:
+        - main
+stages:
+  - name: verify
+    displayName: Verify & Package
+    strategy: naturally
+    trigger: auto
+    steps:
+      - step: build@python
+        name: verify_docloc
+        displayName: Verify docloc across Python 3.11 & 3.12
+        pythonVersion: '3.9'
+        commands:
+          - set -euo pipefail
+          - pip3 install -i https://pypi.tuna.tsinghua.edu.cn/simple --upgrade uv
+          - export UV_DEFAULT_INDEX="https://pypi.tuna.tsinghua.edu.cn/simple"
+          - uv run --python 3.12 scripts/verify_release.py --python 3.11 --python 3.12 --out-dir dist
+        artifacts:
+          - name: docloc-dist
+            path:
+              - ./dist

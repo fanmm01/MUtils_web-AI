@@ -1,0 +1,79 @@
+[project]
+name = "docloc"
+version = "0.1.0"
+description = "Document parsing and structure-aware chunking with original source locators"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Fanyixu", email = "fanmm666@qq.com" }]
+keywords = [
+    "document-parsing",
+    "chunking",
+    "rag",
+    "provenance",
+    "locator",
+    "markdown",
+    "pdf",
+    "docx",
+    "xlsx",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Text Processing",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://gitee.com/fan-yixu/docloc"
+Repository = "https://gitee.com/fan-yixu/docloc.git"
+Issues = "https://gitee.com/fan-yixu/docloc/issues"
+
+[project.optional-dependencies]
+docx = ["python-docx>=1.1,<2"]
+xlsx = ["openpyxl>=3.1,<4"]
+pdf = ["pypdf>=4.2,<7"]
+office = ["python-docx>=1.1,<2", "openpyxl>=3.1,<4"]
+all = ["python-docx>=1.1,<2", "openpyxl>=3.1,<4", "pypdf>=4.2,<7"]
+dev = ["mypy>=1.11,<2", "pytest>=8.2,<9", "ruff>=0.5,<1", "twine>=6.1,<7"]
+
+[project.scripts]
+docloc = "docloc.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/docloc"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = ["docx.*", "openpyxl.*", "pypdf.*"]
+ignore_missing_imports = true
