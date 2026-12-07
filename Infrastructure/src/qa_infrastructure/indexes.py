@@ -207,8 +207,13 @@ class DenseIndex:
     #: across versions; authorization and provenance are still re-checked per call.
     _MAX_CACHED = 4
 
-    def __init__(self, root: Path | None = None) -> None:
+    def __init__(
+        self, root: Path | None = None, *, numpy_enabled: bool = True, disk_cache: bool = False,
+    ) -> None:
         self._root = root
+        self._numpy = numpy_enabled
+        self._disk_cache = disk_cache
+        self._matrices: dict[str, object] = {}
         self._memory: dict[str, bytes] = {}
         self._cache: dict[str, dict[str, object]] = {}
         self.cache_hits = 0
@@ -350,8 +355,25 @@ class DenseIndex:
         if len(vector) != profile.dimension or any(not math.isfinite(value) for value in vector):
             raise ValueError("query vector does not match the pinned profile dimension")
         query = self._normalize(vector) if profile.normalized else vector
+        rows = payload["rows"]
+        candidates = range(len(rows))
+        if self._numpy and rows:
+            from .dense_matrix import dense_candidates, matrix_for
+
+            ref = scope.vector_index_ref
+            if ref not in self._matrices:
+                matrix = matrix_for(
+                    rows, ref, self._root if self._disk_cache else None
+                )
+                self._matrices[ref] = matrix
+                if len(self._matrices) > self._MAX_CACHED:
+                    self._matrices.pop(next(iter(self._matrices)), None)
+            matrix = self._matrices.get(ref)
+            if matrix is not None:
+                candidates = dense_candidates(matrix, query, k)
         scored: list[tuple[float, int, dict[str, object]]] = []
-        for ordinal, row in enumerate(payload["rows"]):
+        for ordinal in candidates:
+            row = rows[ordinal]
             score = sum(a * b for a, b in zip(query, row["vector"], strict=True))
             scored.append((score, ordinal, row))
         scored.sort(key=lambda item: (-item[0], item[1], item[2]["chunk_id"]))

@@ -41,6 +41,16 @@ export function renderIssuesPage(ctx: PageContext): HTMLElement {
   const status = createStatusArea();
   const filter = h("select", { name: "status" });
   for (const [value, label] of STATUS_OPTIONS) filter.append(h("option", { value }, label));
+  const sourceFilter = h("select", { name: "source" },
+    h("option", { value: "" }, "全部来源"),
+    h("option", { value: "user_dislike" }, "用户点踩"),
+    h("option", { value: "refused_answer" }, "拒答"),
+    h("option", { value: "unanswered_answer" }, "未覆盖"),
+    h("option", { value: "manual_report" }, "人工记录"),
+  );
+  const reasonFilter = h("input", { name: "refusal_reason", list: "refusal-reasons" });
+  const reasons = h("datalist", { id: "refusal-reasons" });
+  const summary = h("p", { "aria-live": "polite" });
   const table = dataTable("问题列表", ["问题", "来源", "状态", "回答 ID", "创建时间", "操作"]);
   const detail = h("div", { class: "issue-workspace" });
   let cursor: string | null = null;
@@ -70,6 +80,9 @@ export function renderIssuesPage(ctx: PageContext): HTMLElement {
     }
     const query = {
       status: filter.value ? filter.value as IssueStatus : undefined,
+      source: sourceFilter.value ? sourceFilter.value as Issue["source"] : undefined,
+      refusal_reason: reasonFilter.value.trim() || undefined,
+      include_stats: reset || undefined,
       limit: PAGE_SIZE,
       cursor: reset ? undefined : cursor ?? undefined,
     };
@@ -85,6 +98,16 @@ export function renderIssuesPage(ctx: PageContext): HTMLElement {
       return;
     }
     const items = outcome.value.items ?? [];
+    const stats = outcome.value.stats;
+    if (reset && stats) {
+      const counts = Object.entries(stats.sources).map(([key, count]) => key + " " + count);
+      const causes = Object.entries(stats.refusal_reasons);
+      summary.textContent = ["共 " + stats.total + " 条", ...counts,
+        ...causes.map(([key, count]) => (DIAGNOSIS_LABEL[key] ?? key) + " " + count)].join(" · ");
+      if (!reasonFilter.value) reasons.replaceChildren(
+        ...causes.map(([value]) => h("option", { value }, DIAGNOSIS_LABEL[value] ?? value)),
+      );
+    }
     if (reset) table.setRows(items.map(issueRow), "没有符合条件的问题。");
     else table.appendRows(items.map(issueRow));
     // The server owns the cursor; a full page is not proof of another page.
@@ -110,12 +133,17 @@ export function renderIssuesPage(ctx: PageContext): HTMLElement {
     workspace.querySelector<HTMLElement>("h3")?.focus();
   }
 
-  const filterRow = toolbar(field("状态", filter), button("查询", () => void load(true)));
-  filter.addEventListener("change", () => void load(true));
+  const filterRow = toolbar(
+    field("状态", filter), field("反馈类型", sourceFilter),
+    field("拒答原因", reasonFilter), reasons, button("查询", () => void load(true)),
+  );
+  for (const input of [filter, sourceFilter, reasonFilter]) {
+    input.addEventListener("change", () => void load(true));
+  }
   void load(true);
   return h("div", { class: "page" },
     pageIntro("问题反馈", "审核真实反馈，补充原问题知识库，发布修订并复测后记录处理结论。"),
-    section("问题列表", filterRow, status.element, table.element, more),
+    section("问题列表", filterRow, summary, status.element, table.element, more),
     section("问题处理", detail),
   );
 }

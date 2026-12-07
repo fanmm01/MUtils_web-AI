@@ -125,6 +125,48 @@ class ContentService:
             # documented in the A1 checklist.
             return await self._receipt(req.kb_id, identity, stage=req.stage)
 
+    async def put_web_article(
+        self, kb_id: str, source_url: str, title: str, markdown: str
+    ) -> ChangeReceipt:
+        import hashlib
+
+        import yaml
+
+        from qa_contracts.base import utc_now
+
+        from .personal_formats import split_frontmatter
+
+        key = hashlib.sha256(f"{kb_id}\0{source_url}".encode()).hexdigest()
+        document_id = f"web_{key}"
+        async with self._transaction():
+            await self._require_kb(kb_id)
+            current = await self._content.find(document_id)
+            if current is not None and not current.deleted:
+                prior = await self._content.latest_revision(document_id)
+                metadata, offset, lines = split_frontmatter(prior.normalized_text)
+                if (
+                    metadata.get("source_url") == source_url and current.title == title
+                    and "\n".join(lines[offset:]).strip() == markdown.strip()
+                ):
+                    kb = await self._knowledge.get(kb_id)
+                    return ChangeReceipt(
+                        kb_id=kb_id, document_id=document_id, version_id=kb.active_version_id,
+                        requires_publish=False,
+                    )
+            header = yaml.safe_dump({
+                "source_url": source_url, "title": title, "fetched_at": utc_now().isoformat(),
+            }, allow_unicode=True, sort_keys=False, width=1000)
+            expected = current.latest_revision_id if current is not None else None
+            revision = Revision(
+                revision_id=f"rev_{uuid.uuid4().hex}", document_id=document_id,
+                parent_revision_id=expected, relative_path=f"web/{key}.md",
+                normalized_text=f"---\n{header}---\n{markdown.strip()}\n",
+            )
+            await self._content.append_revision(
+                document_id, revision, expected, kb_id=kb_id, title=title,
+            )
+            return await self._receipt(kb_id, document_id)
+
     async def get(self, document_id: str, revision_id: str | None = None) -> DocumentDetail:
         detail = await self._content.get(document_id, revision_id)
         if detail.document.content_kind != ContentKind.DOCUMENT:

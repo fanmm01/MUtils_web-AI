@@ -19,6 +19,12 @@ const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete"]);
 
 /** Operations the SDK deliberately does not expose, with the reason. */
 const EXCLUDED = {
+  watch_state_v1_sources__source_id__watch_state_get:
+    "used by the local directory watcher in the Python CLI",
+  list_compatible_models_v1_openai_models_get:
+    "consumed by OpenAI-compatible desktop clients",
+  chat_completions_v1_openai_chat_completions_post:
+    "consumed by the OpenAI-compatible client protocol",
   issue_ticket_v1_widget_tickets_post:
     "widget tickets are issued by the host's own backend after its identity check (plan §4.10)",
 };
@@ -90,6 +96,7 @@ const CALLS = {
   deleteKB: (c) => c.deleteKB("kb1", "etag-1"),
   publishKB: (c) => c.publishKB("kb1", {}),
   listDocuments: (c) => c.listDocuments("kb1"),
+  listDocumentChunks: (c) => c.listDocumentChunks("doc1", { revision_id: "rev1" }),
   createDocument: (c) => c.createDocument("kb1", { kb_id: "kb1", title: "t" }),
   getDocument: (c) => c.getDocument("d1"),
   getDocumentPreview: (c) => c.getDocumentPreview("d1", "r1"),
@@ -111,6 +118,7 @@ const CALLS = {
   beginUpload: (c) => c.beginUpload({ source_id: "s1" }),
   putUploadFile: (c) => c.putUploadFile("b1", "docs/a.md", new Blob(["# a"])),
   completeUpload: (c) => c.completeUpload("b1"),
+  importUrl: (c) => c.importUrl("kb1", "https://example.com"),
   previewImport: (c) => c.previewImport("kb1", { kb_id: "kb1", source_id: "s1" }),
   importDocuments: (c) =>
     c.importDocuments("kb1", { kb_id: "kb1", source_id: "s1", expected_preview_hash: "h" }),
@@ -178,6 +186,7 @@ const EXPECTED_OPERATIONS = {
   deleteKB: "delete_kb_v1_kbs__kb_id__delete",
   publishKB: "publish_kb_v1_kbs__kb_id__publish_post",
   listDocuments: "list_documents_v1_kbs__kb_id__documents_get",
+  listDocumentChunks: "list_document_chunks_v1_documents__document_id__chunks_get",
   createDocument: "create_document_v1_kbs__kb_id__documents_post",
   getDocument: "get_document_v1_documents__document_id__get",
   getDocumentPreview: "preview_document_v1_documents__document_id__preview_get",
@@ -199,6 +208,7 @@ const EXPECTED_OPERATIONS = {
   beginUpload: "begin_upload_v1_uploads_post",
   putUploadFile: "upload_file_v1_uploads__batch_id__files_put",
   completeUpload: "complete_upload_v1_uploads__batch_id__complete_post",
+  importUrl: "import_url_v1_kbs__kb_id__imports_url_post",
   previewImport: "preview_import_v1_kbs__kb_id__imports_preview_post",
   importDocuments: "import_documents_v1_kbs__kb_id__imports_post",
   resolveImportConflicts: "resolve_import_conflicts_v1_kbs__kb_id__imports__preview_id__resolve_post",

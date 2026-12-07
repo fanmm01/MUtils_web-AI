@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from typing import Annotated, Literal
 
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Header, Request
 from qa_contracts.errors import (
     ErrorDetail,
     PermissionDenied,
+    ProviderUnavailable,
     ValidationFailed,
 )
 from qa_contracts.knowledge import (
@@ -18,6 +20,7 @@ from qa_contracts.knowledge import (
     ImportPreviewRequest,
     ImportRequest,
     ImportResolution,
+    ImportURLRequest,
     ResolveImportConflicts,
     Selection,
     SourceManifest,
@@ -156,6 +159,28 @@ async def resolve_import_conflicts(
     require_kb_access(scope, kb_id)
     services = await services_for(container)
     return await services.imports.resolve(body, scope, idempotency_key)
+
+
+@router.post(
+    "/v1/kbs/{kb_id}/imports/url", response_model=ChangeReceipt, status_code=202
+)
+async def import_url(
+    kb_id: str, body: ImportURLRequest, container: ContainerDep, scope: ScopeDep
+) -> ChangeReceipt:
+    from kb_management.personal_formats import extract_article
+    from qa_infrastructure.web_fetch import canonical_url, fetch_public_html
+
+    await ensure_kb(container, kb_id)
+    require_kb_access(scope, kb_id)
+    services = await services_for(container)
+    source = canonical_url(body.url)
+    final_url, data = await fetch_public_html(source)
+    article = await asyncio.to_thread(extract_article, data, str(final_url))
+    if article is None:
+        raise ProviderUnavailable("no article could be extracted from the page")
+    return await services.content.put_web_article(
+        kb_id, str(source), article.title or source.host, article.markdown,
+    )
 
 
 @router.post("/v1/kbs/{kb_id}/imports", response_model=ChangeReceipt, status_code=202)

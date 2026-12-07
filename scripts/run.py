@@ -30,6 +30,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -59,6 +60,22 @@ SOURCE_ROOTS = (
 #: default by design; the launcher supplies this pair explicitly and prints it.
 DEFAULT_CHUNK_TARGET_TOKENS = 120
 DEFAULT_CHUNK_OVERLAP_TOKENS = 20
+
+PERSONAL_PRESETS = {
+    "personal-all": (DEFAULT_CHUNK_TARGET_TOKENS, DEFAULT_CHUNK_OVERLAP_TOKENS),
+    "personal-notes": (96, 16),
+    "tech-docs": (180, 30),
+    "legal-docs": (240, 40),
+}
+DEEPSEEK_PROVIDER = {
+    "target_id": "deepseek",
+    "display_name": "DeepSeek",
+    "endpoint": "https://api.deepseek.com",
+    "api_prefix": "",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "response_format": "json_object",
+    "thinking": False,
+}
 
 OLLAMA_DEFAULT_URL = "http://127.0.0.1:11434"
 
@@ -234,7 +251,10 @@ def http_get(url: str, timeout: float = 2.0) -> tuple[int, object]:
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, json.loads(response.read().decode("utf-8"))
+            try:
+                return response.status, json.loads(response.read().decode("utf-8"))
+            except ValueError:
+                return response.status, None
     except urllib.error.HTTPError as error:
         try:
             return error.code, json.loads(error.read().decode("utf-8"))
@@ -338,7 +358,9 @@ def service_env(args: argparse.Namespace) -> dict[str, str]:
                 )
                 version = probe_ollama(url)
                 if version is None:
-                    if env.get("QA_EXTERNAL_MODEL_ENDPOINT", "").strip():
+                    if env.get("QA_EXTERNAL_MODEL_ENDPOINT", "").strip() or env.get(
+                        "QA_EXTERNAL_PROVIDERS", ""
+                    ).strip() not in {"", "[]"}:
                         say(
                             f"[env] no Ollama answered at {url}; external generation is configured."
                         )
@@ -619,6 +641,72 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return code
 
 
+def cmd_init(args: argparse.Namespace) -> int:
+    path = ROOT / ".env"
+    if path.exists() and not args.force:
+        fail(".env already exists; use init --force to update the preset keys")
+        return 1
+    if any(char in args.data_dir for char in "\r\n"):
+        fail("--data-dir must fit on one .env line")
+        return 1
+    target, overlap = PERSONAL_PRESETS[args.preset]
+    try:
+        providers = json.loads(read_dotenv(path).get("QA_EXTERNAL_PROVIDERS", "[]") or "[]")
+    except json.JSONDecodeError:
+        providers = None
+    if not isinstance(providers, list) or any(not isinstance(item, dict) for item in providers):
+        fail("QA_EXTERNAL_PROVIDERS must be an array of objects")
+        return 1
+    providers = [item for item in providers if item.get("target_id") != args.provider]
+    providers.append(DEEPSEEK_PROVIDER)
+    settings = {
+        "QA_MODE": "operational",
+        "QA_DATA_DIR": args.data_dir,
+        "QA_CHUNK_TARGET_TOKENS": str(target),
+        "QA_CHUNK_OVERLAP_TOKENS": str(overlap),
+        "QA_VECTOR_DIMENSION": "",
+        "QA_RETRIEVAL_MODE": "auto",
+        "QA_EXTERNAL_PROVIDERS": json.dumps(providers, ensure_ascii=False, separators=(",", ":")),
+    }
+    old = path.read_text(encoding="utf-8").splitlines() if path.exists() else [
+        "# Set DEEPSEEK_API_KEY in the service process environment.",
+    ]
+    lines = []
+    written = set()
+    for line in old:
+        stripped = line.lstrip()
+        key = stripped.removeprefix("export ").partition("=")[0].strip()
+        if not stripped.startswith("#") and key in settings:
+            if key not in written:
+                lines.append(f"{key}={settings[key]}")
+                written.add(key)
+        else:
+            lines.append(line)
+    lines.extend(f"{key}={value}" for key, value in settings.items() if key not in written)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=".env.", delete=False
+    ) as output:
+        temporary = Path(output.name)
+        output.write("\n".join(lines) + "\n")
+    try:
+        if args.force:
+            temporary.replace(path)
+        else:
+            os.link(temporary, path)
+    except FileExistsError:
+        fail(".env already exists; use init --force to update the preset keys")
+        return 1
+    finally:
+        temporary.unlink(missing_ok=True)
+    say(f"[init] {args.preset} ({target}/{overlap}) configured in {path}")
+    say("[init] Export DEEPSEEK_API_KEY, then discover and select deepseek-flash in WebUI.")
+    if probe_ollama(OLLAMA_DEFAULT_URL):
+        say("[init] Ollama detected; optionally bind it as your local embedder.")
+    else:
+        say("[init] Start with: python scripts/run.py up --prod-web --no-ollama --open")
+    return 0
+
+
 def _ensure_widget_bundle(npm: str) -> int:
     bundle = ROOT / "WebWidget" / "dist" / "qa-widget.js"
     if bundle.is_file():
@@ -644,18 +732,31 @@ def cmd_up(args: argparse.Namespace) -> int:
     python = require_venv()
     env = service_env(args)
     api_port = int(env["QA_PORT"])
-    use_web = not args.no_web
-    npm = require_npm() if use_web else None
-    if use_web:
+    prod_web = args.prod_web
+    dev_web = not args.no_web and not prod_web
+    web_port = api_port if prod_web else args.web_port
+    npm = require_npm() if dev_web else None
+    env["QA_SERVE_WEBUI"] = "true" if prod_web else "false"
+    if dev_web:
         require_node_modules()
 
     if not _free_port("127.0.0.1", api_port):
         return _port_conflict("API", api_port)
-    if use_web and not _free_port("127.0.0.1", args.web_port):
+    if dev_web and not _free_port("127.0.0.1", args.web_port):
         return _port_conflict("WebUI", args.web_port)
 
     if npm is not None:
         code = _ensure_widget_bundle(npm)
+        if code != 0:
+            return code
+
+    if prod_web and not (ROOT / "WebUI" / "dist" / "index.html").is_file():
+        require_node_modules()
+        build_npm = require_npm()
+        code = run_command(
+            "build WebUI", [build_npm, "run", "build", "-w", "@qa/webui"],
+            env=web_env(api_port),
+        )
         if code != 0:
             return code
 
@@ -706,14 +807,21 @@ def cmd_up(args: argparse.Namespace) -> int:
         say(f"[up] API    http://127.0.0.1:{api_port}  (mode={mode}, logs in {supervisor.log_dir})")
         if not args.no_worker:
             say("[up] Worker running (import/model jobs)")
-        if use_web:
-            say(f"[up] WebUI  http://127.0.0.1:{args.web_port}")
+        if dev_web or prod_web:
+            say(f"[up] WebUI  http://127.0.0.1:{web_port}")
         say(f"[up] /readyz -> {status} ({detail or 'no body'}); a 503 here is the honest")
         say("     readiness result, not a startup failure: the admin pages use /v1 directly.")
         say("[up] press Ctrl+C to stop everything")
 
-        if args.open and use_web:
-            webbrowser.open(f"http://127.0.0.1:{args.web_port}/")
+        if args.open and (dev_web or prod_web):
+            web_url = f"http://127.0.0.1:{web_port}/"
+            for _ in range(30):
+                if http_get(web_url, timeout=0.7)[0] == 200:
+                    webbrowser.open(web_url)
+                    break
+                time.sleep(0.2)
+            else:
+                warn(f"WebUI did not respond at {web_url}")
         deadline = time.time() + args.exit_after if args.exit_after else None
         code = supervisor.watch(deadline)
     except KeyboardInterrupt:
@@ -1135,6 +1243,13 @@ def build_parser() -> argparse.ArgumentParser:
     add_debug_option(parser)
     sub = parser.add_subparsers(dest="command", required=True)
 
+    init = sub.add_parser("init", help="write a personal-use .env preset")
+    init.add_argument("--preset", choices=PERSONAL_PRESETS, default="personal-all")
+    init.add_argument("--provider", choices=["deepseek"], default="deepseek")
+    init.add_argument("--data-dir", default="var")
+    init.add_argument("--force", action="store_true", help="update existing preset keys")
+    init.set_defaults(func=cmd_init)
+
     setup = sub.add_parser("setup", help="uv sync + npm ci")
     setup.add_argument("--force", action="store_true", help="reinstall node_modules too")
     setup.set_defaults(func=cmd_setup)
@@ -1144,7 +1259,11 @@ def build_parser() -> argparse.ArgumentParser:
     add_debug_option(up)
     add_exit_after(up)
     up.add_argument("--web-port", type=int, default=5173)
-    up.add_argument("--no-web", action="store_true", help="backend only")
+    web_mode = up.add_mutually_exclusive_group()
+    web_mode.add_argument("--no-web", action="store_true", help="backend only")
+    web_mode.add_argument(
+        "--prod-web", action="store_true", help="serve built WebUI on the API port"
+    )
     up.add_argument("--no-worker", action="store_true", help="skip the import/model worker")
     up.add_argument("--no-migrate", action="store_true", help="do not run the explicit migration")
     up.add_argument("--open", action="store_true", help="open the admin UI in a browser")

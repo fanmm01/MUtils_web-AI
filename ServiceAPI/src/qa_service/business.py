@@ -254,7 +254,7 @@ def _provider_bundle_for(
         runtime if container.settings.runtime_endpoints and isinstance(runtime, OllamaRuntime)
         else None
     )
-    external = getattr(model_service, "external", None)
+    external = getattr(model_service, "external_runtimes", None)
     if local is None and external is None:
         return None
     return build_provider(local, external=external)
@@ -381,6 +381,7 @@ def _build_qa_services(
         evidence_reader=evidence,
         top_k=settings.candidate_pool_k,
         organized_answers=organized,
+        answer_style=settings.answer_style,
         answer_max_points=settings.answer_max_points,
         context_tokens=settings.generation_context_tokens,
         call_runner=runner,
@@ -484,21 +485,19 @@ def _vector_wiring(
     if runtime is None or repository is None or embedder is None:
         return wiring
     index_root = container.settings.data_dir / "indexes"
-    dense = DenseIndex(index_root)
+    dense = DenseIndex(index_root, disk_cache=container.settings.dense_disk_cache)
 
     async def resolve() -> tuple[object, object]:
-        from qa_contracts.models import (
-            EmbeddingProfile,
-            ExecutionLocation,
-            InferencePolicy,
-            ModelRole,
-            RoleBinding,
-        )
+        from qa_contracts.models import EmbeddingProfile, InferencePolicy, ModelRole
 
-        profile = await repository.get_profile_by_role(
-            ModelRole.EMBEDDER.value, InferencePolicy.LOCAL_ONLY.value
-        )
-        if profile is None:
+        profile_id = container.settings.vector_profile_id
+        if profile_id:
+            profile = await model_service.get_profile(profile_id, None)
+        else:
+            profile = await repository.get_profile_by_role(
+                ModelRole.EMBEDDER.value, InferencePolicy.LOCAL_ONLY.value
+            )
+        if profile is None or ModelRole.EMBEDDER not in profile.roles:
             raise ProviderUnavailable("no enabled inference profile binds an embedder")
         identity = profile.roles[ModelRole.EMBEDDER]
         settings = container.settings.vector
@@ -513,12 +512,8 @@ def _vector_wiring(
             truncation_policy=settings.truncation_policy,
             identity=identity,
         )
-        binding = RoleBinding(
-            role=ModelRole.EMBEDDER,
-            policy=profile.policy_default,
-            identity=identity,
-            location=ExecutionLocation.LOCAL,
-            runtime_target_id=identity.runtime_target_id,
+        binding = await model_service.resolve_role(
+            identity, ModelRole.EMBEDDER, profile.policy_default
         )
         return frozen, binding
 

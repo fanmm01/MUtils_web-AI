@@ -622,6 +622,25 @@ class PublishedRevisionEvidenceReader:
             )
         return revision, build_projection(revision, own)
 
+    async def load_document_chunks(
+        self, revision: Revision, kb_id: ID, access: AccessScope,
+    ) -> tuple[list[Chunk], tuple[str, str] | None]:
+        self._snapshots._authorize(kb_id, access)
+        candidates = await self._snapshots._snapshots.list(kb_id)
+        for snapshot in candidates:
+            if snapshot.document_revisions.get(revision.document_id) != revision.revision_id:
+                continue
+            if snapshot.state not in {SnapshotState.PUBLISHED, SnapshotState.READY}:
+                continue
+            if not await self._snapshots._files.verify(kb_id, snapshot.version_id):
+                continue
+            rows = await self._snapshots._files.load_all_chunks(kb_id, snapshot.version_id)
+            return (
+                [chunk for chunk in rows if chunk.revision_id == revision.revision_id],
+                await self._sealed_reading(snapshot, revision),
+            )
+        return [], None
+
     async def _sealed_reading(self, snapshot: object, revision: Revision) -> tuple[str, str] | None:
         reader = getattr(self._snapshots._files, "read_sealed_file", None)
         if reader is None:

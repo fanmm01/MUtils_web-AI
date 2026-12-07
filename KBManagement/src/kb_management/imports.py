@@ -43,7 +43,7 @@ from qa_contracts.knowledge import (
 from qa_contracts.models import AccessScope
 from qa_contracts.operations import Job, JobCommand, JobKind
 
-from .indexing import BuildRequest, ChangePlanner, IndexBuilder
+from .indexing import BuildRequest, ChangePlanner, IndexBuilder, require_explicit_removals
 
 #: Validates one persisted decision (tagged union by ``strategy``).
 _DECISION = TypeAdapter(ConflictDecision)
@@ -243,6 +243,9 @@ class ImportService:
         if manifest.selection != req.selection:
             raise ValidationFailed([_detail("selection", "does not match the source manifest")])
         previous = await self._sources.get_active_manifest(req.source_id)
+        if manifest.selection.removed_revisions and source.kind != "upload":
+            raise ValidationFailed([_detail("selection", "explicit deletions require an upload")])
+        await require_explicit_removals(self._content, req.source_id, previous, manifest)
         change = ChangePlanner.diff(previous, manifest, req.mode)
         facts = await self._conflict_facts(
             req.source_id,
@@ -400,6 +403,7 @@ class ImportService:
                 "unchanged source document revisions",
                 "manual edits conflict with this import; resolve before applying",
             )
+        await require_explicit_removals(self._content, req.source_id, current_baseline, manifest)
         await self._verify(source, manifest)
         # The job key covers the preview *and* the baseline it was computed
         # against, so a re-confirmation after a real change creates a new job
@@ -537,6 +541,10 @@ class ImportService:
         kind = getattr(source, "kind", "")
         source_id = str(getattr(source, "source_id", ""))
         if kind == "local_root":
+            if selection.removed_revisions:
+                raise ValidationFailed([
+                    _detail("selection", "explicit deletions require an upload")
+                ])
             root_id = getattr(source, "root_id", None)
             if not root_id or self._local_roots is None or root_id not in self._local_roots:
                 raise ValidationFailed(

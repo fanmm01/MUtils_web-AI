@@ -45,12 +45,12 @@ from qa_infrastructure.ollama import (
     OllamaInstaller,
     OllamaRuntime,
 )
-from qa_infrastructure.openai_compatible import OpenAICompatibleRuntime, build_external_runtime
+from qa_infrastructure.openai_compatible import OpenAICompatibleRuntime
 
 from .container import Container
 
 #: Roles whose adapter actually calls the runtime, so a probe proves something.
-MODEL_BACKED_ROLES: frozenset[str] = frozenset({"embedder", "generator"})
+MODEL_BACKED_ROLES: frozenset[str] = frozenset({"embedder", "generator", "rewriter"})
 #: Roles served by a deterministic local adapter (lexical rerank, whitespace
 #: support check, character-count estimate). They never call the model, so a
 #: runtime probe cannot fail them either. Reporting them as ``failed`` made the
@@ -77,7 +77,8 @@ class ModelRuntimeService:
         guard: InferenceGuard,
         targets: list,
         jobs: object | None = None,
-        external: OpenAICompatibleRuntime | None = None,
+        enable_query_rewrite: bool | None = None,
+        external: dict[str, OpenAICompatibleRuntime] | None = None,
     ) -> None:
         self._repository = repository
         self._calls = call_repository
@@ -87,22 +88,35 @@ class ModelRuntimeService:
         self._guard = guard
         self._targets = list(targets)
         self._jobs = jobs
-        self.external = external
+        self._enable_query_rewrite = enable_query_rewrite
+        self.external_runtimes = external or {}
 
     @classmethod
     def from_container(cls, container: Container) -> ModelRuntimeService | None:
         settings = container.settings
-        if container.model_repository is None or (
-            not settings.runtime_endpoints and settings.external_target is None
-        ):
+        providers = list(settings.external_providers)
+        if settings.legacy_provider is not None:
+            providers.append(settings.legacy_provider)
+        if container.model_repository is None or (not settings.runtime_endpoints and not providers):
             return None
         targets = [target for target in settings.runtime_targets if target.configured]
-        external_target = settings.external_target
-        external = build_external_runtime(
-            endpoint=settings.external_model_endpoint,
-            model_tag=settings.external_model_tag,
-            response_format=settings.external_model_response_format,
-        )
+        external = {
+            provider.target_id: OpenAICompatibleRuntime(
+                endpoint=provider.endpoint,
+                target_id=provider.target_id,
+                api_key_env=provider.api_key_env,
+                api_prefix=provider.api_prefix,
+                response_format=provider.response_format,
+                thinking=provider.thinking,
+                streaming=provider.stream,
+                embedding_revisions=provider.embedding_revisions,
+                model_tag=(
+                    settings.external_model_tag if provider.target_id == EXTERNAL_RUNTIME_ID
+                    else None
+                ),
+            )
+            for provider in providers
+        }
         runtime = OllamaRuntime(
             targets=targets,
             endpoints=settings.runtime_endpoints,
@@ -142,17 +156,29 @@ class ModelRuntimeService:
             discovery=discovery,
             installer=installer,
             guard=guard,
-            targets=[*targets, external_target] if external_target is not None else targets,
+            targets=[*targets, *(provider.target() for provider in providers)],
             jobs=container.jobs,
+            enable_query_rewrite=settings.enable_query_rewrite,
             external=external,
         )
+
+    @property
+    def external(self) -> OpenAICompatibleRuntime | None:
+        return self.external_runtimes.get(EXTERNAL_RUNTIME_ID)
+
+    async def close(self) -> None:
+        for runtime in self.external_runtimes.values():
+            await runtime.close()
+
+    def _is_external(self, target_id: str | None) -> bool:
+        return target_id == EXTERNAL_RUNTIME_ID or target_id in self.external_runtimes
 
     async def discover(
         self, request: DiscoveryRequest, access: AccessScope
     ) -> DiscoveryReport:
         selected = authorize_discovery(request, self._targets, access)
         local_ids = [
-            target.target_id for target in selected if target.target_id != EXTERNAL_RUNTIME_ID
+            target.target_id for target in selected if not self._is_external(target.target_id)
         ]
         if local_ids:
             report = await self._discovery.discover(
@@ -162,21 +188,24 @@ class ModelRuntimeService:
             report = DiscoveryReport(
                 report_id=f"discovery_{uuid.uuid4().hex}", host_id="service-host"
             )
-        if any(target.target_id == EXTERNAL_RUNTIME_ID for target in selected):
-            assert self.external is not None
+        for target in selected:
+            target_id = target.target_id
+            runtime = self.external_runtimes.get(target_id)
+            if runtime is None:
+                continue
             try:
-                tags = await self.external.list_models()
+                tags = await runtime.list_models()
             except ProviderUnavailable as error:
                 external_status = RuntimeStatus(
-                    target_id=EXTERNAL_RUNTIME_ID,
+                    target_id=target_id,
                     kind=RuntimeKind.OPENAI_COMPATIBLE,
                     diagnostic=error.message,
                 )
             else:
-                models = [self.external.model_ref(tag) for tag in sorted(set(tags))]
-                await self._repository.replace_model_catalog(EXTERNAL_RUNTIME_ID, models)
+                models = [runtime.model_ref(tag) for tag in sorted(set(tags))]
+                await self._repository.replace_model_catalog(target_id, models)
                 external_status = RuntimeStatus(
-                    target_id=EXTERNAL_RUNTIME_ID,
+                    target_id=target_id,
                     kind=RuntimeKind.OPENAI_COMPATIBLE,
                     running=Presence.PRESENT,
                     diagnostic=None if tags else "No configured model was found at the endpoint.",
@@ -192,7 +221,7 @@ class ModelRuntimeService:
             )
             if (
                 target is None
-                or target.target_id == EXTERNAL_RUNTIME_ID
+                or self._is_external(target.target_id)
                 or status.running != Presence.PRESENT
             ):
                 continue
@@ -222,7 +251,11 @@ class ModelRuntimeService:
             cursor = page[-1].model_id
 
     async def list_runtimes(self) -> list[RuntimeStatus]:
-        return await self._repository.list_runtimes()
+        configured = {target.target_id for target in self._targets}
+        return [
+            status for status in await self._repository.list_runtimes()
+            if status.target_id in configured
+        ]
 
     async def list_models(self, query: ModelQuery):
         return await self._repository.list_models(query)
@@ -232,21 +265,46 @@ class ModelRuntimeService:
 
     async def _require_external_identity(
         self, identity: ModelIdentity, role: ModelRole, policy: InferencePolicy
-    ) -> None:
-        if self.external is None:
+    ) -> OpenAICompatibleRuntime:
+        runtime = self.external_runtimes.get(identity.runtime_target_id)
+        if runtime is None:
             raise ProviderUnavailable("the external model endpoint is not configured")
         if policy != InferencePolicy.CONFIGURED:
             raise InferencePolicyViolation(role.value)
-        if role != ModelRole.GENERATOR:
+        if role not in (ModelRole.GENERATOR, ModelRole.REWRITER, ModelRole.EMBEDDER):
             raise ModelCapabilityMissing(role.value)
-        current = self.external.model_ref(identity.exact_tag)
+        current = runtime.model_ref(identity.exact_tag)
         if (
             identity.model_id != current.model_id
             or identity.digest is not None
             or identity.identity_status != "unresolved"
+            or identity.deployment_revision != current.deployment_revision
         ):
             raise ModelChanged("configured deployment", "changed deployment")
+        if role == ModelRole.EMBEDDER and not current.deployment_revision:
+            raise ModelCapabilityMissing("embedder deployment_revision")
         await self._repository.get_model(current.model_id)
+        return runtime
+
+    async def resolve_role(
+        self, identity: ModelIdentity, role: ModelRole, policy: InferencePolicy
+    ):
+        from qa_contracts.models import RoleBinding
+
+        runtime_target_id = identity.runtime_target_id
+        if runtime_target_id is None:
+            raise ProviderUnavailable("profile role has no configured runtime target")
+        if self._is_external(runtime_target_id):
+            await self._require_external_identity(identity, role, policy)
+        target = next(
+            (item for item in self._targets if item.target_id == runtime_target_id), None
+        )
+        if target is None or not target.configured:
+            raise ProviderUnavailable("profile role target is not configured")
+        return RoleBinding(
+            role=role, policy=policy, identity=identity,
+            location=target.location, runtime_target_id=runtime_target_id,
+        )
 
     def follow(self, handle: object):
         return self._installer.follow(handle)
@@ -463,11 +521,11 @@ class ModelRuntimeService:
             digest=model.digest,
             identity_status=model.identity_status,
             runtime_target_id=model.runtime_target_id,
+            deployment_revision=model.deployment_revision,
         )
-        if model.runtime_target_id == EXTERNAL_RUNTIME_ID:
+        if self._is_external(model.runtime_target_id):
             if InferencePolicy.CONFIGURED not in access.allowed_policies:
                 raise PermissionDenied("verify external model")
-            # Only text generation is bound to the external service.
             return await self._verify_external(identity, roles)
         verified: list = []
         failed: list = []
@@ -487,18 +545,16 @@ class ModelRuntimeService:
                 locally_adapted.append(role)
                 continue
             if role.value not in MODEL_BACKED_ROLES:
-                # A role with no adapter at all (rewriter) cannot be validated
-                # yet; saying "verified" would fabricate a capability.
                 failed.append(role)
                 continue
             try:
                 await self._guard.check(binding)
                 if role == ModelRole.EMBEDDER:
                     await self._runtime.embed(model.exact_tag, ["verify"], binding, dimensions=1)
-                elif role == ModelRole.GENERATOR:
+                elif role in {ModelRole.GENERATOR, ModelRole.REWRITER}:
                     from qa_contracts.answers import GenerationRequest
 
-                    async for _fragment in self._runtime.stream(
+                    async for _fragment in self._runtime.stream_for_role(
                         GenerationRequest(
                             generation_id="call_verify_generator",
                             answer_id="answer_verify",
@@ -510,7 +566,7 @@ class ModelRuntimeService:
                             prompt="Reply with OK.",
                             max_tokens=1,
                         ),
-                        binding,
+                        binding, role,
                     ):
                         break
                 verified.append(role)
@@ -530,36 +586,38 @@ class ModelRuntimeService:
 
     async def _verify_external(self, identity: ModelIdentity, roles: list[ModelRole]):
         from qa_contracts.answers import GenerationRequest
-        from qa_contracts.models import ModelVerification, RoleBinding
+        from qa_contracts.models import ModelVerification
 
-        await self._require_external_identity(
-            identity, ModelRole.GENERATOR, InferencePolicy.CONFIGURED
-        )
-        assert self.external is not None
         verified = []
-        if ModelRole.GENERATOR in roles:
-            binding = RoleBinding(
-                role=ModelRole.GENERATOR, policy=InferencePolicy.CONFIGURED,
-                identity=identity, location=ExecutionLocation.CONFIGURED_REMOTE,
-                runtime_target_id=EXTERNAL_RUNTIME_ID,
-            )
-            request = GenerationRequest(
-                generation_id="call_verify_generator", answer_id="answer_verify",
-                session_id="session_verify", scope_revision=0, inference_revision=0,
-                binding_id="verify", question="verify", prompt="Reply only with OK.",
-                max_tokens=128,
-            )
+        for role in roles:
             try:
-                async for fragment in self.external.stream(request, binding):
-                    if fragment.text.strip() and not verified:
-                        verified.append(ModelRole.GENERATOR)
-            except (ProviderUnavailable, ModelUnavailable):
-                verified.clear()
+                binding = await self.resolve_role(identity, role, InferencePolicy.CONFIGURED)
+                runtime = self.external_runtimes[binding.runtime_target_id]
+                if role == ModelRole.EMBEDDER:
+                    await runtime.embed(identity.exact_tag, ["verify"], binding)
+                else:
+                    request = GenerationRequest(
+                        generation_id="call_verify_generator", answer_id="answer_verify",
+                        session_id="session_verify", scope_revision=0, inference_revision=0,
+                        binding_id="verify", question="verify", prompt="Reply only with OK.",
+                        max_tokens=128,
+                    )
+                    text = "".join([
+                        fragment.text async for fragment in
+                        runtime.stream_for_role(request, binding, role)
+                    ])
+                    if not text.strip():
+                        continue
+            except (ProviderUnavailable, ModelUnavailable, ModelCapabilityMissing):
+                continue
+            verified.append(role)
         result = ModelVerification(
-            model_id=identity.model_id, target_id=EXTERNAL_RUNTIME_ID,
+            model_id=identity.model_id, target_id=identity.runtime_target_id,
             verified_roles=verified, failed_roles=[role for role in roles if role not in verified],
         )
-        await self._repository.save_verification(result, model_digest=None)
+        await self._repository.save_verification(
+            result, deployment_revision=identity.deployment_revision, remote=True,
+        )
         return result
 
     async def build_binding(self, profile_id: str, active_scopes: list | None = None) -> object:
@@ -578,28 +636,19 @@ class ModelRuntimeService:
         )
 
         profile = await self._repository.get_profile(profile_id, None)
-        roles = []
-        for role, identity in profile.roles.items():
-            runtime_target_id = identity.runtime_target_id
-            if runtime_target_id is None:
-                raise ProviderUnavailable("profile role has no configured runtime target")
-            if runtime_target_id == EXTERNAL_RUNTIME_ID:
-                await self._require_external_identity(identity, role, profile.policy_default)
-            target = next(
-                (item for item in self._targets if item.target_id == runtime_target_id),
-                None,
+        roles = [
+            await self.resolve_role(identity, role, profile.policy_default)
+            for role, identity in profile.roles.items()
+            if role != ModelRole.REWRITER or self._enable_query_rewrite is not False
+        ]
+        if self._enable_query_rewrite is True and not any(
+            binding.role == ModelRole.REWRITER for binding in roles
+        ):
+            generator_role = next(
+                (binding for binding in roles if binding.role == ModelRole.GENERATOR), None
             )
-            if target is None or not target.configured:
-                raise ProviderUnavailable("profile role target is not configured")
-            roles.append(
-                RoleBinding(
-                    role=role,
-                    policy=profile.policy_default,
-                    identity=identity,
-                    location=target.location,
-                    runtime_target_id=runtime_target_id,
-                )
-            )
+            if generator_role is not None:
+                roles.append(generator_role.model_copy(update={"role": ModelRole.REWRITER}))
         # Supplement auxiliary roles from the generator identity when absent.
         # Token counting stays local. Legacy support uses deterministic checking;
         # organized paraphrases may call this same pinned support identity, which
@@ -655,12 +704,8 @@ class ModelRuntimeService:
                             kb_id=scope.kb_id,
                             version_id=scope.version_id,
                             fingerprint=fingerprint.fingerprint(),
-                            binding=RoleBinding(
-                                role=ModelRole.EMBEDDER,
-                                policy=profile.policy_default,
-                                identity=embedder,
-                                location=ExecutionLocation.LOCAL,
-                                runtime_target_id=embedder.runtime_target_id,
+                            binding=await self.resolve_role(
+                                embedder, ModelRole.EMBEDDER, profile.policy_default
                             ),
                         )
                     )
@@ -681,7 +726,7 @@ class ModelRuntimeService:
         if not access.can_manage_models:
             raise PermissionDenied("create inference profile")
         for role, identity in req.roles.items():
-            if identity.runtime_target_id == EXTERNAL_RUNTIME_ID:
+            if self._is_external(identity.runtime_target_id):
                 if InferencePolicy.CONFIGURED not in access.allowed_policies:
                     raise PermissionDenied("configure external model")
                 await self._require_external_identity(identity, role, req.policy_default)

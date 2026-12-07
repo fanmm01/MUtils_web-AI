@@ -142,8 +142,13 @@ class Client:
         )
 
     def get_document(self, document_id: str, revision_id: str | None = None) -> dict[str, Any]:
+        params = {"revision_id": revision_id} if revision_id is not None else None
+        return self._get(f"/v1/documents/{document_id}", params=params)
+
+    def get_document_markdown(self, document_id: str, revision_id: str) -> str:
         return self._get(
-            f"/v1/documents/{document_id}", params={"revision_id": revision_id}
+            f"/v1/documents/{document_id}/read",
+            params={"revision_id": revision_id, "format": "markdown"}, raw_text=True,
         )
 
     def update_document(self, document_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -178,6 +183,9 @@ class Client:
     def complete_upload(self, batch_id: str) -> dict[str, Any]:
         return self._post(f"/v1/uploads/{batch_id}/complete")
 
+    def import_url(self, kb_id: str, url: str) -> dict[str, Any]:
+        return self._post(f"/v1/kbs/{kb_id}/imports/url", json={"url": url}, timeout=120.0)
+
     def preview_import(self, kb_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
         return self._post(f"/v1/kbs/{kb_id}/imports/preview", json=body)
 
@@ -204,6 +212,9 @@ class Client:
 
     def list_sources(self, kb_id: str) -> list[dict[str, Any]]:
         return self._get(f"/v1/kbs/{kb_id}/sources")
+
+    def get_watch_state(self, source_id: str) -> dict[str, Any]:
+        return self._get(f"/v1/sources/{source_id}/watch-state")
 
     def get_source(self, source_id: str) -> dict[str, Any]:
         return self._get(f"/v1/sources/{source_id}")
@@ -381,7 +392,8 @@ class Client:
         return self._get("/v1/inference-profiles")
 
     def get_profile(self, profile_id: str, revision: str | None = None) -> dict[str, Any]:
-        return self._get(f"/v1/inference-profiles/{profile_id}", params={"revision": revision})
+        params = {"revision": revision} if revision is not None else None
+        return self._get(f"/v1/inference-profiles/{profile_id}", params=params)
 
     def put_profile(self, body: Mapping[str, Any], profile_id: str | None = None) -> Any:
         if profile_id is None:

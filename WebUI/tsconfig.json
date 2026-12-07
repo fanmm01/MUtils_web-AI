@@ -4,7 +4,8 @@
     "noEmit": true,
     "types": ["vite/client"],
     "paths": {
-      "@qa/client": ["../Clients/typescript/src/index.ts"]
+      "@qa/client": ["../Clients/typescript/src/index.ts"],
+      "@qa/widget": ["../WebWidget/src/index.ts"]
     }
   },
   "include": ["src/**/*.ts"]

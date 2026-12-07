@@ -19,6 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check_distribution.py"
 WORKSPACE = (
+    "docloc",
     "qa_contracts",
     "qa_assistant",
     "qa_kb_management",
@@ -26,6 +27,7 @@ WORKSPACE = (
     "qa_service",
     "qa_client",
     "qa_cli",
+    "qa_mcp",
 )
 
 

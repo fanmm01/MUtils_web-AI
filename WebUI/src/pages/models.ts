@@ -96,6 +96,10 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const jobsSlot = h("div", { class: "model-jobs" });
   const runtimeCapabilities = new Map<string, RuntimeCapability>();
   const runtimeTargets = new Map<string, RuntimeStatus>();
+  const externalTargets = new Set<string>();
+  const isExternal = (model: ModelRef): boolean =>
+    externalTargets.has(model.runtime_target_id) ||
+    runtimeTargets.get(model.runtime_target_id)?.kind === "openai_compatible";
 
   const renderRuntimes = (items: RuntimeStatus[]): void => {
     runtimeTargets.clear();
@@ -131,7 +135,8 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
         row([
           h("div", {}, h("strong", {}, model.exact_tag), h("div", { class: "note" }, model.model_id)),
           idText(model.runtime_target_id),
-          model.digest ? h("code", { class: "id" }, shortDigest(model.digest)) : "未解析",
+          model.digest ? h("code", { class: "id" }, shortDigest(model.digest))
+            : model.deployment_revision ?? "未解析",
           PRESENCE_LABEL[model.installed ?? "unknown"],
           PRESENCE_LABEL[model.downloaded ?? "unknown"],
           PRESENCE_LABEL[model.loaded ?? "unknown"],
@@ -227,7 +232,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     field("配置 ID（可选）", newProfileId),
     field("默认策略", newProfilePolicy),
     ...[...newProfileRoles].map(([role, select]) => field(ROLE_LABEL[role], select)),
-    h("p", { class: "note" }, "本地模型按已验证角色选择。切换到按配置策略后，可为生成角色选择服务端已发现的外接模型。"),
+    h("p", { class: "note" }, "本地模型按已验证角色选择。切换到按配置策略后，可为生成、向量嵌入和改写角色选择外接模型。"),
     toolbar(button("新建推理配置", () => void createProfile())),
     newProfileStatus.element,
   );
@@ -240,9 +245,11 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       // token_counter; requiring a runtime probe for them made a usable profile
       // impossible to create here.
       const choices = [...models.values()].filter((model) => {
-        if (model.runtime_target_id === EXTERNAL_RUNTIME_ID) {
-          return role === "generator" && newProfilePolicy.value === "configured"
-            && runtimeCapabilities.has("openai_compatible");
+        if (isExternal(model)) {
+          if (newProfilePolicy.value !== "configured") return false;
+          if (role === "generator") return true;
+          return (model.verified_roles ?? []).includes(role)
+            && (role === "rewriter" || (role === "embedder" && Boolean(model.deployment_revision)));
         }
         const adapted = (model.locally_adapted_roles ?? []).includes(role);
         const proven = (model.verified_roles ?? []).includes(role);
@@ -261,13 +268,13 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     for (const [role, select] of newProfileRoles) {
       const model = models.get(select.value);
       if (!model) continue;
-      if (model.runtime_target_id === EXTERNAL_RUNTIME_ID && role === "generator"
-        && newProfilePolicy.value === "configured") {
+      if (isExternal(model) && newProfilePolicy.value === "configured") {
         roles[role] = {
           model_id: model.model_id,
           exact_tag: model.exact_tag,
           identity_status: "unresolved",
           runtime_target_id: model.runtime_target_id,
+          ...(model.deployment_revision ? { deployment_revision: model.deployment_revision } : {}),
         };
         continue;
       }
@@ -448,7 +455,14 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       const caps = await client.modelCapabilities();
       const runtimes = caps.runtimes ?? [];
       runtimeCapabilities.clear();
-      for (const runtime of runtimes) runtimeCapabilities.set(runtime.kind, runtime);
+      externalTargets.clear();
+      for (const runtime of runtimes) {
+        runtimeCapabilities.set(runtime.kind, runtime);
+        if (runtime.kind === "openai_compatible") {
+          externalTargets.add(runtime.target_id ?? EXTERNAL_RUNTIME_ID);
+        }
+      }
+      renderRoleChoices();
       factsElement.replaceChildren(
         ...([
           ["模式", caps.mode ?? "未知"],
@@ -503,8 +517,8 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     const targets = [...runtimeTargets.values()]
       .filter((runtime) => runtimeCapabilities.has(runtime.kind))
       .map((runtime) => runtime.target_id);
-    if (runtimeCapabilities.has("openai_compatible") && !targets.includes(EXTERNAL_RUNTIME_ID)) {
-      targets.push(EXTERNAL_RUNTIME_ID);
+    for (const id of externalTargets) {
+      if (!targets.includes(id)) targets.push(id);
     }
     const outcome = await attempt(discoverStatus, "检测运行时", () =>
       ctx.client.discoverRuntimes(targets, { signal: ctx.signal }),

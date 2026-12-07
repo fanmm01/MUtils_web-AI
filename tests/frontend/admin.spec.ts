@@ -962,7 +962,10 @@ test("issues page fails honestly on 501, lists real issues, paginates, and opens
   filter.value = "open";
   click(root, "查询");
   await vi.waitFor(() => expect(root.querySelectorAll("tr[data-issue-id]")).toHaveLength(2));
-  expect(callsTo(fake, "GET", "/v1/issues").at(-1)?.query).toMatchObject(new URLSearchParams({ status: "open", limit: "50" }));
+  expect(callsTo(fake, "GET", "/v1/issues").at(-1)?.query).toMatchObject(new URLSearchParams({
+    status: "open", include_stats: "true", limit: "50",
+  }));
+  await waitText(root, "共 2 条");
   click(root, "加载更多");
   await vi.waitFor(() => expect(root.querySelectorAll("tr[data-issue-id]")).toHaveLength(2));
 

@@ -11,6 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 PACKAGE_ROOTS = {
+    "docloc": ROOT / "packages" / "docloc" / "src" / "docloc",
     "qa_contracts": ROOT / "Contracts" / "src" / "qa_contracts",
     "qa_assistant": ROOT / "Q&A_Assistant" / "src" / "qa_assistant",
     "kb_management": ROOT / "KBManagement" / "src" / "kb_management",
@@ -18,15 +19,28 @@ PACKAGE_ROOTS = {
     "qa_service": ROOT / "ServiceAPI" / "src" / "qa_service",
     "qa_client": ROOT / "Clients" / "python" / "src" / "qa_client",
     "qa_cli": ROOT / "Clients" / "cli" / "src" / "qa_cli",
+    "qa_mcp": ROOT / "Clients" / "mcp" / "src" / "qa_mcp",
 }
 
 #: Domain packages must not reach for transport, storage or UI layers.
 FORBIDDEN_IMPORTS = {
+    "docloc": {
+        "fastapi",
+        "uvicorn",
+        "sqlite3",
+        "pydantic",
+        "qa_contracts",
+        "kb_management",
+        "qa_assistant",
+        "qa_infrastructure",
+        "qa_service",
+    },
     "qa_contracts": {"fastapi", "uvicorn", "sqlite3", "qa_service", "qa_infrastructure"},
     "qa_assistant": {"fastapi", "uvicorn", "sqlite3", "qa_service", "qa_infrastructure"},
     "kb_management": {"fastapi", "uvicorn", "qa_service"},
     "qa_client": {"qa_service", "qa_infrastructure", "qa_assistant", "kb_management"},
     "qa_cli": {"qa_service", "qa_infrastructure"},
+    "qa_mcp": {"qa_service", "qa_infrastructure", "qa_assistant", "kb_management", "sqlite3"},
 }
 
 

@@ -96,6 +96,8 @@ class ReadingProjection:
     reading_format: str
     lines: tuple[str, ...]
     basis: str
+    block_spans: tuple[tuple[int, int, int], ...] = ()
+    block_sheets: tuple[tuple[int, str], ...] = ()
 
     @property
     def total_lines(self) -> int:
@@ -119,16 +121,42 @@ def build_reading_projection(document: ParsedDocument) -> ReadingProjection:
             basis="parser-reading-text",
         )
 
-    joined = normalize_text(
-        "\n\n".join(block.text for block in document.blocks if block.text.strip())
-    )
+    parts: list[str] = []
+    block_spans: list[tuple[int, int, int]] = []
+    block_sheets: list[tuple[int, str]] = []
+    current_line = 1
+    for block_index, block in enumerate(document.blocks):
+        if not block.text.strip():
+            continue
+        normalized_block = normalize_text(block.text)
+        line_count = normalized_block.count("\n") + 1
+        start_line = current_line
+        end_line = current_line + line_count - 1
+        block_spans.append((block_index, start_line, end_line))
+        if block.locator.sheet is not None:
+            block_sheets.append((block_index, block.locator.sheet))
+        parts.append(normalized_block)
+        current_line = end_line + 2
+
+    joined = "\n\n".join(parts)
     fmt = document.reading_format or ("markdown" if document.format == "md" else "text")
     return ReadingProjection(
         text=joined,
         reading_format=fmt,
         lines=tuple(joined.split("\n")) if joined else (),
         basis="joined-blocks",
+        block_spans=tuple(block_spans),
+        block_sheets=tuple(block_sheets),
     )
+
+
+def _shift_ranges(
+    ranges: tuple[tuple[int, int], ...],
+    offset: int,
+) -> tuple[tuple[int, int], ...]:
+    if offset == 0:
+        return ranges
+    return tuple((start + offset, end + offset) for start, end in ranges)
 
 
 def locate_chunk_in_projection(chunk: Chunk, projection: ReadingProjection) -> ProjectionMatch:
@@ -158,23 +186,55 @@ def locate_chunk_in_projection(chunk: Chunk, projection: ReadingProjection) -> P
             status="unavailable", reason="chunk text does not match its source lines"
         )
 
-    matches = _find_inline_matches(lines, text)
+    search_lines = lines
+    line_offset = 0
+    if projection.basis == "joined-blocks" and projection.block_spans:
+        span_map = {
+            block_index: (span_start, span_end)
+            for block_index, span_start, span_end in projection.block_spans
+        }
+        span = span_map.get(chunk.block_index)
+        if span is None:
+            return ProjectionMatch(
+                status="unavailable",
+                reason="chunk block_index is not present in reading projection",
+            )
+        if chunk.locator.sheet is not None:
+            sheet_map = dict(projection.block_sheets)
+            block_sheet = sheet_map.get(chunk.block_index)
+            if block_sheet is not None and block_sheet != chunk.locator.sheet:
+                return ProjectionMatch(
+                    status="unavailable",
+                    reason="chunk sheet does not match its source block",
+                )
+        span_start, span_end = span
+        search_lines = lines[span_start - 1 : span_end]
+        line_offset = span_start - 1
+
+    matches = _find_inline_matches(search_lines, text)
     if len(matches) == 1:
-        return ProjectionMatch(ranges=(matches[0],), status="mapped")
+        return ProjectionMatch(
+            ranges=_shift_ranges((matches[0],), line_offset),
+            status="mapped",
+        )
     if matches:
         return ProjectionMatch(
             status="ambiguous",
             reason="chunk text appears multiple times in the projection",
         )
 
-    table_match = _locate_table_rows(text, lines)
+    table_match = _locate_table_rows(text, search_lines)
     if table_match is not None:
-        return table_match
+        return ProjectionMatch(
+            ranges=_shift_ranges(table_match.ranges, line_offset),
+            status=table_match.status,
+            reason=table_match.reason,
+        )
 
-    pieces = _locate_pieces(text, lines)
+    pieces = _locate_pieces(text, search_lines)
     if pieces is not None:
         return ProjectionMatch(
-            ranges=pieces,
+            ranges=_shift_ranges(pieces, line_offset),
             status="mapped",
             reason="chunk composed of multiple distinct passages",
         )

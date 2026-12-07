@@ -82,6 +82,89 @@ async def test_xlsx_keeps_sheet_and_cell_range() -> None:
     assert "host\t127.0.0.1" in parsed.blocks[0].text
 
 
+async def test_reparsed_documents_keep_existing_revision_and_chunk_identity() -> None:
+    from docx import Document
+    from openpyxl import Workbook
+
+    from kb_management.chunking import Chunker
+    from qa_contracts.knowledge import ChunkProfile, Revision
+
+    word = Document()
+    word.add_heading("Section One", level=1)
+    word.add_paragraph("Word body")
+    word.add_table(rows=1, cols=2).cell(0, 0).text = "Label"
+    word_buffer = io.BytesIO()
+    word.save(word_buffer)
+
+    workbook = Workbook()
+    workbook.active["A1"] = "Header"
+    workbook.active["A3"] = "line one\nline two"
+    xlsx_buffer = io.BytesIO()
+    workbook.save(xlsx_buffer)
+
+    pdf = PdfWriter()
+    pdf.add_blank_page(width=100, height=100)
+    add_text_page(pdf, "native page two")
+    pdf_buffer = io.BytesIO()
+    pdf.write(pdf_buffer)
+
+    # These revision digests and chunk IDs were generated before extracting docloc.
+    cases = (
+        (
+            "md", b"# Guide\n\n~~~python\n# comment\n\nx = 1\n~~~\n",
+            "c44446aba61a4d8fde040b457c71ff4bbf31409decba83c5d44278c8db326244",
+            [("# Guide", "Guide"), ("~~~python", "Guide"), ("# comment", "comment"),
+             ("x = 1\n~~~", "comment")],
+            "cc64db35b5a993ce343a4412f10087a05cb94d02d48c70ae9a0ab157a9577ea9",
+        ),
+        (
+            "txt", "  café  \n".encode(),
+            "4968ea4f4e30988c33a8d155cc4910caf8a1c189489c682f2f9938efb376409e",
+            [("caf", None)],
+            "08da06dccc3fa204aca18991531c9b2cd45ee4dea0d71d8fa334cecc67dd66cc",
+        ),
+        (
+            "docx", word_buffer.getvalue(),
+            "b5caff2d41c6cfcb93ab06b87043014a546b79dc6b3402c23f30859794cd096c",
+            [("Section One", "Section One"), ("Word body", None), ("Label", "table 1")],
+            "dfec84c59b1ff85fbbdfa6ab4eda446da7d2610552e41fdaf2033f12bb364506",
+        ),
+        (
+            "xlsx", xlsx_buffer.getvalue(),
+            "ec75c035114f0351a94606014410a46ea84795c8ca17fb7f7d5c3d257e4fa9e7",
+            [("Header\nline one", None), ("Header\nline two", None)],
+            "399e9ce50bb33901e59484ff59331e02a90262fd8a908b7976af424a3dfc3f15",
+        ),
+        (
+            "pdf", pdf_buffer.getvalue(),
+            "dbc73ebdf47d2772b85d43115a94bc73bc40854048f4ec9eb26bae154e2a25f2",
+            [("native page two", None)],
+            "ba0e7a07c5b2bacd1c0669cefeab4dc85f0e77c935e07bf5e44017184fb7fd57",
+        ),
+    )
+    registry = _registry()
+    chunker = Chunker()
+    profile = ChunkProfile(target_tokens=50, overlap_tokens=0)
+    for kind, data, expected_digest, expected_chunks, last_chunk_id in cases:
+        parsed = await registry.parse(kind, io.BytesIO(data))
+        revision = Revision(
+            revision_id="rev",
+            document_id="d",
+            relative_path=f"test.{kind}",
+            normalized_text="\n\n".join(block.text for block in parsed.blocks),
+            diagnostics=parsed.diagnostics,
+        )
+        chunks = chunker.split(
+            parsed, kb_id="kb", version_id="v", revision_id="rev", profile=profile
+        )
+        assert revision.digest() == f"sha256:{expected_digest}", kind
+        assert [(chunk.text, chunk.locator.heading) for chunk in chunks] == expected_chunks, kind
+        assert chunks[-1].chunk_id == last_chunk_id, kind
+        assert [chunker.map_locator(chunk, parsed.blocks) for chunk in chunks] == [
+            chunk.locator for chunk in chunks
+        ], kind
+
+
 async def test_pdf_requires_explicit_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("shutil.which", lambda name: None)
     writer = PdfWriter()

@@ -26,6 +26,7 @@ export interface WidgetOptions {
   openOnMount?: boolean;
   showKnowledgeSelector?: boolean;
   showInferenceSelector?: boolean;
+  showRetrievalDiagnostics?: boolean;
   /** Pre-built SDK client (tests, or hosts sharing one client). */
   client?: Client;
 }
@@ -55,6 +56,7 @@ export function mount(options: WidgetOptions): WidgetHandle {
     initialInference: options.initialInference ?? null,
     showKnowledgeSelector: options.showKnowledgeSelector ?? true,
     showInferenceSelector: options.showInferenceSelector ?? true,
+    showRetrievalDiagnostics: options.showRetrievalDiagnostics ?? false,
   });
   if (options.openOnMount) controller.open({ focus: false });
   return {

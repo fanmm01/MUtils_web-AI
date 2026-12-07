@@ -3,7 +3,7 @@ name = "qa-cli"
 version = "0.0.0"
 description = "Command line client for the Q&A assistant"
 requires-python = ">=3.12,<3.13"
-dependencies = ["qa-contracts", "qa-client", "typer>=0.12,<1"]
+dependencies = ["qa-contracts", "qa-client", "typer>=0.12,<1", "watchfiles>=1.0,<2"]
 
 [project.scripts]
 qa = "qa_cli.main:main"

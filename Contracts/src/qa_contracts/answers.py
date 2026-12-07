@@ -179,6 +179,9 @@ class Hit(ContractModel):
     locator: Locator | None = None
     retrieval_sources: list[str] = Field(default_factory=list)
     channel_ranks: dict[str, int] = Field(default_factory=dict)
+    channel_scores: dict[str, float] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
 
 
 class SearchResult(ContractModel):
@@ -472,6 +475,11 @@ class SourceEvidence(ContractModel):
     selected: bool = False
     selection_reason: str = "candidate"
     expanded_from_chunk_id: ID | None = None
+    retrieval_score: float | None = Field(default=None, exclude_if=lambda value: value is None)
+    retrieval_sources: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    channel_scores: dict[str, float] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
 
 
 class CitationCheckResult(ContractModel):

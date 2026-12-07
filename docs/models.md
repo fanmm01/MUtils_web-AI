@@ -93,3 +93,19 @@ preview → confirm → transfer(job) → identity → verify roles → usable
 - 模型身份保证的边界（摘要与运行时不一致时如何处置）：契约定义了 `MODEL_CHANGED`，实现未验证。
 - 生成质量、嵌入维度、中文召回、上下文预算：未测量。
 - 安装取消/恢复的真实运行时行为：未验证。
+
+## DeepSeek 与具名供应商
+
+先运行 `python scripts/run.py init --preset personal-all --provider deepseek`，在服务进程环境设置
+`DEEPSEEK_API_KEY`，再运行 `python scripts/run.py up --prod-web --no-ollama --open`。
+使用模型页发现 `deepseek-flash`，并把它绑定到「按配置」推理配置的生成角色。
+
+在 `QA_EXTERNAL_PROVIDERS` 数组中，每个供应商填写 `target_id`、`endpoint` 和
+`api_key_env`，可选 `display_name`、`response_format`、`api_prefix`、`stream`。
+默认前缀为 `/v1`。DeepSeek 预设使用空前缀、`json_object` 和 `thinking: false`。
+凭据从指定环境变量读取。旧版 `QA_EXTERNAL_MODEL_ENDPOINT` 配置可同时存在。
+
+要使用云端向量，给供应商配置 `embedding_revisions`，内容为模型标签到部署修订的映射。
+部署修订由操作者确认，供应商更换对应模型时需要更新修订并重新构建快照。
+在模型页验证并绑定嵌入角色，设置 `QA_VECTOR_PROFILE_ID` 指向该推理配置，
+并按所选嵌入模型配置 `QA_VECTOR_DIMENSION` 及归一化、截断参数。使用同一个配置发布和查询。

@@ -18,6 +18,7 @@ and credential the capability is reported as blocked rather than assumed.
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import aclosing
@@ -74,6 +75,11 @@ class OpenAICompatibleRuntime:
         response_format: Literal["json_schema", "json_object"] = "json_schema",
         transport: httpx.AsyncBaseTransport | None = None,
         timeout: float = 30.0,
+        target_id: str = EXTERNAL_RUNTIME_ID,
+        api_prefix: str = "/v1",
+        thinking: bool | None = None,
+        streaming: bool = True,
+        embedding_revisions: Mapping[str, str] | None = None,
     ) -> None:
         parsed = httpx.URL(endpoint)
         if parsed.scheme not in {"http", "https"} or not parsed.host:
@@ -82,7 +88,16 @@ class OpenAICompatibleRuntime:
             raise ValueError(
                 "external model endpoint cannot contain credentials, query, or fragment"
             )
-        self._endpoint = str(parsed).rstrip("/").removesuffix("/v1")
+        endpoint = str(parsed).rstrip("/")
+        self._endpoint = endpoint.removesuffix("/v1") if api_prefix == "/v1" else endpoint
+        self._api_base = (
+            self._endpoint if api_prefix and self._endpoint.endswith(api_prefix)
+            else self._endpoint + api_prefix
+        )
+        self.target_id = target_id
+        self._thinking = thinking
+        self._streaming = streaming
+        self._embedding_revisions = dict(embedding_revisions or {})
         self._model_tag = model_tag
         self._response_format = response_format
         self._api_key_env = api_key_env
@@ -137,17 +152,19 @@ class OpenAICompatibleRuntime:
     def model_ref(self, tag: str) -> ModelRef:
         if self._model_tag is not None and tag != self._model_tag:
             raise ModelUnavailable(tag, "external model is outside the configured catalog")
-        deployment = sha256(f"{self._endpoint}\0{tag}".encode()).hexdigest()
+        deployment_url = self._endpoint if self.target_id == EXTERNAL_RUNTIME_ID else self._api_base
+        deployment = sha256(f"{deployment_url}\0{tag}".encode()).hexdigest()
         return ModelRef(
-            model_id=f"{EXTERNAL_RUNTIME_ID}:{deployment}",
-            runtime_target_id=EXTERNAL_RUNTIME_ID,
+            model_id=f"{self.target_id}:{deployment}",
+            runtime_target_id=self.target_id,
             exact_tag=tag,
+            deployment_revision=self._embedding_revisions.get(tag),
         )
 
     # -- operations -------------------------------------------------------
     async def list_models(self) -> list[str]:
         """Discovery is read-only and requires the operator's credential."""
-        response = await self._request("GET", "/v1/models", None)
+        response = await self._request("GET", "/models", None)
         try:
             body = response.json()
         except ValueError as exc:
@@ -165,11 +182,28 @@ class OpenAICompatibleRuntime:
     async def stream(
         self, request: GenerationRequest, binding: RoleBinding
     ) -> AsyncIterator[DraftFragment]:
-        self._require_remote_allowed(binding, ModelRole.GENERATOR)
-        if binding.runtime_target_id == EXTERNAL_RUNTIME_ID:
-            configured = self.model_ref(binding.identity.exact_tag)
-            if configured.model_id != binding.identity.model_id:
-                raise ModelChanged("configured deployment", "changed deployment")
+        async for fragment in self.stream_for_role(request, binding, ModelRole.GENERATOR):
+            yield fragment
+
+    def _check_identity(self, binding: RoleBinding) -> None:
+        # Legacy direct adapter callers could pass a synthetic runtime identity.
+        if self.target_id == EXTERNAL_RUNTIME_ID and binding.runtime_target_id != self.target_id:
+            return
+        configured = self.model_ref(binding.identity.exact_tag)
+        if (
+            binding.runtime_target_id != self.target_id
+            or configured.model_id != binding.identity.model_id
+            or configured.deployment_revision != binding.identity.deployment_revision
+        ):
+            raise ModelChanged("configured deployment", "changed deployment")
+
+    async def stream_for_role(
+        self, request: GenerationRequest, binding: RoleBinding, role: ModelRole
+    ) -> AsyncIterator[DraftFragment]:
+        if role not in {ModelRole.GENERATOR, ModelRole.REWRITER}:
+            raise ModelCapabilityMissing(role.value)
+        self._require_remote_allowed(binding, role)
+        self._check_identity(binding)
         if not request.prompt.strip():
             raise ValidationFailed([])
         payload = {
@@ -177,8 +211,10 @@ class OpenAICompatibleRuntime:
             "messages": [
                 {"role": "user", "content": request.prompt},
             ],
-            "stream": True,
+            "stream": self._streaming,
         }
+        if self._thinking is not None:
+            payload["thinking"] = {"type": "enabled" if self._thinking else "disabled"}
         if request.max_tokens:
             payload["max_tokens"] = request.max_tokens
         if request.temperature is not None:
@@ -204,7 +240,7 @@ class OpenAICompatibleRuntime:
 
     async def _stream_response(self, payload: dict, tag: str) -> AsyncIterator[DraftFragment]:
         async with self._http().stream(
-            "POST", f"{self._endpoint}/v1/chat/completions",
+            "POST", f"{self._api_base}/chat/completions",
             headers=self._headers(), json=payload,
         ) as response:
             if response.status_code == 401:
@@ -220,6 +256,20 @@ class OpenAICompatibleRuntime:
                     response, "external runtime",
                     upstream_failure=await _is_upstream_failure(response),
                 )
+            if not payload["stream"] or response.headers.get("content-type", "").startswith(
+                "application/json"
+            ):
+                await response.aread()
+                try:
+                    choice = response.json()["choices"][0]
+                    content = choice["message"].get("content")
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+                    raise ProviderUnavailable("invalid external chat response") from exc
+                if choice.get("finish_reason") == "length":
+                    raise ProviderUnavailable("external chat response exceeded its token limit")
+                if isinstance(content, str) and content:
+                    yield DraftFragment(text=content)
+                return
             finished = False
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):
@@ -238,7 +288,10 @@ class OpenAICompatibleRuntime:
                     continue
                 if not isinstance(choices[0], Mapping):
                     continue
-                finished |= bool(choices[0].get("finish_reason"))
+                finish_reason = choices[0].get("finish_reason")
+                if finish_reason == "length":
+                    raise ProviderUnavailable("external chat response exceeded its token limit")
+                finished |= bool(finish_reason)
                 delta = choices[0].get("delta")
                 text = delta.get("content") if isinstance(delta, Mapping) else None
                 if isinstance(text, str) and text:
@@ -255,31 +308,44 @@ class OpenAICompatibleRuntime:
         dimensions: int | None = None,
     ) -> list[list[float]]:
         self._require_remote_allowed(binding, ModelRole.EMBEDDER)
+        self._check_identity(binding)
+        if model != binding.identity.exact_tag:
+            raise ModelChanged("bound embedding model", "changed embedding model")
+        if not inputs:
+            return []
         payload: dict[str, Any] = {"model": model, "input": inputs}
         if dimensions is not None:
             payload["dimensions"] = dimensions
-        response = await self._request("POST", "/v1/embeddings", payload)
-        body = response.json()
+        response = await self._request("POST", "/embeddings", payload)
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise ProviderUnavailable("external runtime returned invalid embeddings JSON") from exc
         data = body.get("data") if isinstance(body, Mapping) else None
         if not isinstance(data, list) or len(data) != len(inputs):
             raise ProviderUnavailable("external runtime returned an invalid embedding response")
-        vectors: list[list[float]] = []
+        vectors: dict[int, list[float]] = {}
         for entry in data:
+            index = entry.get("index") if isinstance(entry, Mapping) else None
             vector = entry.get("embedding") if isinstance(entry, Mapping) else None
-            if not isinstance(vector, list) or not vector:
+            if type(index) is not int or index in vectors or not 0 <= index < len(inputs):
+                raise ProviderUnavailable("external runtime returned an invalid embedding index")
+            if not isinstance(vector, list) or not vector or any(
+                type(value) not in (float, int) for value in vector
+            ):
                 raise ProviderUnavailable("external runtime returned an invalid vector")
             try:
                 parsed = [float(value) for value in vector]
-            except (TypeError, ValueError) as exc:
-                raise ProviderUnavailable(
-                    "external runtime returned an invalid vector"
-                ) from exc
-            if dimensions is not None and len(parsed) != dimensions:
-                raise ProviderUnavailable(
-                    "external embedding dimension does not match the profile"
-                )
-            vectors.append(parsed)
-        return vectors
+            except OverflowError as exc:
+                raise ProviderUnavailable("external runtime returned an invalid vector") from exc
+            if not all(math.isfinite(value) for value in parsed):
+                raise ProviderUnavailable("external runtime returned a nonfinite vector")
+            if dimensions is None:
+                dimensions = len(parsed)
+            if len(parsed) != dimensions:
+                raise ProviderUnavailable("external embedding dimension does not match the profile")
+            vectors[index] = parsed
+        return [vectors[index] for index in range(len(inputs))]
 
     async def _request(
         self, method: str, path: str, payload: dict[str, Any] | None
@@ -288,7 +354,7 @@ class OpenAICompatibleRuntime:
         try:
             response = await client.request(
                 method,
-                f"{self._endpoint}{path}",
+                f"{self._api_base}{path}",
                 headers=self._headers(),
                 json=payload,
             )

@@ -10,9 +10,12 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from qa_contracts.errors import STATUS_BY_CODE, APIErrorResponse, FeatureNotImplemented
 
@@ -26,6 +29,7 @@ from .routes import (
     imports,
     knowledge,
     models,
+    openai_compat,
     operations,
     selection,
     sources,
@@ -43,6 +47,7 @@ ROUTE_MODULES = (
     selection,
     feedback,
     models,
+    openai_compat,
     operations,
 )
 
@@ -67,9 +72,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
-        external = getattr(container.model_runtime, "external", None)
-        if external is not None:
-            await external.close()
+        close_runtime = getattr(container.model_runtime, "close", None)
+        if close_runtime is not None:
+            await close_runtime()
         close_container(container)
 
     app = FastAPI(
@@ -93,7 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # A cross-origin UI can only read an exposed header: without these a
             # browser client loses the request correlation id and the issues
             # pagination cursor the frozen body/header split relies on.
-            expose_headers=[REQUEST_ID_HEADER, "X-Next-Cursor"],
+            expose_headers=[REQUEST_ID_HEADER, "X-Next-Cursor", "X-Issue-Stats"],
         )
 
     @app.middleware("http")
@@ -146,6 +151,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return schema
 
     app.openapi = documented_openapi
+    if resolved.serve_webui:
+        dist = Path(__file__).resolve().parents[3] / "WebUI" / "dist"
+        index = dist / "index.html"
+        if index.is_file():
+            if (dist / "assets").is_dir():
+                app.mount("/assets", StaticFiles(directory=dist / "assets"), name="webui_assets")
+
+            @app.get("/", include_in_schema=False)
+            async def webui() -> FileResponse:
+                return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
     return app
 
 

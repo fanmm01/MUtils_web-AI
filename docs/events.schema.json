@@ -1795,6 +1795,7 @@
           "word_table",
           "excel_range",
           "pdf_page",
+          "slide_page",
           "qa_fields"
         ],
         "title": "LocatorKind",
@@ -1804,6 +1805,18 @@
         "additionalProperties": false,
         "description": "An exact tag is an alias; only a resolved digest pins model bytes.\n\nLocal model calls check a fresh runtime observation. A configured remote\ndeployment can pin the endpoint and alias, leaving model bytes unresolved.",
         "properties": {
+          "deployment_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deployment Revision"
+          },
           "digest": {
             "anyOf": [
               {
@@ -2382,6 +2395,13 @@
         "additionalProperties": false,
         "description": "Server-read source, including candidates the model did not adopt.",
         "properties": {
+          "channel_scores": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Channel Scores",
+            "type": "object"
+          },
           "citation": {
             "$ref": "#/$defs/Citation"
           },
@@ -2419,6 +2439,25 @@
             "minimum": 1,
             "title": "Ref",
             "type": "integer"
+          },
+          "retrieval_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retrieval Score"
+          },
+          "retrieval_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Retrieval Sources",
+            "type": "array"
           },
           "selected": {
             "default": false,

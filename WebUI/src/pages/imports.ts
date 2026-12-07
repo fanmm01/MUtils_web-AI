@@ -63,7 +63,24 @@ function importSections(ctx: PageContext, kbc: KBContext, kb: KnowledgeBase): HT
   const showSource = (source: Source | null): void => {
     sourceSlot.replaceChildren(...(source ? sourceSections(ctx, kb, source, jobs.add) : []));
   };
-  return [sourcesPanel(ctx, kb, showSource), sourceSlot, jobs.element];
+  return [webImportPanel(ctx, kb), sourcesPanel(ctx, kb, showSource), sourceSlot, jobs.element];
+}
+
+function webImportPanel(ctx: PageContext, kb: KnowledgeBase): HTMLElement {
+  const status = createStatusArea();
+  const input = h("input", { name: "url", type: "url", required: true });
+  const submit = h("button", { type: "submit" }, "导入网页");
+  const form = h("form", { class: "form" }, field("网页 URL", input), submit, status.element);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    void attempt(status, "导入网页", () =>
+      ctx.client.importUrl(kb.kb_id, input.value.trim(), { signal: ctx.signal }),
+    ).then((result) => {
+      if (result.ok) status.ok("网页已导入，可以在内容页阅读或开始试问。");
+    }).finally(() => { submit.disabled = false; });
+  });
+  return section("从网页 URL 导入", form);
 }
 
 function sourcesPanel(ctx: PageContext, kb: KnowledgeBase, onSelect: (source: Source | null) => void): HTMLElement {

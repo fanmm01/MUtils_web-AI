@@ -6,10 +6,12 @@ database creation happens while settings are loaded.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
 from qa_contracts.base import ContractModel
 from qa_contracts.models import (
@@ -79,8 +81,55 @@ class UploadSettings(ContractModel):
     max_bytes: int = Field(default=200 * 1024 * 1024, ge=1)
 
 
+class ExternalProviderSettings(ContractModel):
+    target_id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
+    display_name: str = ""
+    endpoint: str
+    api_key_env: str = Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    api_prefix: str = Field(default="/v1", pattern=r"^(?:/[a-zA-Z0-9_-]+)*$")
+    response_format: Literal["json_schema", "json_object"] = "json_schema"
+    thinking: bool | None = None
+    stream: bool = True
+    embedding_revisions: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("endpoint")
+    @classmethod
+    def validate_endpoint(cls, value: str) -> str:
+        url = urlsplit(value.strip())
+        if (
+            url.scheme not in {"http", "https"} or not url.hostname
+            or url.username is not None or url.password is not None
+            or url.query or url.fragment or re.search(r"[\s\\]", value.strip())
+        ):
+            raise ValueError("provider endpoint must be an HTTP URL without credentials")
+        _ = url.port
+        return value.strip()
+
+    @field_validator("embedding_revisions")
+    @classmethod
+    def validate_revisions(cls, revisions: dict[str, str]) -> dict[str, str]:
+        if any(not tag.strip() or not revision.strip() for tag, revision in revisions.items()):
+            raise ValueError("embedding revisions require a model tag and deployment revision")
+        return revisions
+
+    def target(self) -> RuntimeTarget:
+        return RuntimeTarget(
+            target_id=self.target_id,
+            kind=RuntimeKind.OPENAI_COMPATIBLE,
+            display_name=self.display_name or self.target_id,
+            location=ExecutionLocation.CONFIGURED_REMOTE,
+        )
+
+
 class Settings(ContractModel):
     mode: ScaffoldMode = "scaffold"
+    serve_webui: bool = False
+    dense_disk_cache: bool = False
+    enable_query_rewrite: bool | None = None
+    answer_style: Literal["strict_evidence", "conversational"] = "strict_evidence"
+    vector_profile_id: str | None = None
+    openai_profile_id: str | None = None
+    external_providers: list[ExternalProviderSettings] = Field(default_factory=list)
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     data_dir: Path = Path("var")
@@ -129,20 +178,38 @@ class Settings(ContractModel):
         return self.mode == "scaffold"
 
     @property
-    def external_target(self) -> RuntimeTarget | None:
-        if not (self.external_model_endpoint or "").strip():
+    def legacy_provider(self) -> ExternalProviderSettings | None:
+        endpoint = (self.external_model_endpoint or "").strip()
+        if not endpoint:
             return None
-        return RuntimeTarget(
+        return ExternalProviderSettings(
             target_id=EXTERNAL_RUNTIME_ID,
-            kind=RuntimeKind.OPENAI_COMPATIBLE,
             display_name="OpenAI-compatible",
-            location=ExecutionLocation.CONFIGURED_REMOTE,
+            endpoint=endpoint,
+            api_key_env="QA_EXTERNAL_MODEL_API_KEY",
+            response_format=self.external_model_response_format,
         )
+
+    @property
+    def external_target(self) -> RuntimeTarget | None:
+        provider = self.legacy_provider
+        return provider.target() if provider is not None else None
+
+    @model_validator(mode="after")
+    def check_provider_ids(self) -> Settings:
+        external = [entry.target_id for entry in self.external_providers]
+        local = {entry.target_id for entry in self.runtime_targets}
+        if len(external) != len(set(external)) or local.intersection(external):
+            raise ValueError("duplicate runtime target_id in QA_EXTERNAL_PROVIDERS")
+        if EXTERNAL_RUNTIME_ID in external:
+            raise ValueError("openai-compatible is reserved for the legacy provider")
+        _ = self.legacy_provider
+        return self
 
     @property
     def inference_policies(self) -> list[InferencePolicy]:
         policies = [InferencePolicy.LOCAL_ONLY]
-        if (self.external_model_endpoint or "").strip():
+        if self.external_providers or self.legacy_provider is not None:
             policies.append(InferencePolicy.CONFIGURED)
         return policies
 
@@ -183,7 +250,22 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
     roots = json.loads(raw_root) if raw_root else {}
     target_tokens = env.get("QA_CHUNK_TARGET_TOKENS", "").strip()
     overlap_tokens = env.get("QA_CHUNK_OVERLAP_TOKENS", "").strip()
+    providers = json.loads(env.get("QA_EXTERNAL_PROVIDERS", "").strip() or "[]")
+    if not isinstance(providers, list):
+        raise ValueError("QA_EXTERNAL_PROVIDERS must be a JSON array")
+    rewrite = env.get("QA_ENABLE_QUERY_REWRITE")
     return Settings(
+        dense_disk_cache=_bool_env(
+            env.get("QA_DENSE_NUMPY_DISK_CACHE", "false"), "QA_DENSE_NUMPY_DISK_CACHE"
+        ),
+        enable_query_rewrite=(
+            _bool_env(rewrite, "QA_ENABLE_QUERY_REWRITE") if rewrite is not None else None
+        ),
+        answer_style=env.get("QA_ANSWER_STYLE", "strict_evidence"),
+        serve_webui=_bool_env(env.get("QA_SERVE_WEBUI", "false"), "QA_SERVE_WEBUI"),
+        vector_profile_id=env.get("QA_VECTOR_PROFILE_ID", "").strip() or None,
+        openai_profile_id=env.get("QA_OPENAI_PROFILE_ID", "").strip() or None,
+        external_providers=providers,
         mode=env.get("QA_MODE", "scaffold"),
         host=env.get("QA_HOST", "127.0.0.1"),
         port=int(env.get("QA_PORT", "8000")),
@@ -243,13 +325,13 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
     )
 
 
-def _bool_env(raw: str) -> bool:
+def _bool_env(raw: str, name: str = "QA_ORGANIZED_ANSWERS") -> bool:
     value = raw.strip().lower()
     if value in {"1", "true", "yes", "on"}:
         return True
     if value in {"0", "false", "no", "off"}:
         return False
-    raise ValueError("QA_ORGANIZED_ANSWERS must be a boolean")
+    raise ValueError(f"{name} must be a boolean")
 
 
 RETRIEVAL_MODES = ("auto", "keyword", "vector", "fusion", "fusion_rerank")

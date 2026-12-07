@@ -95,6 +95,7 @@ class RuntimeStatus(ContractModel):
 
 class RuntimeCapability(ContractModel):
     kind: RuntimeKind
+    target_id: ID | None = Field(default=None, exclude_if=lambda value: value is None)
     verified_versions: list[str] = Field(default_factory=list)
     supports_list: Presence = Presence.UNKNOWN
     supports_stream: Presence = Presence.UNKNOWN
@@ -149,6 +150,7 @@ class ModelRef(ContractModel):
     locally_adapted_roles: list[ModelRole] = Field(default_factory=list)
     identity_status: Literal["resolved", "unresolved"] = "unresolved"
     digest: str | None = None
+    deployment_revision: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _identity_consistent(self) -> ModelRef:
@@ -176,6 +178,7 @@ class ModelIdentity(ContractModel):
     digest: str | None = None
     identity_status: Literal["resolved", "unresolved"] = "unresolved"
     runtime_target_id: ID | None = None
+    deployment_revision: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _resolved_has_digest(self) -> ModelIdentity:
@@ -233,8 +236,11 @@ class EmbeddingProfile(ContractModel):
 
     def fingerprint(self) -> str:
         """Reject legacy tag-only vectors instead of labelling them reproducible."""
-        if self.identity is None or self.identity.identity_status != "resolved" or not self.digest:
-            raise ValueError("vector profiles require a resolved model identity")
+        if self.identity is None or (
+            not self.identity.deployment_revision
+            and (self.identity.identity_status != "resolved" or not self.digest)
+        ):
+            raise ValueError("vector profiles require a resolved model identity or deployment")
         payload = {
             "runtime_target_id": self.identity.runtime_target_id,
             "model_id": self.model_id,
@@ -246,6 +252,8 @@ class EmbeddingProfile(ContractModel):
             "truncation_tokens": self.truncation_tokens,
             "truncation_policy": self.truncation_policy,
         }
+        if self.identity.deployment_revision is not None:
+            payload["deployment_revision"] = self.identity.deployment_revision
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return sha256(encoded).hexdigest()
 

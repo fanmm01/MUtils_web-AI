@@ -201,6 +201,23 @@ export interface paths {
         patch: operations["update_document_v1_documents__document_id__patch"];
         trace?: never;
     };
+    "/v1/documents/{document_id}/chunks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Document Chunks */
+        get: operations["list_document_chunks_v1_documents__document_id__chunks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/documents/{document_id}/preview": {
         parameters: {
             query?: never;
@@ -230,7 +247,7 @@ export interface paths {
         };
         /**
          * Read Document
-         * @description Read-only Markdown HTML for the exact revision named by the list.
+         * @description Read HTML or Markdown for a fixed revision.
          */
         get: operations["read_document_v1_documents__document_id__read_get"];
         put?: never;
@@ -519,6 +536,23 @@ export interface paths {
         put?: never;
         /** Preview Import */
         post: operations["preview_import_v1_kbs__kb_id__imports_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kbs/{kb_id}/imports/url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Url */
+        post: operations["import_url_v1_kbs__kb_id__imports_url_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -819,6 +853,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/openai/chat/completions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Chat Completions */
+        post: operations["chat_completions_v1_openai_chat_completions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/openai/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Compatible Models */
+        get: operations["list_compatible_models_v1_openai_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/qa-pairs/{qa_id}": {
         parameters: {
             query?: never;
@@ -1013,6 +1081,23 @@ export interface paths {
         put?: never;
         /** Sync Source */
         post: operations["sync_source_v1_sources__source_id__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sources/{source_id}/watch-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Watch State */
+        get: operations["watch_state_v1_sources__source_id__watch_state_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1329,6 +1414,61 @@ export interface components {
             requires_publish?: boolean;
             /** Version Id */
             version_id?: string | null;
+        };
+        /** ChatMessage */
+        ChatMessage: {
+            /** Content */
+            content?: string | {
+                [key: string]: unknown;
+            }[] | null;
+            /** Role */
+            role: string;
+            /** Tool Calls */
+            tool_calls?: {
+                [key: string]: unknown;
+            }[] | null;
+        };
+        /** ChatRequest */
+        ChatRequest: {
+            /** Functions */
+            functions?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Messages */
+            messages: components["schemas"]["ChatMessage"][];
+            /** Modalities */
+            modalities?: string[] | null;
+            /** Model */
+            model: string;
+            /** N */
+            n?: 1 | null;
+            /**
+             * Stream
+             * @default false
+             */
+            stream?: boolean;
+            /** Tools */
+            tools?: {
+                [key: string]: unknown;
+            }[] | null;
+        };
+        /** Chunk */
+        Chunk: {
+            /** Chunk Id */
+            chunk_id: string;
+            /** Content Hash */
+            content_hash: string;
+            /** Kb Id */
+            kb_id: string;
+            locator: components["schemas"]["Locator"];
+            /** Ordinal */
+            ordinal: number;
+            /** Revision Id */
+            revision_id: string;
+            /** Text */
+            text: string;
+            /** Version Id */
+            version_id: string;
         };
         /** Citation */
         Citation: {
@@ -1739,6 +1879,10 @@ export interface components {
             channel_ranks?: {
                 [key: string]: number;
             };
+            /** Channel Scores */
+            channel_scores?: {
+                [key: string]: number;
+            };
             /** Chunk Id */
             chunk_id: string;
             /** Content Hash */
@@ -1871,6 +2015,11 @@ export interface components {
             resolution_id: string;
             /** Source Id */
             source_id: string;
+        };
+        /** ImportURLRequest */
+        ImportURLRequest: {
+            /** Url */
+            url: string;
         };
         /** InferenceBinding */
         InferenceBinding: {
@@ -2323,7 +2472,7 @@ export interface components {
          * LocatorKind
          * @enum {string}
          */
-        LocatorKind: "markdown_lines" | "text_lines" | "word_paragraph" | "word_table" | "excel_range" | "pdf_page" | "qa_fields";
+        LocatorKind: "markdown_lines" | "text_lines" | "word_paragraph" | "word_table" | "excel_range" | "pdf_page" | "slide_page" | "qa_fields";
         /** ManifestFile */
         ManifestFile: {
             /** Digest */
@@ -2357,6 +2506,8 @@ export interface components {
          *     deployment can pin the endpoint and alias, leaving model bytes unresolved.
          */
         ModelIdentity: {
+            /** Deployment Revision */
+            deployment_revision?: string | null;
             /** Digest */
             digest?: string | null;
             /** Exact Tag */
@@ -2374,6 +2525,8 @@ export interface components {
         };
         /** ModelRef */
         ModelRef: {
+            /** Deployment Revision */
+            deployment_revision?: string | null;
             /** Digest */
             digest?: string | null;
             /** @default unknown */
@@ -2412,6 +2565,13 @@ export interface components {
          * @enum {string}
          */
         ModelRole: "generator" | "rewriter" | "support_checker" | "reranker" | "embedder" | "token_counter";
+        /** Page[Chunk] */
+        Page_Chunk_: {
+            /** Items */
+            items?: components["schemas"]["Chunk"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
         /** Page[Document] */
         Page_Document_: {
             /** Items */
@@ -2769,6 +2929,8 @@ export interface components {
             supports_resume?: components["schemas"]["Presence"];
             /** @default unknown */
             supports_stream?: components["schemas"]["Presence"];
+            /** Target Id */
+            target_id?: string | null;
             /** Verified Versions */
             verified_versions?: string[];
         };
@@ -2839,6 +3001,10 @@ export interface components {
             include_globs?: string[];
             /** Relative Paths */
             relative_paths?: string[];
+            /** Removed Revisions */
+            removed_revisions?: {
+                [key: string]: string;
+            };
         };
         /** SelectionPreviewRequest */
         SelectionPreviewRequest: {
@@ -2984,6 +3150,10 @@ export interface components {
          * @description Server-read source, including candidates the model did not adopt.
          */
         SourceEvidence: {
+            /** Channel Scores */
+            channel_scores?: {
+                [key: string]: number;
+            };
             citation: components["schemas"]["Citation"];
             /**
              * Document Title
@@ -3001,6 +3171,10 @@ export interface components {
             kb_name?: string;
             /** Ref */
             ref: number;
+            /** Retrieval Score */
+            retrieval_score?: number | null;
+            /** Retrieval Sources */
+            retrieval_sources?: string[];
             /**
              * Selected
              * @default false
@@ -3187,6 +3361,19 @@ export interface components {
             /** Right */
             right: string;
         };
+        /** WatchState */
+        WatchState: {
+            /** Digests */
+            digests?: {
+                [key: string]: string;
+            };
+            /** Extensions */
+            extensions: string[];
+            /** Revisions */
+            revisions?: {
+                [key: string]: string;
+            };
+        };
         /** WidgetTicket */
         WidgetTicket: {
             /**
@@ -3222,6 +3409,9 @@ export type BlobRef = components['schemas']['BlobRef'];
 export type CandidateEmbedder = components['schemas']['CandidateEmbedder'];
 export type CapabilitiesBody = components['schemas']['CapabilitiesBody'];
 export type ChangeReceipt = components['schemas']['ChangeReceipt'];
+export type ChatMessage = components['schemas']['ChatMessage'];
+export type ChatRequest = components['schemas']['ChatRequest'];
+export type Chunk = components['schemas']['Chunk'];
 export type Citation = components['schemas']['Citation'];
 export type CitationDetail = components['schemas']['CitationDetail'];
 export type CitationReadingContext = components['schemas']['CitationReadingContext'];
@@ -3254,6 +3444,7 @@ export type ImportPreview = components['schemas']['ImportPreview'];
 export type ImportPreviewRequest = components['schemas']['ImportPreviewRequest'];
 export type ImportRequest = components['schemas']['ImportRequest'];
 export type ImportResolution = components['schemas']['ImportResolution'];
+export type ImportURLRequest = components['schemas']['ImportURLRequest'];
 export type InferenceBinding = components['schemas']['InferenceBinding'];
 export type InferencePolicy = components['schemas']['InferencePolicy'];
 export type InferenceProfile = components['schemas']['InferenceProfile'];
@@ -3283,6 +3474,7 @@ export type ModelCapabilities = components['schemas']['ModelCapabilities'];
 export type ModelIdentity = components['schemas']['ModelIdentity'];
 export type ModelRef = components['schemas']['ModelRef'];
 export type ModelRole = components['schemas']['ModelRole'];
+export type Page_Chunk_ = components['schemas']['Page_Chunk_'];
 export type Page_Document_ = components['schemas']['Page_Document_'];
 export type Page_KBDescriptor_ = components['schemas']['Page_KBDescriptor_'];
 export type Page_KnowledgeBase_ = components['schemas']['Page_KnowledgeBase_'];
@@ -3337,6 +3529,7 @@ export type UseSource = components['schemas']['UseSource'];
 export type ValidationError = components['schemas']['ValidationError'];
 export type VerifyModelRequest = components['schemas']['VerifyModelRequest'];
 export type VersionDiff = components['schemas']['VersionDiff'];
+export type WatchState = components['schemas']['WatchState'];
 export type WidgetTicket = components['schemas']['WidgetTicket'];
 export type $defs = Record<string, never>;
 export interface operations {
@@ -4809,6 +5002,122 @@ export interface operations {
             };
         };
     };
+    list_document_chunks_v1_documents__document_id__chunks_get: {
+        parameters: {
+            query: {
+                revision_id: string;
+                limit?: number;
+                cursor?: number;
+            };
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Chunk_"];
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
     preview_document_v1_documents__document_id__preview_get: {
         parameters: {
             query: {
@@ -4927,6 +5236,7 @@ export interface operations {
         parameters: {
             query: {
                 revision_id: string;
+                format?: "html" | "markdown";
             };
             header?: never;
             path: {
@@ -4942,7 +5252,8 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/html": string;
+                    "text/markdown": string;
                 };
             };
             /** @description Error response */
@@ -5611,6 +5922,9 @@ export interface operations {
         parameters: {
             query?: {
                 status?: components["schemas"]["IssueStatus"] | null;
+                source?: components["schemas"]["FeedbackSource"] | null;
+                refusal_reason?: string | null;
+                include_stats?: boolean;
                 limit?: number;
                 cursor?: string | null;
             };
@@ -7460,6 +7774,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportPreview"];
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
+    import_url_v1_kbs__kb_id__imports_url_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kb_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportURLRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeReceipt"];
                 };
             };
             /** @description Error response */
@@ -9728,6 +10158,233 @@ export interface operations {
             };
         };
     };
+    chat_completions_v1_openai_chat_completions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
+    list_compatible_models_v1_openai_models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
     get_qa_v1_qa_pairs__qa_id__get: {
         parameters: {
             query?: never;
@@ -11567,6 +12224,118 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangeReceipt"];
+                };
+            };
+            /** @description Error response */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+            /** @description Error response */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIErrorResponse"];
+                };
+            };
+        };
+    };
+    watch_state_v1_sources__source_id__watch_state_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchState"];
                 };
             };
             /** @description Error response */

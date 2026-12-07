@@ -21,6 +21,7 @@ class LocatorKind(StrEnum):
     WORD_TABLE = "word_table"
     EXCEL_RANGE = "excel_range"
     PDF_PAGE = "pdf_page"
+    SLIDE_PAGE = "slide_page"
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,8 @@ class Locator:
                 return f"L{self.start_line}"
         elif self.kind == LocatorKind.PDF_PAGE and self.page is not None:
             return f"p.{self.page}"
+        elif self.kind == LocatorKind.SLIDE_PAGE and self.page is not None:
+            return f"Slide {self.page}"
         elif self.kind == LocatorKind.EXCEL_RANGE:
             if self.sheet and self.cell_range:
                 return f"{self.sheet}!{self.cell_range}"

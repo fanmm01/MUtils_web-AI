@@ -96,6 +96,9 @@ export interface AnswerSource {
   documentTitle: string;
   selected: boolean;
   selectionReason: string;
+  retrievalScore?: number | null;
+  channelScores?: Record<string, number>;
+  retrievalSources?: string[];
 }
 
 /** Turn's identity fields are optional here for legacy saved conversations. */
@@ -531,6 +534,10 @@ function applySnapshot(base: AnswerState, snapshot: Partial<Answer>): AnswerStat
         documentTitle: source.document_title ?? "",
         selected: source.selected ?? false,
         selectionReason: source.selection_reason ?? "",
+        ...(source.retrieval_score != null ? {
+          retrievalScore: source.retrieval_score, channelScores: source.channel_scores,
+          retrievalSources: source.retrieval_sources,
+        } : {}),
       }));
   const rawCitations = [...(snapshot.citations ?? []),
     ...(snapshot.source_evidence ?? []).map((source) => source.citation)];

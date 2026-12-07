@@ -3,7 +3,7 @@ name = "qa-contracts"
 version = "0.0.0"
 description = "Shared DTOs, error codes and ports for the Q&A assistant"
 requires-python = ">=3.12,<3.13"
-dependencies = ["pydantic>=2.7,<3"]
+dependencies = ["pydantic>=2.12,<3"]
 
 [build-system]
 requires = ["hatchling"]

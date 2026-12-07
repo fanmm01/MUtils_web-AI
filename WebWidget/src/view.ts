@@ -222,7 +222,12 @@ export function renderMessage(role: MessageRole, text: string): HTMLElement {
 }
 
 export function createWidgetView(
-  options: { title: string; position: WidgetPosition; previewAnchors?: PreviewAnchors },
+  options: {
+    title: string;
+    position: WidgetPosition;
+    previewAnchors?: PreviewAnchors;
+    showRetrievalDiagnostics?: boolean;
+  },
   container: HTMLElement,
 ): WidgetView {
   const id = `qa-widget-${++uid}`;
@@ -290,7 +295,7 @@ export function createWidgetView(
       for (const answer of wanted) {
         const existing = [...parts.messages.querySelectorAll<HTMLElement>(".qa-turn")]
           .find((node) => node.dataset.answerId === answer.answerId);
-        const fresh = renderTurn(answer, options.previewAnchors);
+        const fresh = renderTurn(answer, options.previewAnchors, options.showRetrievalDiagnostics);
         if (openAnswers.has(answer.answerId)) {
           const box = fresh.querySelector<HTMLDetailsElement>(".qa-citation-box");
           if (box) box.open = true;
@@ -384,7 +389,9 @@ function citationMeta(
   );
 }
 
-function renderTurn(answer: AnswerState, anchors?: PreviewAnchors): HTMLElement {
+function renderTurn(
+  answer: AnswerState, anchors?: PreviewAnchors, showRetrievalDiagnostics = false,
+): HTMLElement {
   const body = h("div", {
     class: "qa-answer-body",
     // Only a pending answer is a live region: that is the text that changes
@@ -469,6 +476,20 @@ function renderTurn(answer: AnswerState, anchors?: PreviewAnchors): HTMLElement 
         h("p", { class: "qa-citation-meta" }, `${citation.kb_id} · ${citation.version_id} · ${citation.revision_id}`),
         detailsButton,
       );
+      if (showRetrievalDiagnostics && source?.retrievalScore != null) {
+        const labels: Record<string, string> = {
+          keyword: "BM25", dense: "Dense", vector: "Dense", rerank: "Rerank",
+        };
+        const names = new Set([
+          ...(source.retrievalSources ?? []), ...Object.keys(source.channelScores ?? {}),
+        ]);
+        const channels = [...names].map((channel) => {
+          const score = source.channelScores?.[channel];
+          return (labels[channel] ?? channel) + (score != null ? " " + score.toFixed(4) : "");
+        });
+        const diagnostics = ["检索得分 " + source.retrievalScore.toFixed(4), ...channels];
+        item.append(h("p", { class: "qa-citation-meta" }, diagnostics.join(" · ")));
+      }
       if (citation.detail) {
         item.append(h("dl", { class: "qa-citation-detail" },
           h("dt", {}, "知识库"), h("dd", {}, citation.detail.kb_name),

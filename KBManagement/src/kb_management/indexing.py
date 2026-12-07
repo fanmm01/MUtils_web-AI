@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -152,10 +153,31 @@ class ChangePlanner:
                 modified.append(path)
             else:
                 unchanged.append(path)
-        removed: list[str] = []
-        if mode == "mirror" and current.complete and current.scan_status == "succeeded":
-            removed = sorted(set(previous_entries) - set(current_entries))
-        return ChangeSet(added=added, modified=modified, removed=removed, unchanged=unchanged)
+        removed: set[str] = set()
+        if current.scan_status == "succeeded":
+            removed.update(set(previous_entries).intersection(current.selection.removed_revisions))
+            if mode == "mirror" and current.complete:
+                removed.update(set(previous_entries) - set(current_entries))
+        return ChangeSet(
+            added=added, modified=modified, removed=sorted(removed), unchanged=unchanged,
+        )
+
+
+async def require_explicit_removals(
+    content: object, source_id: str, previous: SourceManifest | None, current: SourceManifest,
+) -> None:
+    if not current.selection.removed_revisions:
+        return
+    paths = {entry.relative_path for entry in previous.files} if previous else set()
+    if (
+        current.scan_status != "succeeded"
+        or not current.selection.removed_revisions.keys() <= paths
+    ):
+        raise Conflict("a verified delta against the active source", "deletion baseline changed")
+    for path, expected in current.selection.removed_revisions.items():
+        document = await content.find_by_path(source_id, path)
+        if document is None or document.deleted or document.latest_revision_id != expected:
+            raise Conflict(f"source revision {expected}", "document changed before deletion")
 
 
 class IndexBuilder:
@@ -457,6 +479,17 @@ class IndexBuilder:
                 return outcome
 
             await self._files.append_chunks(handle, chunks)
+            if base and hasattr(self._files, "read_sealed_file"):
+                try:
+                    old_reading = json.loads(await self._files.read_sealed_file(
+                        request.kb_id, base, READING_FILE,
+                    ))
+                except (NotFound, ResourceGone, ValueError):
+                    old_reading = {}
+                if isinstance(old_reading, dict):
+                    for revision_id in document_revisions.values():
+                        if revision_id in old_reading and revision_id not in reading_entries:
+                            reading_entries[revision_id] = old_reading[revision_id]
             if reading_entries:
                 import json as _json
 
@@ -525,15 +558,10 @@ class IndexBuilder:
                 created_at=utc_now(),
             )
             if self._vector_writer is not None:
+                profile, binding = self._embedding_profile, self._embedding_binding
                 if self._vector_binding_factory is not None:
-                    self._embedding_profile, self._embedding_binding = (
-                        await self._vector_binding_factory()
-                    )
-                if (
-                    self._embedder is None
-                    or self._embedding_profile is None
-                    or self._embedding_binding is None
-                ):
+                    profile, binding = await self._vector_binding_factory()
+                if self._embedder is None or profile is None or binding is None:
                     raise ValidationFailed(
                         [
                             ErrorDetail(
@@ -542,7 +570,6 @@ class IndexBuilder:
                             )
                         ]
                     )
-                profile = self._embedding_profile
                 passages = chunks
                 if self.keyword_profile == CONTEXTUAL_KEYWORD_PROFILE:
                     passages = indexed_passages(chunks)
@@ -554,14 +581,14 @@ class IndexBuilder:
                     vectors = await self._embedder.embed(
                         texts,
                         profile,
-                        self._embedding_binding,
+                        binding,
                     )
                     unembeddable: list[int] = []
                 else:
                     vectors, unembeddable = await partial(
                         texts,
                         profile,
-                        self._embedding_binding,
+                        binding,
                     )
                 if len(vectors) + len(unembeddable) != len(passages):
                     raise ValidationFailed(
@@ -706,9 +733,11 @@ class IndexBuilder:
             return False
         if change is not None:
             return (
-                request.mode == "mirror"
-                and request.manifest is not None
-                and request.manifest.complete
+                request.manifest is not None
+                and (
+                    (request.mode == "mirror" and request.manifest.complete)
+                    or bool(request.manifest.selection.removed_revisions)
+                )
                 and request.manifest.scan_status == "succeeded"
                 and bool(change.removed)
                 and not change.added
@@ -794,6 +823,9 @@ class IndexBuilder:
             if request.source_id is not None and request.manifest is not None:
                 previous = await self._sources.get_active_manifest(request.source_id)
                 current = ChangePlanner.diff(previous, request.manifest, request.mode)
+                await require_explicit_removals(
+                    self._content, request.source_id, previous, request.manifest
+                )
                 if current != change:
                     raise Conflict("the previewed source baseline", "the baseline changed")
                 if await self._source_has_manual_edits(request, current, decided):
@@ -849,7 +881,8 @@ class IndexBuilder:
             for path in removed:
                 document = await self._content.find_by_path(request.source_id, path)
                 if document is not None:
-                    await self._content.mark_deleted(document.document_id, None)
+                    expected = request.manifest.selection.removed_revisions.get(path)
+                    await self._content.mark_deleted(document.document_id, expected)
             await self._snapshots.save(snapshot)
             if request.source_id is not None and request.manifest is not None:
                 baseline = _baseline_for(
@@ -1106,6 +1139,7 @@ class IndexBuilder:
                     revision_id=revision.revision_id,
                     profile=self.chunk_profile,
                 )
+                _record_reading(reading_entries, revision, parsed, reused)
                 outcome.parsed_paths.append(document.document_id)
             if not reused:
                 outcome.diagnostics.append(
@@ -1466,6 +1500,7 @@ def _record_reading(
         "revision_digest": revision.digest(),
         "reading_format": parsed.reading_format or "text",
         "text": parsed.reading_text.replace("\r\n", "\n").replace("\r", "\n"),
+        **({"metadata": parsed.metadata} if parsed.metadata else {}),
         "chunks": [
             {
                 "chunk_id": chunk.chunk_id,
@@ -1478,7 +1513,11 @@ def _record_reading(
 
 
 def _stored_document(revision: Revision) -> ParsedDocument:
-    """Chunk the stored normalized text; there is no source file to re-parse."""
+    """Chunk stored content when the source bytes are unavailable."""
+    if revision.document_id.startswith("web_"):
+        from .personal_formats import markdown_document
+
+        return markdown_document(revision.normalized_text)
     return ParsedDocument(
         blocks=[
             ParsedBlock(
@@ -1540,6 +1579,8 @@ def _baseline_for(
     )
     if mode == "mirror" and manifest.complete:
         merged = {}
+    for path in manifest.selection.removed_revisions:
+        merged.pop(path, None)
     for entry in manifest.files:
         if entry.relative_path in indexed:
             merged[entry.relative_path] = entry

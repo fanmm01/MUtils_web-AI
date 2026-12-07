@@ -559,6 +559,17 @@ class ConversationService:
             return accepted
         return await self.execute(accepted.answer_id, principal)
 
+    async def accept_compat(
+        self, request: SubmitAnswer, principal: Principal, access: AccessScope,
+        *, client_questions: tuple[str, ...],
+    ) -> Answer:
+        session = await self.create(
+            CreateSession(selection=request.selection, inference=request.inference), principal
+        )
+        answer = await self.accept(session.session_id, request, principal, access)
+        self.start(answer.answer_id, access, client_questions=client_questions)
+        return answer
+
     async def accept(
         self,
         session_id: str,
@@ -747,73 +758,64 @@ class ConversationService:
                     None,
                 )
         if profile_id is not None and self._model_service is not None:
-            return await self._model_service.build_binding(
+            binding = await self._model_service.build_binding(
                 profile_id, await self._active_scopes(access, request.selection)
             )
+            return self._apply_inference_policy(inference, binding, access)
         # Keyword-only snapshots need no roles; a vector-backed scope will fail
         # closed with MODEL_CAPABILITY_MISSING if no profile was configured.
         return InferenceBinding(binding_id=f"binding_{uuid.uuid4().hex}", policy=inference.policy)
 
     @staticmethod
-    def _preflight_binding(
-        inference: InferenceSelection,
-        binding: InferenceBinding,
-        access: AccessScope,
+    def _apply_inference_policy(
+        inference: InferenceSelection, binding: InferenceBinding, access: AccessScope,
     ) -> InferenceBinding:
-        """Fail closed at acceptance, before any 202 or background execution.
-
-        Three things used to disagree only inside the background task, which
-        surfaced every case as a generic ``answer_execution_failed``:
-
-        1. the requested policy must be in the server-authorized set;
-        2. the binding materialized by the profile must use the *requested*
-           policy (a ``local_only`` request must never persist a ``configured``
-           binding), and every role binding must agree;
-        3. the QA-required roles must be present.
-
-        Aligning (2) is safe because the profile's default policy is only a
-        default: the caller already passed the server's policy check in (1).
-        """
-        from qa_contracts.models import ExecutionLocation, InferencePolicy, ModelRole
+        from qa_contracts.models import ExecutionLocation, InferencePolicy
 
         allowed = set(getattr(access, "allowed_policies", []) or [])
         if inference.policy not in allowed:
-            # Reject at acceptance with a stable, actionable code. Accepting
-            # first and failing in the background produced exactly the opaque
-            # ``answer_execution_failed`` operators reported; the background
-            # ``_fail_before_loop`` remains as the race-condition backstop.
             raise PermissionDenied(
                 f"inference policy {inference.policy.value} is not allowed"
                 f" (server grants: {', '.join(sorted(p.value for p in allowed)) or 'none'})"
             )
-        if binding.policy != inference.policy:
-            if inference.policy == InferencePolicy.LOCAL_ONLY and any(
-                bound.location != ExecutionLocation.LOCAL for bound in binding.roles
-            ):
-                raise PermissionDenied("a local_only request cannot bind a remote model")
-            binding = binding.model_copy(
-                update={
-                    "roles": [
-                        bound.model_copy(update={"policy": inference.policy})
-                        for bound in binding.roles
-                    ],
-                    "policy": inference.policy,
-                }
-            )
-        missing = [
-            role.value
-            for role in (ModelRole.GENERATOR,)
-            if not any(bound.role == role for bound in binding.roles)
-        ]
-        if missing:
-            raise ModelCapabilityMissing(",".join(missing))
+        if binding.policy == inference.policy:
+            return binding
+        if inference.policy == InferencePolicy.LOCAL_ONLY and any(
+            bound.location != ExecutionLocation.LOCAL
+            for bound in [*binding.roles, *(item.binding for item in binding.candidate_embedders)]
+        ):
+            raise PermissionDenied("a local_only request cannot bind a remote model")
+        return binding.model_copy(update={
+            "policy": inference.policy,
+            "roles": [
+                bound.model_copy(update={"policy": inference.policy}) for bound in binding.roles
+            ],
+            "candidate_embedders": [
+                item.model_copy(update={
+                    "binding": item.binding.model_copy(update={"policy": inference.policy}),
+                })
+                for item in binding.candidate_embedders
+            ],
+        })
+
+    @staticmethod
+    def _preflight_binding(
+        inference: InferenceSelection, binding: InferenceBinding, access: AccessScope,
+    ) -> InferenceBinding:
+        from qa_contracts.models import ModelRole
+
+        binding = ConversationService._apply_inference_policy(inference, binding, access)
+        if not any(bound.role == ModelRole.GENERATOR for bound in binding.roles):
+            raise ModelCapabilityMissing(ModelRole.GENERATOR.value)
         return binding
 
-    def start(self, answer_id: str, access: AccessScope) -> None:
+    def start(
+        self, answer_id: str, access: AccessScope, *, client_questions: tuple[str, ...] = ()
+    ) -> None:
         """Run a pending answer in the background; safe to call once per answer."""
         if answer_id in self._tasks and not self._tasks[answer_id].done():
             return
-        task = asyncio.create_task(self._run(answer_id, access))
+        task = asyncio.create_task(self._run(answer_id, access, client_questions))
         self._tasks[answer_id] = task
 
         def _forget(_task: asyncio.Task) -> None:
@@ -821,9 +823,11 @@ class ConversationService:
 
         task.add_done_callback(_forget)
 
-    async def _run(self, answer_id: str, access: AccessScope) -> None:
+    async def _run(
+        self, answer_id: str, access: AccessScope, client_questions: tuple[str, ...] = ()
+    ) -> None:
         try:
-            await self.execute(answer_id, access=access)
+            await self.execute(answer_id, access=access, client_questions=client_questions)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -838,6 +842,7 @@ class ConversationService:
         principal: Principal | None = None,
         *,
         access: AccessScope | None = None,
+        client_questions: tuple[str, ...] = (),
     ) -> Answer:
         """Run one pending answer to a terminal state, persisting every event.
 
@@ -857,13 +862,17 @@ class ConversationService:
         if answer.status != AnswerTerminal.PENDING:
             return answer
         try:
+            if client_questions:
+                return await self._execute_pending(answer, access=access, clients=client_questions)
             return await self._execute_pending(answer, access=access)
         except asyncio.CancelledError:
             raise
         except Exception as error:
             return await self._fail_before_loop(answer, error)
 
-    async def _execute_pending(self, answer: Answer, *, access: AccessScope | None) -> Answer:
+    async def _execute_pending(
+        self, answer: Answer, *, access: AccessScope | None, clients: tuple[str, ...] = ()
+    ) -> Answer:
         answer_id = answer.answer_id
         await self._record_trace(
             answer_id,
@@ -902,6 +911,8 @@ class ConversationService:
             history, anchor = await self._followup_history(
                 answer.question, previous, pinned, history_policy
             )
+            if clients:
+                history = [{"question": text} for text in clients] + history
             rewrite_reason = "no_history"
             if history:
                 stub = GenerationRequest(
@@ -1051,13 +1062,13 @@ class ConversationService:
             access=frozen_access,
             current_segment_id=segment_id,
             turns=pinned_turns,
-            carry_user_questions=_carry_user_questions(
-                turns,
-                pinned_turns,
-                segment_id,
-                frozen_access,
-                session_history_policy=history_policy,
-            ),
+            carry_user_questions=[
+                *clients,
+                *_carry_user_questions(
+                    turns, pinned_turns, segment_id, frozen_access,
+                    session_history_policy=history_policy,
+                ),
+            ],
         )
         generation = GenerationRequest(
             generation_id=f"generation_{uuid.uuid4().hex}",

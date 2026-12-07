@@ -128,10 +128,15 @@ def _verify_python_version(staging: Path, wheel: Path, py_ver: str) -> None:
         sample_md = sample_dir / "测试 文档.md"
         sample_md.write_bytes("# 安装指南\r\n\r\n错误码 ERR-404 需核对配置。\r\n".encode())
 
+        import tomllib
+
+        expected_version = tomllib.loads(
+            (staging / "pyproject.toml").read_text(encoding="utf-8")
+        )["project"]["version"]
         smoke = (
             "import contextlib, io, json, docloc\n"
             "from docloc.cli import main\n"
-            "assert docloc.__version__ == '0.1.0'\n"
+            f"assert docloc.__version__ == {expected_version!r}\n"
             "caps = {c.kind: c for c in docloc.ParserRegistry().capabilities()}\n"
             "assert caps['md'].available and caps['txt'].available\n"
             "assert not caps['docx'].available and not caps['xlsx'].available\n"

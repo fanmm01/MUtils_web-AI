@@ -40,7 +40,7 @@ from docloc.preview import (
     normalize_text,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 def parse_file(

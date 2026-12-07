@@ -67,6 +67,8 @@ P2 运营模式须先设置 `QA_MODE=operational`、独立的 `QA_DATA_DIR` 和�
 
 ```bash
 python scripts/run.py setup      # uv sync --all-packages --group dev + npm ci
+python scripts/run.py init --preset personal-all --provider deepseek
+python scripts/run.py up --prod-web --no-ollama --open  # 单端口，默认浏览器打开 WebUI
 python scripts/run.py up         # 迁移(如未建库) + qa-api + qa-worker + Vite，前台单进程监管
 python scripts/run.py up --debug # 本轮启用问题、提示词、原始输出及纠错诊断的本地追踪
 python scripts/run.py up --no-web --exit-after 20   # 只验后端，20 秒后自动清理
@@ -143,3 +145,25 @@ npm run test:e2e     # 真实 Edge + 临时 qa-api/qa-worker；同一时刻只�
 ## 后续阶段
 
 P3 按 [P2 复核与 P3 分工](docs/P2阶段复核与P3分工计划.md) 先执行短 Contract Gate，再由 A1 模型运行平台与 A2 向量/问答核心并行实现，后端验收后 B 接入模型页和 Widget；P4 负责质量与分发/反馈验收，P5 才是可选桌面/平台集成。Agent Insight 实际集成延期，完成前不宣称课程八项全部达标。
+
+## 导入个人资料
+
+导入页支持网页 URL 和本机目录。用已有知识库 ID 执行以下命令可批量剪藏或自动同步。
+
+    qa ingest-url kb_notes https://example.com/article
+    qa ingest-url kb_notes --url-file urls.txt
+    qa watch kb_notes D:/Notes --debounce 3.0
+    qa watch --config var/watch.json
+
+多目录配置使用 {"roots":[{"kb_id":"kb_notes","path":"D:/Notes","debounce":3.0}]}。
+每个目录有独立来源，首次启动对账，此后上传变化并发布。删除需要通过来源和修订校验，
+手动编辑导致冲突时会在监听器中报告。MCP 和桌面客户端配置见 docs/mcp.md。
+
+## 多轮追问与排查检索
+
+启用 QA_ENABLE_QUERY_REWRITE=true 自动改写有历史上下文的追问。设置
+QA_ANSWER_STYLE=conversational 可使用较自然的有据整理。试问页可展开检索原文查看各通道
+分数，内容页可按固定修订预览切片，问题页可按反馈类型和拒答原因查看全量聚合。
+
+安装 Infrastructure 的 numpy extra 或使用仓库 dev 依赖可启用向量加速。
+QA_DENSE_NUMPY_DISK_CACHE=true 可缓存派生矩阵，索引仍由内容寻址的 JSON 快照校验。

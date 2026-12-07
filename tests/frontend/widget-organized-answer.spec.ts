@@ -435,3 +435,27 @@ test("legacy answers still display their text and references", () => {
   expect(view.messages.querySelector(".qa-citations blockquote")?.textContent).toContain("15个工作日");
   view.remove();
 });
+
+
+test("admin retrieval diagnostics show saved channel scores and keep old entries readable", () => {
+  const state = stream(pending(), "retrieval.completed", {
+    hit_count: 2,
+    source_evidence: [{
+      ...evidence(1),
+      retrieval_score: 0.625,
+      retrieval_sources: ["keyword", "dense"],
+      channel_scores: { keyword: 2.25, dense: 0.85, rerank: 0.625 },
+    }, evidence(2, false)],
+  }, 1);
+  const view = createWidgetView({
+    title: "试问", position: "bottom-right", showRetrievalDiagnostics: true,
+  }, document.body);
+  view.renderAnswers([], state.answer);
+  const sources = [...view.messages.querySelectorAll(".qa-citations > li")];
+  expect(sources[0]?.textContent).toContain(
+    "检索得分 0.6250 · BM25 2.2500 · Dense 0.8500 · Rerank 0.6250",
+  );
+  expect(sources[1]?.textContent).not.toContain("检索得分");
+  expect(sources[1]?.textContent).toContain("额外候选原文");
+  view.remove();
+});

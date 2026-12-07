@@ -730,7 +730,7 @@ export interface components {
          * LocatorKind
          * @enum {string}
          */
-        AnswerEventV2_LocatorKind: "markdown_lines" | "text_lines" | "word_paragraph" | "word_table" | "excel_range" | "pdf_page" | "qa_fields";
+        AnswerEventV2_LocatorKind: "markdown_lines" | "text_lines" | "word_paragraph" | "word_table" | "excel_range" | "pdf_page" | "slide_page" | "qa_fields";
         /**
          * ModelIdentity
          * @description An exact tag is an alias; only a resolved digest pins model bytes.
@@ -739,6 +739,11 @@ export interface components {
          *     deployment can pin the endpoint and alias, leaving model bytes unresolved.
          */
         AnswerEventV2_ModelIdentity: {
+            /**
+             * Deployment Revision
+             * @default null
+             */
+            deployment_revision?: string | null;
             /**
              * Digest
              * @default null
@@ -985,6 +990,10 @@ export interface components {
          * @description Server-read source, including candidates the model did not adopt.
          */
         AnswerEventV2_SourceEvidence: {
+            /** Channel Scores */
+            channel_scores?: {
+                [key: string]: number;
+            };
             citation: components["schemas"]["AnswerEventV2_Citation"];
             /**
              * Document Title
@@ -1005,6 +1014,13 @@ export interface components {
             kb_name?: string;
             /** Ref */
             ref: number;
+            /**
+             * Retrieval Score
+             * @default null
+             */
+            retrieval_score?: number | null;
+            /** Retrieval Sources */
+            retrieval_sources?: string[];
             /**
              * Selected
              * @default false

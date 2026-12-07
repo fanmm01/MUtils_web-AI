@@ -8,8 +8,12 @@ dependencies = []
 [tool.uv]
 package = false
 
+[tool.uv.sources]
+qa-infrastructure = { workspace = true }
+
 [tool.uv.workspace]
 members = [
+    "packages/docloc",
     "Contracts",
     "Q&A_Assistant",
     "KBManagement",
@@ -17,6 +21,7 @@ members = [
     "ServiceAPI",
     "Clients/python",
     "Clients/cli",
+    "Clients/mcp",
 ]
 
 [dependency-groups]
@@ -26,11 +31,12 @@ dev = [
     "httpx>=0.27,<1",
     "ruff>=0.5,<1",
     "coverage>=7.6,<8",
+    "qa-infrastructure[numpy]",
 ]
 
 [tool.pytest.ini_options]
 minversion = "8.0"
-testpaths = ["tests", "Q&A_Assistant/tests", "Evaluation/tests"]
+testpaths = ["tests", "Q&A_Assistant/tests", "Evaluation/tests", "packages/docloc/tests"]
 pythonpath = ["."]
 addopts = "-ra"
 asyncio_mode = "auto"
@@ -43,6 +49,7 @@ filterwarnings = ["error::DeprecationWarning:qa_*"]
 line-length = 100
 target-version = "py312"
 src = [
+    "packages/docloc/src",
     "Contracts/src",
     "Q&A_Assistant/src",
     "KBManagement/src",
@@ -50,6 +57,7 @@ src = [
     "ServiceAPI/src",
     "Clients/python/src",
     "Clients/cli/src",
+    "Clients/mcp/src",
 ]
 
 [tool.ruff.lint]

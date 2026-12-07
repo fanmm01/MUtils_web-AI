@@ -1394,6 +1394,10 @@ class SQLiteModelRepository:
                     and previous.identity_status == "resolved"
                     and previous.digest == model.digest
                     and previous.runtime_target_id == model.runtime_target_id
+                ) or (
+                    model.runtime_target_id == previous.runtime_target_id
+                    and model.deployment_revision is not None
+                    and model.deployment_revision == previous.deployment_revision
                 ):
                     verified_roles = list(previous.verified_roles)
                     # Local adapters do not depend on model bytes at all, so
@@ -1591,7 +1595,8 @@ class SQLiteModelRepository:
         return InstallPreview.model_validate_json(row["preview"])
 
     async def save_verification(
-        self, result: ModelVerification, *, model_digest: str | None = None
+        self, result: ModelVerification, *, model_digest: str | None = None,
+        deployment_revision: str | None = None, remote: bool = False,
     ) -> None:
         """Merge one role test into the advertised set; never clear untested roles.
 
@@ -1626,6 +1631,9 @@ class SQLiteModelRepository:
                     model_digest is not None
                     and model.identity_status == "resolved"
                     and model.digest == model_digest
+                ) or (
+                    remote and model.runtime_target_id == result.target_id
+                    and model.deployment_revision == deployment_revision
                 )
                 tested = {role.value for role in result.verified_roles}
                 tested |= {role.value for role in result.failed_roles}
@@ -2838,13 +2846,43 @@ class SQLiteFeedbackRepository:
             raise NotFound("issue")
         return self._issue_row(row)
 
-    async def list_issues(self, query: object) -> Page[object]:
+    @staticmethod
+    def _issue_filters(query: object) -> tuple[list[str], list[object]]:
         clauses: list[str] = []
         params: list[object] = []
         status = getattr(query, "status", None)
         if status is not None:
             clauses.append("status = ?")
             params.append(status.value)
+        source = getattr(query, "source", None)
+        if source is not None:
+            clauses.append("source = ?")
+            params.append(source.value)
+        reason = getattr(query, "refusal_reason", None)
+        if reason:
+            clauses.append("source = ? AND reason = ?")
+            params.extend(("refused_answer", reason))
+        return clauses, params
+
+    async def issue_stats(self, query: object) -> dict:
+        clauses, params = self._issue_filters(query)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = await self._store.fetchall(
+            "SELECT source, CASE WHEN source = 'refused_answer' THEN reason ELSE '' END AS cause,"
+            f" COUNT(*) AS count FROM issues{where} GROUP BY source, cause",
+            tuple(params),
+        )
+        sources: dict[str, int] = {}
+        reasons: dict[str, int] = {}
+        for row in rows:
+            source, reason, count = row["source"], row["cause"], row["count"]
+            sources[source] = sources.get(source, 0) + count
+            if reason:
+                reasons[reason] = reasons.get(reason, 0) + count
+        return {"total": sum(sources.values()), "sources": sources, "refusal_reasons": reasons}
+
+    async def list_issues(self, query: object) -> Page[object]:
+        clauses, params = self._issue_filters(query)
         cursor = getattr(query, "cursor", None)
         if cursor is not None:
             clauses.append("issue_id > ?")

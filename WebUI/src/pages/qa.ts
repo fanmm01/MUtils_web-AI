@@ -4,7 +4,9 @@ import type { PageContext } from "../state.js";
 
 export function renderQAPage(ctx: PageContext): HTMLElement {
   const slot = h("div", { class: "widget-slot" });
-  const handle = mountQAWidget(slot, { client: ctx.client, title: "试问", openOnMount: true });
+  const handle = mountQAWidget(slot, {
+    client: ctx.client, title: "试问", openOnMount: true, showRetrievalDiagnostics: true,
+  });
   ctx.onDispose(() => handle.destroy());
   return h(
     "div",

@@ -39,6 +39,7 @@ def _channel_hits(hits: list[Hit], channel: str) -> list[Hit]:
             update={
                 "retrieval_sources": list(dict.fromkeys([*hit.retrieval_sources, channel])),
                 "channel_ranks": {**hit.channel_ranks, channel: rank},
+                "channel_scores": {**hit.channel_scores, channel: hit.score},
             }
         )
         for rank, hit in enumerate(hits, start=1)
@@ -64,7 +65,10 @@ def _validated_rerank(
             or hit.locator != original.locator
         ):
             raise ValueError(f"{source} reranker changed immutable chunk provenance")
-        result.append(original.model_copy(update={"score": hit.score}))
+        result.append(original.model_copy(update={
+            "score": hit.score,
+            "channel_scores": {**original.channel_scores, "rerank": hit.score},
+        }))
     if preserve_ties:
         positions = {identity: index for index, identity in enumerate(expected)}
         result.sort(key=lambda hit: (
@@ -380,6 +384,7 @@ class HybridRetriever:
                                 dict.fromkeys([*original.retrieval_sources, *hit.retrieval_sources])
                             ),
                             "channel_ranks": {**original.channel_ranks, **hit.channel_ranks},
+                            "channel_scores": {**original.channel_scores, **hit.channel_scores},
                         }
                     )
                     fused[key] = (merged, previous[1] + contribution, previous[2])

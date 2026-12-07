@@ -94,14 +94,19 @@ async def model_capabilities(
                 supports_resume=Presence.PRESENT,
             )
         )
-    external = container.settings.external_target
-    if external is not None:
+    providers = list(container.settings.external_providers)
+    if container.settings.legacy_provider is not None:
+        providers.append(container.settings.legacy_provider)
+    for provider in providers:
         runtimes.append(
             RuntimeCapability(
-                kind=external.kind,
+                kind=provider.target().kind,
+                target_id=provider.target_id,
                 supports_list=Presence.PRESENT,
                 supports_stream=Presence.PRESENT,
-                supports_embed=Presence.ABSENT,
+                supports_embed=(
+                    Presence.PRESENT if provider.embedding_revisions else Presence.ABSENT
+                ),
                 supports_install=Presence.ABSENT,
                 supports_cancel=Presence.ABSENT,
                 supports_resume=Presence.ABSENT,

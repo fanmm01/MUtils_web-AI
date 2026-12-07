@@ -35,6 +35,7 @@ export interface ControllerOptions {
   initialInference?: InferenceSelection | null;
   showKnowledgeSelector: boolean;
   showInferenceSelector: boolean;
+  showRetrievalDiagnostics?: boolean;
 }
 
 export class WidgetController {
@@ -82,6 +83,7 @@ export class WidgetController {
         title: options.title,
         position: options.position,
         previewAnchors: this.previewAnchors,
+        showRetrievalDiagnostics: options.showRetrievalDiagnostics,
       },
       options.container,
     );

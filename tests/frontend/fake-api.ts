@@ -1280,12 +1280,23 @@ export function createFakeApi(): FakeApi {
       const wanted = query.get("status");
       const limit = Number(query.get("limit") ?? 50);
       const cursor = query.get("cursor");
-      const filtered = state.issues.filter((issue) => !wanted || (issue.status ?? "open") === wanted)
-        .filter((issue) => !cursor || issue.issue_id > cursor);
+      const matched = state.issues.filter((issue) => !wanted || (issue.status ?? "open") === wanted);
+      const filtered = matched.filter((issue) => !cursor || issue.issue_id > cursor);
       const slice = filtered.slice(0, limit);
       // Mirrors feedback.py: the frozen body is a bare list, the cursor is a header.
       const next = filtered.length > limit ? slice.at(-1)?.issue_id ?? null : null;
-      return { status: 200, body: slice, headers: next ? { "X-Next-Cursor": next } : {} };
+      const headers: Record<string, string> = next ? { "X-Next-Cursor": next } : {};
+      if (query.get("include_stats") === "true") {
+        const counts: Record<string, number> = {};
+        for (const issue of matched) {
+          const source = issue.source ?? "user_dislike";
+          counts[source] = (counts[source] ?? 0) + 1;
+        }
+        headers["X-Issue-Stats"] = JSON.stringify({
+          total: matched.length, sources: counts, refusal_reasons: {},
+        });
+      }
+      return { status: 200, body: slice, headers };
     }],
     ["GET", /^\/v1\/issues\/([^/]+)$/, ([id]) => {
       const issue = state.issues?.find((item) => item.issue_id === id);

@@ -6,7 +6,7 @@
  * server's ChangeReceipt says, and the page repeats exactly that.
  */
 
-import type { ChangeReceipt, Document, DocumentDetail, KnowledgeBase, QAPair } from "@qa/client";
+import type { ChangeReceipt, Document, DocumentDetail, KnowledgeBase, Locator, QAPair } from "@qa/client";
 import { createPreviewController, type PreviewData } from "@qa/widget";
 import { confirmStrip, dataTable, facts, formatTime, idText, row } from "../components/data.js";
 import { watchJob } from "../components/jobs.js";
@@ -51,6 +51,7 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
   const preview = createPreviewController();
   ctx.onDispose(() => preview.destroy());
   const previewHost = h("div", { class: "document-preview-host" }, preview.element);
+  const drawer = h("dialog", { class: "chunk-drawer", "aria-label": "预览切片" });
   let cursor: string | null = null;
   const more = button("加载更多", () => void load(false));
   more.hidden = true;
@@ -60,7 +61,9 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
     open.setAttribute("aria-label", `查看文档 ${doc.title}`);
     const reading = documentLink(ctx, doc);
     reading.dataset.previewKey = `${doc.document_id}:${doc.latest_revision_id}`;
-    return row([reading, doc.deleted ? "已删除" : "有效", formatTime(doc.updated_at), open], {
+    const slices = button("预览切片", () => showChunks(ctx, doc, drawer));
+    return row([reading, doc.deleted ? "已删除" : "有效", formatTime(doc.updated_at),
+      toolbar(open, slices)], {
       "data-document-id": doc.document_id,
     });
   };
@@ -138,11 +141,53 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
     table.element,
     more,
     previewHost,
+    drawer,
     detail,
     h("h3", {}, "新建文档"),
     form,
   );
 }
+function describeChunkLocator(locator: Locator): string {
+  if (locator.page != null) return "第 " + locator.page + " 页";
+  if (locator.start_line != null) {
+    return "第 " + locator.start_line +
+      (locator.end_line !== locator.start_line ? "–" + (locator.end_line ?? locator.start_line) : "") + " 行";
+  }
+  if (locator.sheet) return locator.sheet + (locator.cell_range ? " · " + locator.cell_range : "");
+  if (locator.paragraph != null) return "第 " + (locator.paragraph + 1) + " 段";
+  return locator.heading ?? locator.kind;
+}
+
+function showChunks(ctx: PageContext, doc: Document, drawer: HTMLDialogElement): void {
+  const status = createStatusArea();
+  const chunks = h("ol", {});
+  let cursor = 0;
+  const more = button("加载更多切片", () => void load());
+  more.hidden = true;
+  const close = button("关闭", () => drawer.close());
+  drawer.replaceChildren(
+    toolbar(h("h2", {}, doc.title), close),
+    documentLink(ctx, doc), status.element, chunks, more,
+  );
+  if (!drawer.open) drawer.showModal();
+  async function load(): Promise<void> {
+    more.disabled = true;
+    const result = await attempt(status, "加载切片", () => ctx.client.listDocumentChunks(
+      doc.document_id, { revision_id: doc.latest_revision_id, cursor, limit: 30 },
+      { signal: ctx.signal },
+    ));
+    more.disabled = false;
+    if (!result.ok || !status.element.isConnected) return;
+    if (!result.value.items?.length && cursor === 0) status.done("此修订没有切片。");
+    for (const chunk of result.value.items ?? []) {
+      chunks.append(h("li", {}, note(describeChunkLocator(chunk.locator)), h("pre", {}, chunk.text)));
+    }
+    cursor = Number(result.value.next_cursor ?? 0);
+    more.hidden = !cursor;
+  }
+  void load();
+}
+
 /** Load one document with its current revision into `slot`. */
 export async function loadDocument(ctx: PageContext, documentId: string): Promise<DocumentDetail> {
   return ctx.client.getDocument(documentId, undefined, { signal: ctx.signal });

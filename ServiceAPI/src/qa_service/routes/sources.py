@@ -12,6 +12,7 @@ from qa_contracts.knowledge import (
     Source,
     SourceManifest,
     VersionDiff,
+    WatchState,
 )
 
 from ..business import source_root
@@ -58,6 +59,27 @@ async def get_source(source_id: str, container: ContainerDep, scope: ScopeDep) -
     source = await services.sources.get(source_id)
     require_kb_access(scope, source.kb_id)
     return source
+
+
+@router.get("/v1/sources/{source_id}/watch-state", response_model=WatchState)
+async def watch_state(source_id: str, container: ContainerDep, scope: ScopeDep) -> WatchState:
+    from kb_management.parsers import SUPPORTED_EXTENSIONS
+
+    services = await services_for(container)
+    source = await services.sources.get(source_id)
+    require_kb_access(scope, source.kb_id)
+    if source.kind != "upload":
+        raise ValidationFailed([ErrorDetail(field="source_id", reason="upload source required")])
+    assert container.sources is not None
+    manifest = await container.sources.get_active_manifest(source_id)
+    revisions = await container.sources.get_baseline_revisions(source_id)
+    return WatchState(
+        extensions=list(SUPPORTED_EXTENSIONS),
+        digests={} if manifest is None else {
+            file.relative_path: file.digest for file in manifest.files
+        },
+        revisions=revisions,
+    )
 
 
 @router.patch("/v1/sources/{source_id}", response_model=Source)

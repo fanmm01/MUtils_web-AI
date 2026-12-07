@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Query, Response
@@ -49,6 +50,9 @@ async def list_issues(
     # ever see the first page and would silently miss later issues.
     if page.next_cursor:
         response.headers["X-Next-Cursor"] = page.next_cursor
+    if query.include_stats:
+        stats = await services.feedback.issue_stats(query, principal)
+        response.headers["X-Issue-Stats"] = json.dumps(stats, separators=(",", ":"))
     return page.items
 
 

@@ -33,6 +33,7 @@ class LocatorKind(StrEnum):
     WORD_TABLE = "word_table"
     EXCEL_RANGE = "excel_range"
     PDF_PAGE = "pdf_page"
+    SLIDE_PAGE = "slide_page"
     QA_FIELDS = "qa_fields"
 
 
@@ -69,6 +70,7 @@ class ParsedDocument(ContractModel):
     #: Not part of ``Revision.digest()``; it is sealed separately per snapshot.
     reading_text: str = ""
     reading_format: str = ""
+    metadata: dict[str, str | list[str]] = Field(default_factory=dict)
 
 
 class ChunkProfile(ContractModel):
@@ -185,6 +187,19 @@ class Selection(ContractModel):
     include_globs: list[str] = Field(default_factory=list)
     exclude_globs: list[str] = Field(default_factory=list)
     relative_paths: list[str] = Field(default_factory=list)
+    removed_revisions: dict[str, ID] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+
+    @model_validator(mode="after")
+    def _explicit_removals(self) -> Selection:
+        for path in self.removed_revisions:
+            _validate_relative_path(path)
+        if set(self.relative_paths).intersection(self.removed_revisions):
+            raise ValueError("a file cannot be uploaded and deleted in the same import")
+        if self.removed_revisions and (self.include_globs or self.exclude_globs):
+            raise ValueError("deletion plans use explicit paths")
+        return self
 
     @field_validator("relative_paths")
     @classmethod
@@ -206,6 +221,8 @@ class UploadManifest(ContractModel):
         paths = [entry.relative_path for entry in self.files]
         if len(set(paths)) != len(paths):
             raise ValueError("manifest file paths must be unique")
+        if set(paths).intersection(self.selection.removed_revisions):
+            raise ValueError("manifest files cannot also be deleted")
         selected = self.selection.relative_paths
         if len(set(selected)) != len(selected):
             raise ValueError("selected file paths must be unique")
@@ -232,9 +249,16 @@ class SourceManifest(UploadManifest):
             or self.selection.include_globs
             or self.selection.exclude_globs
             or self.selection.relative_paths
+            or self.selection.removed_revisions
         ):
             raise ValueError("complete requires an unrestricted successful full source scan")
         return self
+
+
+class WatchState(ContractModel):
+    extensions: list[str]
+    digests: dict[str, str] = Field(default_factory=dict)
+    revisions: dict[str, ID] = Field(default_factory=dict)
 
 
 class UploadBatch(ContractModel):
@@ -352,6 +376,10 @@ class PutQA(ContractModel):
     answer: str = Field(min_length=1)
     expected_revision_id: ID | None = None
     stage: bool = False
+
+
+class ImportURLRequest(ContractModel):
+    url: str = Field(min_length=1, max_length=4096)
 
 
 class ImportPreviewRequest(ContractModel):

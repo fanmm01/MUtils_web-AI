@@ -96,6 +96,10 @@ class FeedbackService:
         self._require_operator(principal)
         return await self._repository.list_issues(query)
 
+    async def issue_stats(self, query: IssueQuery, principal: Principal) -> dict:
+        self._require_operator(principal)
+        return await self._repository.issue_stats(query)
+
     async def get(self, issue_id: str, principal: Principal) -> Issue:
         self._require_operator(principal)
         return await self._repository.get_issue(issue_id)

@@ -668,7 +668,14 @@ def _manifest(payload: dict[str, object]):  # type: ignore[no-untyped-def]
 
 
 def run_worker(container: Container, stop_signal: threading.Event) -> None:
-    asyncio.run(_loop(container, stop_signal))
+    async def run() -> None:
+        try:
+            await _loop(container, stop_signal)
+        finally:
+            if container.model_runtime is not None:
+                await container.model_runtime.close()
+
+    asyncio.run(run())
 
 
 async def _loop(container: Container, stop_signal: threading.Event) -> None:
@@ -705,6 +712,8 @@ def main(argv: list[str] | None = None) -> None:
             try:
                 return await run_once(container)
             finally:
+                if container.model_runtime is not None:
+                    await container.model_runtime.close()
                 if container.store is not None:
                     await container.store.close()
 

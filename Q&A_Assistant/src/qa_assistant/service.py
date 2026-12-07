@@ -116,6 +116,7 @@ class QAService:
         evidence_reader: RevisionEvidenceReader | None = None,
         top_k: int = 10,
         organized_answers: bool = False,
+        answer_style: str = "strict_evidence",
         answer_max_points: int = 8,
         context_tokens: int = 8192,
         call_runner: ModelCallRunner | None = None,
@@ -132,6 +133,7 @@ class QAService:
         self._top_k = top_k
         self._binding_validator = InferenceBindingValidator()
         self.organized_answers = organized_answers
+        self._answer_style = answer_style
         self._answer_max_points = answer_max_points
         self._context_tokens = context_tokens
         self._trace = trace
@@ -950,7 +952,7 @@ class QAService:
                     "organization",
                     build_organized_prompt(
                         call, selected, max_points=self._answer_max_points,
-                        resolved_question=retrieval_question,
+                        resolved_question=retrieval_question, style=self._answer_style,
                     ),
                     points_schema([str(source.ref) for source in selected]),
                 )
@@ -1005,7 +1007,7 @@ class QAService:
                             }
                             for point in accepted
                         ],
-                        resolved_question=retrieval_question,
+                        resolved_question=retrieval_question, style=self._answer_style,
                     ),
                     points_schema([str(source.ref) for source in selected], repair=True),
                     attempt=1,

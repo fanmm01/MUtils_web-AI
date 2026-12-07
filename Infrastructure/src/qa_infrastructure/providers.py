@@ -8,7 +8,7 @@ the frozen ports. Policy, allow-list and identity are checked by
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from uuid import uuid4
 
 from qa_contracts.answers import DraftFragment, GenerationRequest, PinnedAnswerCall
@@ -27,6 +27,14 @@ from qa_contracts.models import (
 )
 
 from .ollama import OllamaRuntime
+from .openai_compatible import OpenAICompatibleRuntime
+
+
+def _remote_runtime(external, binding: RoleBinding) -> OpenAICompatibleRuntime:
+    runtime = external.get(binding.runtime_target_id) if isinstance(external, Mapping) else external
+    if runtime is None:
+        raise ProviderUnavailable("the binding names a remote model without a configured endpoint")
+    return runtime
 
 
 def _without_whitespace(text: str) -> str:
@@ -42,10 +50,13 @@ class ConfiguredEmbedder:
     slice with the same frozen profile, so the resulting vectors are identical.
     """
 
-    def __init__(self, *, runtime: OllamaRuntime, batch_size: int = 32) -> None:
+    def __init__(
+        self, *, runtime: OllamaRuntime | None, external=None, batch_size: int = 32
+    ) -> None:
         if batch_size < 1:
             raise ValueError("embedding batch size must be positive")
         self._runtime = runtime
+        self._external = external
         self._batch_size = batch_size
 
     async def embed_partial(
@@ -59,7 +70,7 @@ class ConfiguredEmbedder:
         the caller may keep the keyword index for that chunk and record a
         diagnostic instead. ``embed`` keeps the strict all-or-nothing contract.
         """
-        if self._runtime is None or binding is None or profile is None:
+        if (self._runtime is None and not self._external) or binding is None or profile is None:
             raise FeatureNotImplemented("configured model embedder")
         if binding.role != ModelRole.EMBEDDER:
             raise ModelCapabilityMissing(ModelRole.EMBEDDER.value)
@@ -67,6 +78,14 @@ class ConfiguredEmbedder:
         failed: list[int] = []
         for start in range(0, len(texts), self._batch_size):
             slice_texts = texts[start : start + self._batch_size]
+            if binding.location == ExecutionLocation.CONFIGURED_REMOTE:
+                remote = _remote_runtime(self._external, binding)
+                vectors.extend(await remote.embed(
+                    binding.identity.exact_tag, slice_texts, binding, dimensions=profile.dimension
+                ))
+                continue
+            if self._runtime is None:
+                raise ProviderUnavailable("no local runtime is configured for this binding")
             batch = await self._runtime.embed_isolating(
                 binding.identity.exact_tag,
                 slice_texts,
@@ -84,7 +103,7 @@ class ConfiguredEmbedder:
     async def embed(
         self, texts: list[str], profile: EmbeddingProfile, binding: RoleBinding
     ) -> list[list[float]]:
-        if self._runtime is None or binding is None or profile is None:
+        if (self._runtime is None and not self._external) or binding is None or profile is None:
             raise FeatureNotImplemented("configured model embedder")
         if binding.role != ModelRole.EMBEDDER:
             raise ModelCapabilityMissing(ModelRole.EMBEDDER.value)
@@ -108,14 +127,13 @@ class ConfiguredRewriter:
     model. This adapter only changes which role is validated.
     """
 
-    def __init__(self, *, runtime: OllamaRuntime | None = None) -> None:
+    def __init__(self, *, runtime: OllamaRuntime | None = None, external=None) -> None:
         self._runtime = runtime
+        self._external = external
 
     def stream(
         self, request: GenerationRequest, binding: RoleBinding
     ) -> AsyncIterator[DraftFragment]:
-        if self._runtime is None:
-            raise FeatureNotImplemented("configured model rewriter")
         if binding.role != ModelRole.REWRITER:
             raise ModelCapabilityMissing(ModelRole.REWRITER.value)
         return self._stream(request, binding)
@@ -123,16 +141,19 @@ class ConfiguredRewriter:
     async def _stream(
         self, request: GenerationRequest, binding: RoleBinding
     ) -> AsyncIterator[DraftFragment]:
+        runtime = (
+            _remote_runtime(self._external, binding)
+            if binding.location == ExecutionLocation.CONFIGURED_REMOTE else self._runtime
+        )
+        if runtime is None:
+            raise FeatureNotImplemented("configured model rewriter")
+        fragments = runtime.stream_for_role(request, binding, ModelRole.REWRITER)
         if request.response_schema is not None:
-            async for fragment in self._runtime.stream_for_role(
-                request, binding, ModelRole.REWRITER
-            ):
+            async for fragment in fragments:
                 yield fragment
             return
         raw = []
-        async for fragment in self._runtime.stream_for_role(
-            request, binding, ModelRole.REWRITER
-        ):
+        async for fragment in fragments:
             raw.append(fragment.text)
         text = "".join(raw).strip()
         # A rewriter is asked for a bare query; tolerate a model that wraps it
@@ -179,12 +200,7 @@ class ConfiguredGenerator:
         if binding.role != ModelRole.GENERATOR:
             raise ModelCapabilityMissing(ModelRole.GENERATOR.value)
         if binding.location == ExecutionLocation.CONFIGURED_REMOTE:
-            if self._external is None:
-                raise ProviderUnavailable(
-                    "the binding names a remote model but no external endpoint"
-                    " (QA_EXTERNAL_MODEL_ENDPOINT) is configured"
-                )
-            return self._external.stream(request, binding)  # type: ignore[union-attr]
+            return _remote_runtime(self._external, binding).stream(request, binding)
         if self._runtime is None:
             raise ProviderUnavailable("no local runtime is configured for this binding")
         return self._runtime.stream(request, binding)
@@ -435,10 +451,10 @@ def build_provider(
     if runtime is None and external is None:
         return ProviderBundle()
     return ProviderBundle(
-        embedder=ConfiguredEmbedder(runtime=runtime) if runtime is not None else None,
+        embedder=ConfiguredEmbedder(runtime=runtime, external=external),
         generator=ConfiguredGenerator(runtime=runtime, external=external),
         token_counter=ConfiguredTokenCounter(runtime=runtime),
         check_runner=ConfiguredSupportChecker(runtime=runtime),
-        rewriter=ConfiguredRewriter(runtime=runtime),
+        rewriter=ConfiguredRewriter(runtime=runtime, external=external),
         reranker=ConfiguredReranker(runtime=runtime),
     )

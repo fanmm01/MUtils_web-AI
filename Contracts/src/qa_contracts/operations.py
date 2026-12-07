@@ -164,6 +164,9 @@ class IssueResolution(ContractModel):
 
 class IssueQuery(ContractModel):
     status: IssueStatus | None = None
+    source: FeedbackSource | None = None
+    refusal_reason: str | None = Field(default=None, max_length=128)
+    include_stats: bool = False
     limit: int = Field(default=50, ge=1, le=200)
     cursor: str | None = None
 

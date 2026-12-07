@@ -21,15 +21,22 @@ def collect_upload(
     if not root.is_dir():
         raise ValueError("upload root must be a directory")
     wanted = set(relative_paths) if relative_paths is not None else None
+    paths = (
+        sorted(root / name for name in wanted) if wanted is not None else
+        sorted(root.rglob("*"))
+    )
     manifest: list[dict[str, object]] = []
-    for path in sorted(root.rglob("*")):
-        if path.is_symlink() or not path.resolve(strict=True).is_relative_to(root):
-            raise ValueError("upload directory must not contain symlinks or escaped paths")
+    for path in paths:
+        try:
+            if path.is_symlink() or not path.resolve(strict=True).is_relative_to(root):
+                raise ValueError("upload directory must not contain symlinks or escaped paths")
+        except FileNotFoundError:
+            if wanted is None:
+                raise
+            continue
         if not path.is_file():
             continue
         relative = path.relative_to(root).as_posix()
-        if wanted is not None and relative not in wanted:
-            continue
         data = path.read_bytes()
         manifest.append(
             {"relative_path": relative, "digest": hashlib.sha256(data).hexdigest(),

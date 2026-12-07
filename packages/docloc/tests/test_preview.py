@@ -165,3 +165,71 @@ def test_context_window_truncates_on_max_lines_and_max_bytes() -> None:
         len(line.text.encode("utf-8")) for win in ctx_bytes.windows for line in win.lines
     )
     assert total_bytes <= 35
+
+
+def test_excel_preview_stays_in_source_sheet_with_adjacent_duplicate_sheet() -> None:
+    from docloc import verify_locator
+
+    sheet1_rows = (
+        TableRow(row_number=1, cells=("key", "value")),
+        TableRow(row_number=2, cells=("other", "0")),
+        TableRow(row_number=3, cells=("shared", "42")),
+    )
+    sheet2_rows = (
+        TableRow(row_number=1, cells=("key", "value")),
+        TableRow(row_number=2, cells=("shared", "42")),
+    )
+    doc = ParsedDocument(
+        blocks=[
+            ParsedBlock(
+                text="\n".join(row.text for row in sheet1_rows),
+                locator=Locator(
+                    kind=LocatorKind.EXCEL_RANGE,
+                    sheet="Sheet1",
+                    cell_range="A1:B3",
+                    heading="Sheet1",
+                ),
+                heading="Sheet1",
+                rows=sheet1_rows,
+            ),
+            ParsedBlock(
+                text="\n".join(row.text for row in sheet2_rows),
+                locator=Locator(
+                    kind=LocatorKind.EXCEL_RANGE,
+                    sheet="Sheet2",
+                    cell_range="A1:B2",
+                    heading="Sheet2",
+                ),
+                heading="Sheet2",
+                rows=sheet2_rows,
+            ),
+        ],
+        format="xlsx",
+    )
+    chunks = chunk_document(doc, target_tokens=100, overlap_tokens=10, table_mode="row")
+    sheet1_target = next(
+        chunk for chunk in chunks if chunk.locator.sheet == "Sheet1" and "shared" in chunk.text
+    )
+    sheet2_target = next(
+        chunk for chunk in chunks if chunk.locator.sheet == "Sheet2" and "shared" in chunk.text
+    )
+
+    verified = verify_locator(sheet1_target, doc)
+    assert verified.sheet == "Sheet1"
+    assert verified.cell_range == "A1:B1,A3:B3"
+
+    projection = build_reading_projection(doc)
+    ctx1 = extract_context_window(projection, sheet1_target, before=0, after=0)
+    assert ctx1.status == "mapped"
+    assert ctx1.cited_ranges == ((1, 1), (3, 3))
+    assert [win.lines[0].text for win in ctx1.windows] == ["key\tvalue", "shared\t42"]
+
+    ctx2 = extract_context_window(projection, sheet2_target, before=0, after=0)
+    assert ctx2.status == "mapped"
+    assert ctx2.cited_ranges == ((5, 6),)
+
+    wrong_sheet = replace(
+        sheet1_target,
+        locator=replace(sheet1_target.locator, sheet="Sheet2"),
+    )
+    assert locate_chunk_in_projection(wrong_sheet, projection).status == "unavailable"

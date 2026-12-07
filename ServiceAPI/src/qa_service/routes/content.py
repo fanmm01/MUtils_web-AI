@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from qa_contracts.answers import DocumentReadingPreview
 from qa_contracts.base import Page
 from qa_contracts.errors import ErrorDetail, ValidationFailed
 from qa_contracts.knowledge import (
     ChangeReceipt,
+    Chunk,
     Document,
     DocumentDetail,
     PutDocument,
@@ -73,6 +74,25 @@ async def get_document(
     return detail
 
 
+@router.get("/v1/documents/{document_id}/chunks", response_model=Page[Chunk])
+async def list_document_chunks(
+    document_id: str, container: ContainerDep, scope: ScopeDep,
+    revision_id: Annotated[str, Query(min_length=1)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: Annotated[int, Query(ge=0)] = 0,
+) -> Page[Chunk]:
+    services = await services_for(container)
+    detail = await services.content.get(document_id, revision_id)
+    require_kb_access(scope, detail.document.kb_id)
+    assert container.revision_evidence_reader is not None
+    chunks, _ = await container.revision_evidence_reader.load_document_chunks(
+        detail.revision, detail.document.kb_id, scope,
+    )
+    chunks.sort(key=lambda chunk: chunk.ordinal)
+    end = cursor + limit
+    return Page(items=chunks[cursor:end], next_cursor=str(end) if end < len(chunks) else None)
+
+
 @router.get("/v1/documents/{document_id}/preview", response_model=DocumentReadingPreview)
 async def preview_document(
     document_id: str,
@@ -86,13 +106,14 @@ async def preview_document(
     require_kb_access(scope, detail.document.kb_id)
     from ..citation_reading import DocumentReadingService
 
-    reader = DocumentReadingService(services.content, container.snapshot_reader)
+    reader = DocumentReadingService(services.content, container.revision_evidence_reader)
     detail, revision, projection, context = await reader.preview(
         document_id,
         revision_id,
         title=detail.document.title,
         kb_name="",
         kb_id=detail.document.kb_id,
+        access=scope,
     )
     return DocumentReadingPreview(
         document_id=detail.document.document_id,
@@ -106,14 +127,19 @@ async def preview_document(
     )
 
 
-@router.get("/v1/documents/{document_id}/read")
+@router.get(
+    "/v1/documents/{document_id}/read",
+    response_class=HTMLResponse,
+    responses={200: {"content": {"text/markdown": {"schema": {"type": "string"}}}}},
+)
 async def read_document(
     document_id: str,
     container: ContainerDep,
     scope: ScopeDep,
     revision_id: Annotated[str, Query(min_length=1)],
+    format: Literal["html", "markdown"] = "html",
 ):
-    """Read-only Markdown HTML for the exact revision named by the list."""
+    """Read HTML or Markdown for a fixed revision."""
     services = await services_for(container)
     detail = await services.content.get(document_id, revision_id)
     require_kb_access(scope, detail.document.kb_id)
@@ -122,8 +148,19 @@ async def read_document(
     from ..citation_reading import DocumentReadingService
     from ..document_view import render_reader_page
 
-    reader = DocumentReadingService(services.content, container.snapshot_reader)
-    detail, revision, projection = await reader.full(document_id, revision_id)
+    reader = DocumentReadingService(services.content, container.revision_evidence_reader)
+    detail, revision, projection = await reader.full(document_id, revision_id, access=scope)
+    reader_headers = {
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if format == "markdown":
+        from ..citation_reading import projection_markdown
+
+        return PlainTextResponse(
+            projection_markdown(projection), media_type="text/markdown", headers=reader_headers,
+        )
     page = render_reader_page(
         title=detail.document.title,
         meta=f"指定修订 {revision.revision_id} · 知识库 {detail.document.kb_id}",
@@ -131,14 +168,7 @@ async def read_document(
         reading_format=projection.reading_format,
         context=preview_context(projection, lines=0),
     )
-    return HTMLResponse(
-        content=page.html,
-        headers={
-            "Cache-Control": "private, no-store",
-            "Referrer-Policy": "no-referrer",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    return HTMLResponse(content=page.html, headers=reader_headers)
 
 
 @router.patch("/v1/documents/{document_id}", response_model=ChangeReceipt)

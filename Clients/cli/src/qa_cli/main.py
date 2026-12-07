@@ -538,6 +538,55 @@ def content_upload_dir(
 
 
 # -- Q&A ------------------------------------------------------------------
+@app.command("watch")
+def watch_sources(
+    ctx: typer.Context,
+    kb_id: Annotated[str | None, typer.Argument()] = None,
+    local_dir: Annotated[Path | None, typer.Argument()] = None,
+    config: Annotated[Path | None, typer.Option("--config")] = None,
+    debounce: Annotated[float, typer.Option("--debounce", min=0.1)] = 3.0,
+) -> None:
+    """Publish changes from one or more local directories."""
+    from .watch import parse_roots, run_watch
+
+    try:
+        roots = parse_roots(config, kb_id, local_dir, debounce)
+    except (OSError, TypeError, ValueError, KeyError) as error:
+        raise typer.BadParameter(str(error)) from error
+    with _client(ctx) as client:
+        run_watch(client, roots)
+
+
+@app.command("ingest-url")
+def ingest_url(
+    ctx: typer.Context,
+    kb_id: str,
+    url: Annotated[str | None, typer.Argument()] = None,
+    url_file: Annotated[
+        Path | None, typer.Option("--url-file", exists=True, dir_okay=False, readable=True)
+    ] = None,
+) -> None:
+    """Clip public HTML articles into the selected knowledge base."""
+    urls = [url] if url else []
+    if url_file is not None:
+        urls.extend(
+            line.strip() for line in url_file.read_text(encoding="utf-8-sig").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        )
+    if not urls:
+        raise typer.BadParameter("provide a URL or --url-file")
+    results = []
+    client = _client(ctx)
+    for item in dict.fromkeys(urls):
+        try:
+            results.append({"url": item, "receipt": client.import_url(kb_id, item)})
+        except QAError as error:
+            results.append({"url": item, "error": str(error)})
+    _emit(ctx, results)
+    if any("error" in item for item in results):
+        raise typer.Exit(1)
+
+
 @app.command("search")
 def search(
     ctx: typer.Context,

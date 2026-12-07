@@ -469,6 +469,9 @@ class EvidenceGuard:
                     kb_name=labels.kb_name,
                     document_title=labels.document_title,
                     expanded_from_chunk_id=origins.get(hit.chunk_id),
+                    retrieval_score=hit.score if hit.chunk_id not in origins else None,
+                    retrieval_sources=hit.retrieval_sources,
+                    channel_scores=hit.channel_scores,
                 )
             )
         return sources

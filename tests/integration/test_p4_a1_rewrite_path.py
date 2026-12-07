@@ -338,3 +338,27 @@ def test_a_completed_turn_is_readable_as_history_with_its_segment(rewrite_api) -
         threading.Event().wait(0.02)
     assert completed, history
     assert completed[0]["question"] == "安装步骤"
+
+
+@pytest.mark.parametrize(("enabled", "explicit"), [(True, False), (False, True)])
+def test_deployment_rewrite_flag_controls_pinned_binding(rewrite_api, enabled, explicit):
+    client, transport, profile, _, _ = rewrite_api
+    service = client.app.state.container.model_runtime
+    service._enable_query_rewrite = enabled
+    if not explicit:
+        roles = dict(profile["roles"])
+        roles.pop("rewriter")
+        response = client.post(
+            "/v1/inference-profiles", json={"roles": roles, "policy_default": "local_only"},
+        )
+        assert response.is_success, response.text
+        profile = response.json()
+    response = client.post("/v1/ask", json={
+        "question": "安装步骤", "inference": {"profile_id": profile["profile_id"]},
+    })
+    assert response.is_success, response.text
+    answer = response.json()["answer"]
+    assert ("rewriter" in {item["role"] for item in answer["binding"]["roles"]}) is enabled
+    assert not any("standalone retrieval query" in call.get("prompt", "") for call in (
+        transport.stream_calls
+    ))

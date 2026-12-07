@@ -110,13 +110,18 @@ class CitationReadingService:
 
     @staticmethod
     def full_markdown(reading: CitationReading) -> str:
-        text = reading.projection.text
-        if reading.projection.reading_format == "markdown":
-            return text
-        # A text projection is still a Markdown document; wrap it in a fence so
-        # characters that merely look like Markdown are not reinterpreted.
-        fence = "````"
-        return f"{fence}text\n{text}\n{fence}\n"
+        return projection_markdown(reading.projection)
+
+
+def projection_markdown(projection: ReadingProjection) -> str:
+    if projection.reading_format == "markdown":
+        return projection.text
+    import re
+
+    marker = chr(96)
+    longest = max((len(run) for run in re.findall(marker + "+", projection.text)), default=0)
+    fence = marker * max(4, longest + 1)
+    return f"{fence}text\n{projection.text}\n{fence}\n"
 
 
 def fallback_projection(revision: Revision, chunks: list[Chunk]) -> ReadingProjection:
@@ -155,20 +160,31 @@ class DocumentReadingService:
         title: str,
         kb_name: str,
         kb_id: str,
+        access: AccessScope | None = None,
     ):
         from kb_management.reading import preview_context
 
-        detail, revision = await self._load(document_id, revision_id)
-        chunks = await self._chunks(revision)
-        projection = build_projection(revision, chunks)
+        detail, revision, projection = await self.full(document_id, revision_id, access=access)
         context = preview_context(projection)
         return detail, revision, projection, context
 
     async def full(
-        self, document_id: str, revision_id: str
+        self, document_id: str, revision_id: str, *, access: AccessScope | None = None,
     ) -> tuple[object, Revision, ReadingProjection]:
         detail, revision = await self._load(document_id, revision_id)
-        chunks = await self._chunks(revision)
+        load = getattr(self._reader, "load_document_chunks", None)
+        if load is not None and access is not None:
+            from kb_management.reading import build_projection_from_text
+
+            chunks, reading = await load(revision, detail.document.kb_id, access)
+            if reading is not None:
+                text, format_name = reading
+                projection = build_projection_from_text(
+                    revision, chunks, text=text, reading_format=format_name,
+                )
+                return detail, revision, projection
+        else:
+            chunks = await self._chunks(revision)
         return detail, revision, build_projection(revision, chunks)
 
     async def _chunks(self, revision: Revision) -> list[Chunk]:

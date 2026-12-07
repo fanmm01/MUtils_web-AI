@@ -9,7 +9,6 @@ from qa_contracts.errors import (
     ValidationFailed,
 )
 from qa_contracts.models import (
-    EXTERNAL_RUNTIME_ID,
     ExecutionLocation,
     InferenceBinding,
     InferencePolicy,
@@ -39,16 +38,21 @@ class InferenceBindingValidator:
             and role_binding.location.value != "local"
         ):
             raise InferencePolicyViolation(role_binding.role.value)
-        # Only the server-bound remote generator can use an endpoint-scoped
-        # alias. Its synthesized support and token-count roles run locally.
-        remote_alias = (
-            role_binding.policy == InferencePolicy.CONFIGURED
-            and role_binding.runtime_target_id == EXTERNAL_RUNTIME_ID
-            and (
-                (role_binding.role == ModelRole.GENERATOR
-                 and role_binding.location == ExecutionLocation.CONFIGURED_REMOTE)
-                or (role_binding.role in {ModelRole.SUPPORT_CHECKER, ModelRole.TOKEN_COUNTER}
-                    and role_binding.location == ExecutionLocation.LOCAL)
+        remote_alias = role_binding.policy == InferencePolicy.CONFIGURED and (
+            (
+                role_binding.location == ExecutionLocation.CONFIGURED_REMOTE
+                and (
+                    role_binding.role in {ModelRole.GENERATOR, ModelRole.REWRITER}
+                    or (
+                        role_binding.role == ModelRole.EMBEDDER
+                        and bool(role_binding.identity.deployment_revision)
+                    )
+                )
+            )
+            or (
+                role_binding.runtime_target_id is not None
+                and role_binding.location == ExecutionLocation.LOCAL
+                and role_binding.role in {ModelRole.SUPPORT_CHECKER, ModelRole.TOKEN_COUNTER}
             )
         )
         if role_binding.identity.identity_status != "resolved" and not remote_alias:

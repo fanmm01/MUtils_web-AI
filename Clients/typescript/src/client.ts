@@ -157,6 +157,12 @@ interface OpInit<O> {
   options?: RequestOptions;
 }
 
+export interface IssueStats {
+  total: number;
+  sources: Record<string, number>;
+  refusal_reasons: Record<string, number>;
+}
+
 export interface Client {
   health(options?: RequestOptions): Promise<Health>;
   /** 503 is the normal "not ready" answer, so it resolves instead of throwing. */
@@ -203,6 +209,7 @@ export interface Client {
   /** Send one declared file's bytes; the server checks size and digest. */
   putUploadFile(batchId: Id, relativePath: string, data: Blob | ArrayBuffer, options?: RequestOptions): Promise<void>;
   completeUpload(batchId: Id, options?: RequestOptions): Promise<SourceManifest>;
+  importUrl(kbId: Id, url: string, options?: RequestOptions): Promise<ChangeReceipt>;
   previewImport(kbId: Id, body: ImportPreviewRequest, options?: RequestOptions): Promise<ImportPreview>;
   importDocuments(kbId: Id, body: ImportRequest, options?: RequestOptions): Promise<ChangeReceipt>;
   resolveImportConflicts(
@@ -252,6 +259,11 @@ export interface Client {
     options?: RequestOptions,
   ): Promise<DocumentReadingPreview>;
   /** Synchronous reader URL pinned to the exact revision the list showed. */
+  listDocumentChunks(
+    documentId: Id,
+    query: OperationQuery<"get", "/v1/documents/{document_id}/chunks">,
+    options?: RequestOptions,
+  ): Promise<Success<Op<"/v1/documents/{document_id}/chunks", "get">>>;
   getDocumentReadingUrl(documentId: Id, revisionId: Id): string;
 
   submitFeedback(answerId: Id, body: FeedbackInput, options?: RequestOptions): Promise<Feedback>;
@@ -263,7 +275,7 @@ export interface Client {
   listIssuesPage(
     query?: OperationQuery<"get", "/v1/issues">,
     options?: RequestOptions,
-  ): Promise<{ items: Issue[]; next_cursor: string | null }>;
+  ): Promise<{ items: Issue[]; next_cursor: string | null; stats?: IssueStats }>;
   getIssue(issueId: Id, options?: RequestOptions): Promise<Issue>;
   resolveIssue(issueId: Id, body: IssueResolution, options?: RequestOptions): Promise<Issue>;
   retestIssue(issueId: Id, body: RetestRequest, options?: RequestOptions): Promise<AskResponse>;
@@ -523,6 +535,9 @@ export function createClient(options: ClientOptions): Client {
     },
     completeUpload: (batchId, o) =>
       op("post", "/v1/uploads/{batch_id}/complete", { path: { batch_id: batchId }, options: o }),
+    importUrl: (kbId, url, o) => op("post", "/v1/kbs/{kb_id}/imports/url", {
+      path: { kb_id: kbId }, body: { url }, options: { timeoutMs: UPLOAD_TIMEOUT_MS, ...o },
+    }),
     previewImport: (kbId, body, o) =>
       op("post", "/v1/kbs/{kb_id}/imports/preview", { path: { kb_id: kbId }, body, options: o }),
     importDocuments: (kbId, body, o) =>
@@ -612,6 +627,10 @@ export function createClient(options: ClientOptions): Client {
         query: { revision_id: revisionId },
         options: o,
       }),
+    listDocumentChunks: (documentId, query, o) =>
+      op("get", "/v1/documents/{document_id}/chunks", {
+        path: { document_id: documentId }, query, options: o,
+      }),
     getDocumentReadingUrl: (documentId, revisionId) => {
       const url = apiUrl(`/v1/documents/${encodeURIComponent(documentId)}/read`);
       url.searchParams.set("revision_id", revisionId);
@@ -627,6 +646,7 @@ export function createClient(options: ClientOptions): Client {
     listIssues: (query, o) => op("get", "/v1/issues", { query, options: o }),
     listIssuesPage: async (query, o) => {
       let next: string | null = null;
+      let stats: IssueStats | undefined;
       const items = await request<Issue[]>("GET", "/v1/issues", {
         options: {
           ...o,
@@ -634,9 +654,13 @@ export function createClient(options: ClientOptions): Client {
         },
         onResponse: (headers) => {
           next = headers.get("X-Next-Cursor");
+          const raw = headers.get("X-Issue-Stats");
+          if (raw) {
+            try { stats = JSON.parse(raw) as IssueStats; } catch { /* older gateway */ }
+          }
         },
       });
-      return { items: Array.isArray(items) ? items : [], next_cursor: next };
+      return { items: Array.isArray(items) ? items : [], next_cursor: next, ...(stats ? { stats } : {}) };
     },
     getIssue: (issueId, o) =>
       op("get", "/v1/issues/{issue_id}", { path: { issue_id: issueId }, options: o }),
