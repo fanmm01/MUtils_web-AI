@@ -90,7 +90,9 @@ class Client:
     ) -> Any:
         request_options = {"timeout": timeout} if timeout is not None else {}
         response = self._http.request(
-            method, path, json=json, params=params, headers=headers, content=content,
+            method, path, json=json,
+            params={k: v for k, v in params.items() if v is not None} if params else None,
+            headers=headers, content=content,
             **request_options,
         )
         request_id = response.headers.get("X-Request-ID")

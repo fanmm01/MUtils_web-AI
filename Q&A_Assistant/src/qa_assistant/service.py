@@ -68,8 +68,10 @@ from .answer_quality import (
     arithmetic_kind,
     clearly_unresponsive,
     conflicting_sources,
+    default_port_evidence,
     derive_calculation,
     direct_evidence,
+    faq_evidence,
     question_facets,
     source_answers,
 )
@@ -187,6 +189,20 @@ class QAService:
         if not isinstance(response, dict) or response.keys() != {"kind", "query"}:
             raise ValueError("rewriter returned an invalid response")
         kind, query = response["kind"], response["query"]
+        # Some small models report success while echoing the unresolved pronoun.
+        # Recover only the uniquely named subject of the most recent question.
+        if re.match(r"^它的", question) and (
+            (kind == "resolved" and query == question) or (kind == "standalone" and query == "")
+        ):
+            previous = history[-1]["question"] if history else ""
+            named = re.fullmatch(
+                r"(?:安装|部署|使用|启动|运行|配置)?\s*"
+                r"([A-Za-z][\w.-]*(?: +[A-Z][A-Za-z0-9_.-]*)*"
+                r"(?:\s*(?:服务端|客户端|平台|服务))?)\s*的"
+                r"[^，,、和或与及；;？?]{1,40}[？?]?", previous,
+                flags=re.ASCII,
+            )
+            return named[1].strip() + question[1:] if named else None
         if kind == "standalone" and query == "":
             return question
         if kind == "needs_clarification" and query == "":
@@ -678,9 +694,22 @@ class QAService:
             chosen: list[int] = []
             proven_quotes: dict[int, list[str]] = {}
             selection_issues: list[ValidationIssue] = []
-            direct = direct_evidence(question, candidates)
+            excerpt = faq_evidence(question, sources) or default_port_evidence(question, sources)
+            excerpt_check = None
+            if excerpt is not None:
+                excerpt_check = await self._evidence_guard.validate_organized(
+                    DraftSentence(sentence_id="verbatim", text=excerpt.text,
+                                  citation_ids=[excerpt.source.citation.chunk_id]),
+                    call, support_binding, self._evidence_reader,
+                )
+                if not excerpt_check.supported:
+                    excerpt = None
+            direct = excerpt or direct_evidence(question, candidates)
             calculation = derive_calculation(question, candidates) if calculation_type else None
-            if not candidates:
+            if excerpt is not None:
+                candidates = [excerpt.source]
+                chosen = [excerpt.source.ref]
+            elif not candidates:
                 await record(
                     "prompt.budget", outcome="limited", message="问题与单条资料超过上下文预算。"
                 )
@@ -774,6 +803,8 @@ class QAService:
                 chosen_set.update(source.ref for source in calculation.sources)
             budget_limited = len(candidates) < len(sources)
             selection_reason = "selector_fallback" if selection_issues else "selected_by_model"
+            if excerpt is not None:
+                selection_reason = "verbatim_answer"
             if calculation is not None:
                 selection_reason = "verified_arithmetic"
             sources = [
@@ -947,7 +978,7 @@ class QAService:
                 await record("claim.validation", outcome="ok", reason_code="verified_arithmetic")
                 for event in point_events(point, ready):
                     yield event
-            elif selected:
+            elif selected and excerpt is None:
                 generation_request = request_for(
                     "organization",
                     build_organized_prompt(
@@ -1078,9 +1109,11 @@ class QAService:
                     sentence_id="verbatim", text=direct.text,
                     citation_ids=[source.citation.chunk_id],
                 )
-                verified = await self._evidence_guard.validate_organized(
-                    exact, call, support_binding, self._evidence_reader
-                )
+                verified = excerpt_check if excerpt is not None else None
+                if verified is None:
+                    verified = await self._evidence_guard.validate_organized(
+                        exact, call, support_binding, self._evidence_reader
+                    )
                 if verified.supported:
                     point = AnswerPoint(
                         point_id="verbatim", text=direct.text + "\n",

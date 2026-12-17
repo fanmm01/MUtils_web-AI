@@ -66,6 +66,55 @@ def _heading(source: SourceEvidence) -> str:
     return (source.citation.locator.heading or "") if source.citation.locator else ""
 
 
+def faq_evidence(question: str, sources: list[SourceEvidence]) -> DirectEvidence | None:
+    """Use a short FAQ answer when the question matches its section heading."""
+    def key(value: str) -> str:
+        return _normalized(value).rstrip("?？")
+
+    matched: dict[str, DirectEvidence] = {}
+    for source in sources:
+        heading = re.sub(r"^(?:Q\s*\d+\s*[.、:：)）]\s*|问[：:]\s*)", "", _heading(source),
+                         flags=re.IGNORECASE)
+        if not heading.endswith(("?", "？")) or key(heading) != key(question):
+            continue
+        quote = source.citation.quote.strip()
+        if quote.startswith("#") or not quote:
+            continue
+        if len(quote) > 400 or "\n" in quote or key(quote) == key(heading):
+            return None
+        matched[quote] = DirectEvidence(source, quote)
+    return next(iter(matched.values())) if len(matched) == 1 else None
+
+
+def default_port_evidence(question: str, sources: list[SourceEvidence]) -> DirectEvidence | None:
+    """A named service and an explicit default are both required for a port lookup."""
+    lookup = re.fullmatch(
+        r"([\w. -]{2,60}?)(?:平台服务|服务端|服务)?的?默认(?:使用|监听)?(?:的|哪个)?"
+        r"端口(?:号)?(?:是多少|是什么|是哪个)?[？?]?", question.strip(),
+    )
+    if lookup is None:
+        return None
+    subject = _normalized(lookup[1].strip())
+    if subject in {"平台", "服务", "它", "该系统", "该产品"}:
+        return None
+    defaults: dict[str, DirectEvidence] = {}
+    for source in sources:
+        if subject not in _normalized(_heading(source)):
+            continue
+        for clause in _lines(source):
+            if clause.lstrip().startswith("#"):
+                continue
+            ports = re.finditer(
+                r"默认\s*(?:监听|使用)?\s*(?:端口(?:号)?[为是：:\s]*(\d{1,5})(?!\d)"
+                r"|(\d{1,5})\s*端口)", clause,
+            )
+            for match in ports:
+                port = match[1] or match[2]
+                if 0 < int(port) <= 65535 and len(clause) <= 400:
+                    defaults[port] = DirectEvidence(source, clause.strip())
+    return next(iter(defaults.values())) if len(defaults) == 1 else None
+
+
 def _anchor_matches(question: str, value: str) -> bool:
     latin = {
         token for token in re.findall(r"[a-z][a-z0-9.-]+", question.casefold())
