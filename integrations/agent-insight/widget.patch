@@ -1,0 +1,93 @@
+diff --git a/docs/zh/how-to/platform/workspace-overview.md b/docs/zh/how-to/platform/workspace-overview.md
+index 3526474..98a8e42 100644
+--- a/docs/zh/how-to/platform/workspace-overview.md
++++ b/docs/zh/how-to/platform/workspace-overview.md
+@@ -20,6 +20,8 @@ changefreq: monthly
+ 
+ ## 这页能帮你做什么
+ 
++启用文档问答的本地部署会在登录后的工作区右下角显示问答图标。点击后可询问平台用法，继续追问，或点击回答下方的引用核对文档原文。管理员可在问答服务的问题列表中查看点踩和资料不足的提问。
++
+ - 一眼掌握当前 Workspace 的整体健康状态
+ - 快速了解 Agent 规模、运行状态与近期活跃度
+ - 通过核心指标（成功率、P95 时延）发现需要优先关注的对象
+diff --git a/src/app/(main)/layout.tsx b/src/app/(main)/layout.tsx
+index 24748fb..a26ff9b 100644
+--- a/src/app/(main)/layout.tsx
++++ b/src/app/(main)/layout.tsx
+@@ -17,6 +17,7 @@
+ 'use client';
+ 
+ import { AppSidebar } from '@/components/shell/AppSidebar';
++import { KnowledgeAssistant } from '@/components/shell/KnowledgeAssistant';
+ import { useSidebar } from '@/lib/client/sidebar-context';
+ 
+ export default function MainLayout({ children }: { children: React.ReactNode }) {
+@@ -25,6 +26,7 @@ export default function MainLayout({ children }: { children: React.ReactNode })
+     return (
+         <div style={{ display: 'flex', height: '100vh', background: 'var(--background)', overflow: 'hidden' }}>
+             <AppSidebar />
++            <KnowledgeAssistant />
+             <main style={{ 
+                 flex: 1, 
+                 minWidth: 0, 
+diff --git a/src/components/shell/KnowledgeAssistant.tsx b/src/components/shell/KnowledgeAssistant.tsx
+new file mode 100644
+index 0000000..9d3e168
+--- /dev/null
++++ b/src/components/shell/KnowledgeAssistant.tsx
+@@ -0,0 +1,54 @@
++'use client';
++
++import Script from 'next/script';
++import { useEffect, useState } from 'react';
++import { useAuth } from '@/lib/auth/auth-context';
++
++type Widget = {
++  mount(options: {
++    apiBase: string;
++    title: string;
++    initialSelection: { mode: 'explicit'; targets: { kb_id: string }[] };
++    initialInference: { profile_id: string; policy: 'configured' | 'local_only' };
++    showKnowledgeSelector: boolean;
++    showInferenceSelector: boolean;
++  }): { destroy(): void };
++};
++
++const apiBase = process.env.NEXT_PUBLIC_QA_API_BASE;
++const kb = process.env.NEXT_PUBLIC_QA_KB_ID;
++const profile = process.env.NEXT_PUBLIC_QA_PROFILE;
++const policy = process.env.NEXT_PUBLIC_QA_POLICY ?? 'local_only';
++const prefix = process.env.NEXT_PUBLIC_URL_PREFIX ?? '';
++
++export function KnowledgeAssistant() {
++  const { user } = useAuth();
++  const [loaded, setLoaded] = useState(false);
++
++  useEffect(() => {
++    if (!loaded || !user || !apiBase || !kb || !profile) return;
++    if (policy !== 'local_only' && policy !== 'configured') return;
++    const widget = (window as Window & { QAWidget?: Widget }).QAWidget;
++    const handle = widget?.mount({
++      title: 'Agent Insight 文档问答',
++      apiBase,
++      initialSelection: { mode: 'explicit', targets: [{ kb_id: kb }] },
++      initialInference: { profile_id: profile, policy },
++      showKnowledgeSelector: false,
++      showInferenceSelector: false,
++    });
++    return () => handle?.destroy();
++  }, [loaded, user]);
++
++  if (!user || !apiBase || !kb || !profile || !['local_only', 'configured'].includes(policy)) {
++    return null;
++  }
++  return (
++    <Script
++      id="mutils-knowledge-assistant"
++      src={`${prefix}/mutils-qa/qa-widget.iife.js`}
++      data-auto-mount="false"
++      onReady={() => setLoaded(true)}
++    />
++  );
++}

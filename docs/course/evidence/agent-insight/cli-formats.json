@@ -1,0 +1,158 @@
+{
+  "partial": {
+    "added": [
+      "fixture.md",
+      "fixture.txt"
+    ],
+    "job": {
+      "job_id": "job_8a79cc13ccf34a95bc79d7efbdf8f313",
+      "kind": "import",
+      "state": "succeeded",
+      "progress": 1.0,
+      "revision": 2,
+      "idempotency_key": "prev_fd8ac4712c8544e5839415d0c59e3e10:",
+      "lease_until": null,
+      "worker_id": null,
+      "result_version_id": "ver_12146f5db84c459796f8b725ee25a0bd",
+      "diagnostics": [],
+      "error_code": null,
+      "created_at": "2026-12-06T22:45:50.948000Z"
+    },
+    "snapshot": {
+      "version_id": "ver_12146f5db84c459796f8b725ee25a0bd",
+      "kb_id": "kb_a67ea10e56a9460bb3ddf8bb80d89fcf",
+      "parent_version_id": null,
+      "state": "published",
+      "indexed_file_ids": [
+        "fixture.md",
+        "fixture.txt"
+      ],
+      "document_revisions": {
+        "doc_0136f8b65238427f910855161a135511": "rev_766fdc8097da4b99aa1c671d7afe2f41",
+        "doc_82972d6d1d464f8bb6fc84fb375b4177": "rev_62a02814681a42708b44d429e0ac5e46"
+      },
+      "keyword_profile": "zh-bm25-context-v2",
+      "keyword_index_ref": "94d59a994ff6942795617cd6d7dd94ff4f0fc5459ae161e5a126078fa655ba84",
+      "embedding_profile": null,
+      "vector_index": "absent",
+      "vector_index_ref": null,
+      "embedding_fingerprint": null,
+      "created_at": "2026-12-06T22:45:51.822197Z"
+    }
+  },
+  "full": {
+    "added": [
+      "fixture.docx",
+      "fixture.pdf",
+      "fixture.xlsx"
+    ],
+    "job": {
+      "job_id": "job_65d247c0b58244e98c3fdc1cd88b8bac",
+      "kind": "import",
+      "state": "succeeded",
+      "progress": 1.0,
+      "revision": 2,
+      "idempotency_key": "prev_0fd0bbf7ad0046deb1cc1f1af5e278dd:61d6149f1eead0948040b3fa55f92f006cefd5ae08cedc7b3d4dfc091c8b4bca",
+      "lease_until": null,
+      "worker_id": null,
+      "result_version_id": "ver_3c813e3ecea746bb866bf0271e08ed19",
+      "diagnostics": [],
+      "error_code": null,
+      "created_at": "2026-12-06T22:45:53.522000Z"
+    },
+    "snapshot": {
+      "version_id": "ver_3c813e3ecea746bb866bf0271e08ed19",
+      "kb_id": "kb_a67ea10e56a9460bb3ddf8bb80d89fcf",
+      "parent_version_id": "ver_12146f5db84c459796f8b725ee25a0bd",
+      "state": "published",
+      "indexed_file_ids": [
+        "fixture.docx",
+        "fixture.md",
+        "fixture.pdf",
+        "fixture.txt",
+        "fixture.xlsx"
+      ],
+      "document_revisions": {
+        "doc_0136f8b65238427f910855161a135511": "rev_766fdc8097da4b99aa1c671d7afe2f41",
+        "doc_6de6fe71f0cc49e28ec8d48135be1941": "rev_6c2ecb0ca55b46e587d5e6330ca84ec7",
+        "doc_82972d6d1d464f8bb6fc84fb375b4177": "rev_62a02814681a42708b44d429e0ac5e46",
+        "doc_8b19bdff2f484790905061dd8159468b": "rev_6a85fa60a3cd4df5bd2957cd00f759c9",
+        "doc_b1b55edc724345f88f80c2d38831434e": "rev_f06841dcccdc40f79c31c3aa587e9662"
+      },
+      "keyword_profile": "zh-bm25-context-v2",
+      "keyword_index_ref": "b24d4788b6a70acc663f459afac59ff807e2b9f9a782f2413a51976e1dc0f2a7",
+      "embedding_profile": null,
+      "vector_index": "absent",
+      "vector_index_ref": null,
+      "embedding_fingerprint": null,
+      "created_at": "2026-12-06T22:45:54.881271Z"
+    }
+  },
+  "indexed_formats": {
+    "fixture.md": {
+      "text": "**orchidmarkdown**",
+      "locator": {
+        "kind": "markdown_lines",
+        "start_line": 1,
+        "end_line": 1,
+        "page": null,
+        "sheet": null,
+        "cell_range": null,
+        "paragraph": null,
+        "heading": null
+      }
+    },
+    "fixture.txt": {
+      "text": "# cobalttxt\n第二行",
+      "locator": {
+        "kind": "text_lines",
+        "start_line": 1,
+        "end_line": 2,
+        "page": null,
+        "sheet": null,
+        "cell_range": null,
+        "paragraph": null,
+        "heading": null
+      }
+    },
+    "fixture.docx": {
+      "text": "mapleword",
+      "locator": {
+        "kind": "word_paragraph",
+        "start_line": null,
+        "end_line": null,
+        "page": null,
+        "sheet": null,
+        "cell_range": null,
+        "paragraph": 0,
+        "heading": null
+      }
+    },
+    "fixture.xlsx": {
+      "text": "key\tsilversheet",
+      "locator": {
+        "kind": "excel_range",
+        "start_line": null,
+        "end_line": null,
+        "page": null,
+        "sheet": "Fixture",
+        "cell_range": "A1:B1",
+        "paragraph": null,
+        "heading": null
+      }
+    },
+    "fixture.pdf": {
+      "text": "vermilionpdf",
+      "locator": {
+        "kind": "pdf_page",
+        "start_line": null,
+        "end_line": null,
+        "page": 2,
+        "sheet": null,
+        "cell_range": null,
+        "paragraph": null,
+        "heading": null
+      }
+    }
+  }
+}
