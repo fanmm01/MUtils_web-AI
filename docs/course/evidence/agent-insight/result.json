@@ -1,12 +1,12 @@
 {
   "host": "http://127.0.0.1:28582",
   "api": "http://127.0.0.1:28581",
-  "browser": "158.0.4370.61",
+  "browser": "159.0.4402.55",
   "turns": [
     {
       "question": "安装 Agent Insight 服务端的环境要求是什么？",
-      "session": "session_ef9b0527b6864f3881370b5c9e18a2fd",
-      "answer": "answer_b78dcb0a0bb84e4eafcb3aacedfc7bfd",
+      "session": "session_d56bcf401a7944638dd9e68e2d8955ac",
+      "answer": "answer_d1c3fcb64a26446a9f4b740334231dbb",
       "status": "completed",
       "text": "Node.js `>= 20.0.0`，且 3000 端口未被占用。\n",
       "refusal": null,
@@ -21,7 +21,7 @@
       ],
       "citations": [
         {
-          "revision": "rev_86597c0a4f77411dada40b86194100ee",
+          "revision": "rev_d4dde53c8b2f4782a93d1492338cdf4d",
           "locator": {
             "kind": "markdown_lines",
             "start_line": 46,
@@ -38,8 +38,8 @@
     },
     {
       "question": "它的默认端口是多少？",
-      "session": "session_ef9b0527b6864f3881370b5c9e18a2fd",
-      "answer": "answer_a7b4c55483d146be9df7f4614a3a2a35",
+      "session": "session_d56bcf401a7944638dd9e68e2d8955ac",
+      "answer": "answer_e2ec79b84b154e8d8f8f57ef49eae0f7",
       "status": "completed",
       "text": "平台服务管理命令包括：`npx agent-insight install`（一键安装平台及所有组件）、`start`（启动服务，默认 3000 端口）、`start --port <端口>`（指定端口启动）、`stop --port <端口>`（停止指定端口的服务）、`restart`（重启服务）、`status`（查看服务运行状态）、`logs`（查看服务日志）。\n",
       "refusal": null,
@@ -54,7 +54,7 @@
       ],
       "citations": [
         {
-          "revision": "rev_86597c0a4f77411dada40b86194100ee",
+          "revision": "rev_d4dde53c8b2f4782a93d1492338cdf4d",
           "locator": {
             "kind": "markdown_lines",
             "start_line": 50,
@@ -71,8 +71,8 @@
     },
     {
       "question": "月球基地明天的午餐配额是多少？",
-      "session": "session_ef9b0527b6864f3881370b5c9e18a2fd",
-      "answer": "answer_e25fa6120ea549898daee93214de91f2",
+      "session": "session_d56bcf401a7944638dd9e68e2d8955ac",
+      "answer": "answer_0d287740d26941a7b23ccc04d17cec2b",
       "status": "refused",
       "text": "",
       "refusal": "no_evidence",
@@ -86,31 +86,11 @@
       "citations": []
     }
   ],
-  "reader": "http://127.0.0.1:28581/v1/answers/answer_b78dcb0a0bb84e4eafcb3aacedfc7bfd/citations/6357008ad548fbc1a564f03266450d0d3d4c04141fba70aed377a8a3ea2c32ca/document#citation",
+  "reader": "http://127.0.0.1:28581/v1/answers/answer_d1c3fcb64a26446a9f4b740334231dbb/citations/59362bb60860af703f1613e06ea45346de33a35862349a5eca90257853bb2017/document#citation",
   "issues": [
     {
-      "issue_id": "issue_cef13f8e44014cc49fe0737d643dddd4",
-      "answer_id": "answer_b78dcb0a0bb84e4eafcb3aacedfc7bfd",
-      "question": "安装 Agent Insight 服务端的环境要求是什么？",
-      "status": "open",
-      "linked_version_id": null,
-      "linked_revision_id": null,
-      "revision": 0,
-      "source": "user_dislike",
-      "feedback_id": "feedback_8623576ef5224c1294aea03923879d90",
-      "reason": "",
-      "supplement_verified": false,
-      "assigned_principal_id": null,
-      "resolution_note": "",
-      "resolved_by": null,
-      "resolved_at": null,
-      "retest_answer_id": null,
-      "retest_requested_at": null,
-      "created_at": "2026-12-06T22:47:25.924343Z"
-    },
-    {
-      "issue_id": "issue_f9099e94d3e5415fb3c8d4c8f4492d2f",
-      "answer_id": "answer_e25fa6120ea549898daee93214de91f2",
+      "issue_id": "issue_b395f202c9d845d5b22df30082add468",
+      "answer_id": "answer_0d287740d26941a7b23ccc04d17cec2b",
       "question": "月球基地明天的午餐配额是多少？",
       "status": "open",
       "linked_version_id": null,
@@ -126,7 +106,27 @@
       "resolved_at": null,
       "retest_answer_id": null,
       "retest_requested_at": null,
-      "created_at": "2026-12-06T22:47:30.942000Z"
+      "created_at": "2026-12-21T03:39:24.295000Z"
+    },
+    {
+      "issue_id": "issue_f2d57dab9b1347d4975ee8c524b6952e",
+      "answer_id": "answer_d1c3fcb64a26446a9f4b740334231dbb",
+      "question": "安装 Agent Insight 服务端的环境要求是什么？",
+      "status": "open",
+      "linked_version_id": null,
+      "linked_revision_id": null,
+      "revision": 0,
+      "source": "user_dislike",
+      "feedback_id": "feedback_7f5b4689237042f0bf57a71f63833968",
+      "reason": "",
+      "supplement_verified": false,
+      "assigned_principal_id": null,
+      "resolution_note": "",
+      "resolved_by": null,
+      "resolved_at": null,
+      "retest_answer_id": null,
+      "retest_requested_at": null,
+      "created_at": "2026-12-21T03:39:22.062336Z"
     }
   ],
   "navigation": "http://127.0.0.1:28582/dataset",

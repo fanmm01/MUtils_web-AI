@@ -94,6 +94,11 @@ from .prompts import (
 )
 from .selection_retrieval import SelectedRetrieval
 
+_ANAPHORA = re.compile(
+    r"它|他|她|其|该|此|这|那|前者|后者|刚才|上述|上面|前面|上一步|最开始|第一次|同上|同样"
+)
+_EXPLICIT_SUBJECT_QUESTION = re.compile(r"[\w\u4e00-\u9fff]{2,}的[\w\u4e00-\u9fff]{2,}")
+
 
 def _effective_retrieval_query(question: str, retrieval_query: str | None) -> str:
     """The text actually searched; a blank rewrite is a validation error."""
@@ -208,6 +213,8 @@ class QAService:
         if kind == "standalone" and query == "":
             return question
         if kind == "needs_clarification" and query == "":
+            if not _ANAPHORA.search(trimmed) and _EXPLICIT_SUBJECT_QUESTION.search(trimmed):
+                return question
             return None
         if kind == "resolved" and isinstance(query, str):
             query = query.strip()

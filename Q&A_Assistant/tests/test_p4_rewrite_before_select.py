@@ -199,3 +199,30 @@ async def test_echoed_pronoun_recovers_named_subject_or_requests_clarification(
     )
 
     assert rewritten == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("月球基地明天的午餐配额是多少？", "月球基地明天的午餐配额是多少？"),
+        ("它的默认端口是多少？", None),
+        ("这两个对象中，它是什么编号？", None),
+        ("几点关门？", None),
+    ],
+)
+async def test_needs_clarification_guard_preserves_anaphora_and_passes_standalone(
+    question: str,
+    expected: str | None,
+) -> None:
+    binding = _binding()
+    service = _service(Rewriter('{"kind":"needs_clarification","query":""}'), binding)
+
+    rewritten = await service.rewrite_question(
+        question,
+        [{"question": "安装 Agent Insight 服务端的环境要求是什么？"}],
+        binding,
+        _generation(binding, question),
+    )
+
+    assert rewritten == expected
