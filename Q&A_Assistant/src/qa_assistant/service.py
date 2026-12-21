@@ -191,10 +191,12 @@ class QAService:
         kind, query = response["kind"], response["query"]
         # Some small models report success while echoing the unresolved pronoun.
         # Recover only the uniquely named subject of the most recent question.
-        if re.match(r"^它的", question) and (
-            (kind == "resolved" and query == question) or (kind == "standalone" and query == "")
+        trimmed = question.strip()
+        if re.match(r"^它的", trimmed) and (
+            (kind == "resolved" and isinstance(query, str) and query.strip() == trimmed)
+            or (kind == "standalone" and query == "")
         ):
-            previous = history[-1]["question"] if history else ""
+            previous = (history[-1]["question"] if history else "").strip()
             named = re.fullmatch(
                 r"(?:安装|部署|使用|启动|运行|配置)?\s*"
                 r"([A-Za-z][\w.-]*(?: +[A-Z][A-Za-z0-9_.-]*)*"
@@ -202,7 +204,7 @@ class QAService:
                 r"[^，,、和或与及；;？?]{1,40}[？?]?", previous,
                 flags=re.ASCII,
             )
-            return named[1].strip() + question[1:] if named else None
+            return named[1].strip() + trimmed[1:] if named else None
         if kind == "standalone" and query == "":
             return question
         if kind == "needs_clarification" and query == "":
@@ -694,7 +696,10 @@ class QAService:
             chosen: list[int] = []
             proven_quotes: dict[int, list[str]] = {}
             selection_issues: list[ValidationIssue] = []
-            excerpt = faq_evidence(question, sources) or default_port_evidence(question, sources)
+            excerpt = (
+                None if calculation_type
+                else faq_evidence(question, sources) or default_port_evidence(question, sources)
+            )
             excerpt_check = None
             if excerpt is not None:
                 excerpt_check = await self._evidence_guard.validate_organized(

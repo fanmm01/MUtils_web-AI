@@ -31,9 +31,19 @@ def stop(process):
         return
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
-    else:
+        process.wait(timeout=30)
+        return
+    try:
         os.killpg(process.pid, signal.SIGTERM)
-    process.wait(timeout=30)
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=30)
+    except ProcessLookupError:
+        pass
 
 
 def start(stack, name, command, cwd, env):
@@ -90,9 +100,13 @@ def main():
     key = secrets.token_hex(24)
     qa_env = {
         **os.environ, "PYTHONUTF8": "1", "NO_PROXY": "127.0.0.1,localhost",
+        "QA_MODE": "operational",
         "QA_ALLOWED_ORIGINS": f"{HOST_URL},{ADMIN_URL}",
         "QA_EXTERNAL_MODEL_ENDPOINT": MODEL_API, "QA_EXTERNAL_MODEL_TAG": "course-qwen",
-        "QA_EXTERNAL_MODEL_API_KEY": key, "QA_RUNTIME_TARGETS": "[]", "QA_RUNTIME_ENDPOINTS": "{}",
+        "QA_EXTERNAL_MODEL_API_KEY": key,
+        "QA_EXTERNAL_PROVIDERS": "[]",
+        "QA_ENABLE_QUERY_REWRITE": "true",
+        "QA_RUNTIME_TARGETS": "[]", "QA_RUNTIME_ENDPOINTS": "{}",
         "QA_CHUNK_TARGET_TOKENS": "180", "QA_CHUNK_OVERLAP_TOKENS": "24",
         "QA_RETRIEVAL_MODE": "keyword", "QA_VECTOR_DIMENSION": "",
     }

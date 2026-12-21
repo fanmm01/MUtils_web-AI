@@ -3,10 +3,12 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from qa_client.client import Client, QAError
 from qa_client.files import upload_directory
@@ -36,8 +38,28 @@ def install_widget(host: Path) -> None:
         subprocess.run([*apply, "--check", patch], check=True)
         subprocess.run([*apply, patch], check=True)
     dest = host / "public/mutils-qa/qa-widget.iife.js"
-    dest.parent.mkdir(exist_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(bundle, dest)
+
+
+def _validate_api_url(raw: str) -> str:
+    value = raw.strip()
+    url = urlsplit(value)
+    try:
+        _ = url.port
+    except ValueError as exc:
+        raise SystemExit(f"--api 端口无效：{raw}") from exc
+    if (
+        url.scheme not in {"http", "https"}
+        or not url.hostname
+        or url.username is not None
+        or url.password is not None
+        or url.query
+        or url.fragment
+        or re.search(r"[\s\\]", value)
+    ):
+        raise SystemExit(f"--api 必须是不含凭证、查询参数或片段的 HTTP/HTTPS 地址：{raw}")
+    return value.rstrip("/")
 
 
 def configure_profile(client: Client, model: str) -> str:
@@ -119,8 +141,9 @@ def main() -> None:
     group.add_argument("--profile", help="直接使用已有的推理配置，包括本地 Ollama 配置")
     args = parser.parse_args()
     host = args.host.resolve(strict=True)
+    api = _validate_api_url(args.api)
     install_widget(host)
-    client = Client(args.api)
+    client = Client(api)
     try:
         profile = args.profile or configure_profile(client, args.model)
         policy = client.get_profile(profile)["policy_default"]
@@ -128,7 +151,7 @@ def main() -> None:
     finally:
         client.close()
     print(json.dumps({
-        "NEXT_PUBLIC_QA_API_BASE": args.api.rstrip("/"),
+        "NEXT_PUBLIC_QA_API_BASE": api,
         "NEXT_PUBLIC_QA_KB_ID": kb["kb_id"],
         "NEXT_PUBLIC_QA_PROFILE": profile,
         "NEXT_PUBLIC_QA_POLICY": policy,
