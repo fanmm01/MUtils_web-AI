@@ -153,3 +153,49 @@ def test_rewrite_happens_before_selection_in_the_service_api() -> None:
     assert "binding" in parameters
     assert "generation" in parameters
     assert "scope" not in parameters
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw_output", "question", "history", "expected"),
+    [
+        (
+            '{"kind":"resolved","query":"它的默认端口是多少？"}',
+            " 它的默认端口是多少？ ",
+            [{"question": " 安装 Agent Insight 服务端的环境要求是什么？ "}],
+            "Agent Insight 服务端的默认端口是多少？",
+        ),
+        (
+            '{"kind":"standalone","query":""}',
+            "它的默认端口是多少？",
+            [{"question": "部署 Alpha 服务的步骤是什么？"}],
+            "Alpha 服务的默认端口是多少？",
+        ),
+        (
+            '{"kind":"standalone","query":""}',
+            "它的默认端口是多少？",
+            [{"question": "这个系统的默认配置是什么？"}],
+            None,
+        ),
+        (
+            '{"kind":"resolved","query":"它的默认端口是多少？"}',
+            "它的默认端口是多少？",
+            [],
+            None,
+        ),
+    ],
+)
+async def test_echoed_pronoun_recovers_named_subject_or_requests_clarification(
+    raw_output: str,
+    question: str,
+    history: list[dict[str, str]],
+    expected: str | None,
+) -> None:
+    binding = _binding()
+    service = _service(Rewriter(raw_output), binding)
+
+    rewritten = await service.rewrite_question(
+        question, history, binding, _generation(binding, question)
+    )
+
+    assert rewritten == expected

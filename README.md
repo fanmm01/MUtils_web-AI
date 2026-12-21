@@ -144,7 +144,7 @@ npm run test:e2e     # 真实 Edge + 临时 qa-api/qa-worker；同一时刻只�
 
 ## 后续阶段
 
-P3 按 [P2 复核与 P3 分工](docs/P2阶段复核与P3分工计划.md) 先执行短 Contract Gate，再由 A1 模型运行平台与 A2 向量/问答核心并行实现，后端验收后 B 接入模型页和 Widget；P4 负责质量与分发/反馈验收，P5 才是可选桌面/平台集成。Agent Insight 实际集成延期，完成前不宣称课程八项全部达标。
+P3 按 [P2 复核与 P3 分工](docs/P2阶段复核与P3分工计划.md) 先执行短 Contract Gate，再由 A1 模型运行平台与 A2 向量/问答核心并行实现，后端验收后 B 接入模型页和 Widget；P4 负责质量与分发/反馈验收，P5 才是可选桌面/平台集成。Agent Insight 工作区集成提供独立的启动脚本、宿主补丁和浏览器验收用例。[接入说明](integrations/agent-insight/README.md)
 
 ## 导入个人资料
 

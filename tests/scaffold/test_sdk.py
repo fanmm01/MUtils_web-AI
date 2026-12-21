@@ -16,6 +16,15 @@ def _client(handler) -> Client:
     return Client("http://127.0.0.1:8000", transport=httpx.MockTransport(handler))
 
 
+def test_profile_without_revision_requests_current_revision() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=dict(request.url.params))
+
+    with _client(handler) as client:
+        assert client.get_profile("demo") == {}
+        assert client.get_profile("demo", "r2") == {"revision": "r2"}
+
+
 def test_error_envelope_becomes_qa_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

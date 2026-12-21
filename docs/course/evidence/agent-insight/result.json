@@ -1,0 +1,134 @@
+{
+  "host": "http://127.0.0.1:28582",
+  "api": "http://127.0.0.1:28581",
+  "browser": "158.0.4370.61",
+  "turns": [
+    {
+      "question": "安装 Agent Insight 服务端的环境要求是什么？",
+      "session": "session_ef9b0527b6864f3881370b5c9e18a2fd",
+      "answer": "answer_b78dcb0a0bb84e4eafcb3aacedfc7bfd",
+      "status": "completed",
+      "text": "Node.js `>= 20.0.0`，且 3000 端口未被占用。\n",
+      "refusal": null,
+      "events": [
+        "answer.accepted",
+        "inference.bound",
+        "selection.resolved",
+        "retrieval.completed",
+        "citation.ready",
+        "answer.delta",
+        "answer.completed"
+      ],
+      "citations": [
+        {
+          "revision": "rev_86597c0a4f77411dada40b86194100ee",
+          "locator": {
+            "kind": "markdown_lines",
+            "start_line": 46,
+            "end_line": 46,
+            "page": null,
+            "sheet": null,
+            "cell_range": null,
+            "paragraph": null,
+            "heading": "Q8. 安装 Agent Insight 服务端的环境要求是什么？"
+          },
+          "quote": "Node.js `>= 20.0.0`，且 3000 端口未被占用。"
+        }
+      ]
+    },
+    {
+      "question": "它的默认端口是多少？",
+      "session": "session_ef9b0527b6864f3881370b5c9e18a2fd",
+      "answer": "answer_a7b4c55483d146be9df7f4614a3a2a35",
+      "status": "completed",
+      "text": "平台服务管理命令包括：`npx agent-insight install`（一键安装平台及所有组件）、`start`（启动服务，默认 3000 端口）、`start --port <端口>`（指定端口启动）、`stop --port <端口>`（停止指定端口的服务）、`restart`（重启服务）、`status`（查看服务运行状态）、`logs`（查看服务日志）。\n",
+      "refusal": null,
+      "events": [
+        "answer.accepted",
+        "inference.bound",
+        "selection.resolved",
+        "retrieval.completed",
+        "citation.ready",
+        "answer.delta",
+        "answer.completed"
+      ],
+      "citations": [
+        {
+          "revision": "rev_86597c0a4f77411dada40b86194100ee",
+          "locator": {
+            "kind": "markdown_lines",
+            "start_line": 50,
+            "end_line": 50,
+            "page": null,
+            "sheet": null,
+            "cell_range": null,
+            "paragraph": null,
+            "heading": "Q9. 用 npm 快速部署 Agent Insight 的命令是什么？有哪些平台服务管理命令？"
+          },
+          "quote": "一键安装命令是 `npx agent-insight install`。平台服务管理命令包括：`npx agent-insight install`（一键安装平台及所有组件）、`start`（启动服务，默认 3000 端口）、`start --port <端口>`（指定端口启动）、`stop --port <端口>`（停止指定端口的服务）、`restart`（重启服务）、`status`（查看服务运行状态）、`logs`（查看服务日志）。"
+        }
+      ]
+    },
+    {
+      "question": "月球基地明天的午餐配额是多少？",
+      "session": "session_ef9b0527b6864f3881370b5c9e18a2fd",
+      "answer": "answer_e25fa6120ea549898daee93214de91f2",
+      "status": "refused",
+      "text": "",
+      "refusal": "no_evidence",
+      "events": [
+        "answer.accepted",
+        "inference.bound",
+        "selection.resolved",
+        "retrieval.completed",
+        "answer.refused"
+      ],
+      "citations": []
+    }
+  ],
+  "reader": "http://127.0.0.1:28581/v1/answers/answer_b78dcb0a0bb84e4eafcb3aacedfc7bfd/citations/6357008ad548fbc1a564f03266450d0d3d4c04141fba70aed377a8a3ea2c32ca/document#citation",
+  "issues": [
+    {
+      "issue_id": "issue_cef13f8e44014cc49fe0737d643dddd4",
+      "answer_id": "answer_b78dcb0a0bb84e4eafcb3aacedfc7bfd",
+      "question": "安装 Agent Insight 服务端的环境要求是什么？",
+      "status": "open",
+      "linked_version_id": null,
+      "linked_revision_id": null,
+      "revision": 0,
+      "source": "user_dislike",
+      "feedback_id": "feedback_8623576ef5224c1294aea03923879d90",
+      "reason": "",
+      "supplement_verified": false,
+      "assigned_principal_id": null,
+      "resolution_note": "",
+      "resolved_by": null,
+      "resolved_at": null,
+      "retest_answer_id": null,
+      "retest_requested_at": null,
+      "created_at": "2026-12-06T22:47:25.924343Z"
+    },
+    {
+      "issue_id": "issue_f9099e94d3e5415fb3c8d4c8f4492d2f",
+      "answer_id": "answer_e25fa6120ea549898daee93214de91f2",
+      "question": "月球基地明天的午餐配额是多少？",
+      "status": "open",
+      "linked_version_id": null,
+      "linked_revision_id": null,
+      "revision": 0,
+      "source": "refused_answer",
+      "feedback_id": null,
+      "reason": "no_evidence",
+      "supplement_verified": false,
+      "assigned_principal_id": null,
+      "resolution_note": "",
+      "resolved_by": null,
+      "resolved_at": null,
+      "retest_answer_id": null,
+      "retest_requested_at": null,
+      "created_at": "2026-12-06T22:47:30.942000Z"
+    }
+  ],
+  "navigation": "http://127.0.0.1:28582/dataset",
+  "passed": true
+}

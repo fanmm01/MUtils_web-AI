@@ -548,3 +548,30 @@ def test_parser_preserves_valid_invalid_valid_and_damaged_tail():
     rows, _ = parse_points(raw)
     assert [row.text for row in rows if not isinstance(row, ParseIssue)] == ["first", "last"]
     assert sum(isinstance(row, ParseIssue) for row in rows) == 2
+
+
+@pytest.mark.asyncio
+async def test_matching_faq_excerpt_skips_generator_and_emits_verified_sequence():
+    heading = "Q12. 如何领取门票？"
+    body = "请在服务台出示预约码。"
+    service, call, hit, generator, _ = fixture(
+        {}, text=body, question="如何领取门票？"
+    )
+    locator = Locator(
+        kind=LocatorKind.MARKDOWN_LINES, heading=heading, start_line=4, end_line=4
+    )
+    service._evidence_reader.chunk = service._evidence_reader.chunk.model_copy(
+        update={"locator": locator}
+    )
+    hit = hit.model_copy(update={"locator": locator})
+    events = [event async for event in service._answer_call(call, selected_hits=(hit,))]
+    validate_answer_event_sequence_v2(events, require_terminal=True)
+    names = [event.event for event in events]
+    assert names.index("citation.ready") < names.index("answer.delta")
+    assert names.index("answer.delta") < names.index("answer.completed")
+    assert generator.calls == []
+    final = events[-1].data.answer
+    assert final.text == body + "\n"
+    selected = [source for source in final.source_evidence if source.selected]
+    assert len(selected) == 1
+    assert selected[0].selection_reason == "verbatim_answer"
