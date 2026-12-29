@@ -406,16 +406,58 @@ def set_cell_margins(cell, top: int = 55, bottom: int = 55, left: int = 90, righ
 
 
 def set_table_three_line_borders(table) -> None:
-    table._tbl.tblPr.append(
+    # Deprecated direct append helper kept for compatibility; see _apply_table_pr.
+    pass
+
+
+def _apply_table_pr(table, col_widths_cm: list[float], *, three_line: bool) -> list[int]:
+    """Write ECMA-376 canonical <w:tblPr> child order + exact <w:tblGrid> and <w:tcW>.
+
+    Word, WPS GUI, WPS COM, and LibreOffice all honor fixed column widths identically
+    only when tblW, jc, tblBorders, tblLayout=fixed, tblLook, and tblGrid are present
+    in canonical schema order.
+    """
+    col_dxa = [int(round(w_cm * 566.929133858)) for w_cm in col_widths_cm]
+    tbl = table._tbl
+    tblPr = tbl.tblPr
+    for child in list(tblPr):
+        tblPr.remove(child)
+    tblPr.append(parse_xml(f'<w:tblW {nsdecls("w")} w:w="{sum(col_dxa)}" w:type="dxa"/>'))
+    tblPr.append(parse_xml(f'<w:jc {nsdecls("w")} w:val="center"/>'))
+    if three_line:
+        tblPr.append(
+            parse_xml(
+                f'<w:tblBorders {nsdecls("w")}>'
+                f'<w:top w:val="single" w:sz="10" w:space="0" w:color="{HEX_NAVY}"/>'
+                f'<w:bottom w:val="single" w:sz="10" w:space="0" w:color="{HEX_NAVY}"/>'
+                f'<w:insideH w:val="single" w:sz="4" w:space="0" w:color="{HEX_BORDER}"/>'
+                f'<w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/>'
+                f'</w:tblBorders>'
+            )
+        )
+    tblPr.append(parse_xml(f'<w:tblLayout {nsdecls("w")} w:type="fixed"/>'))
+    tblPr.append(
         parse_xml(
-            f'<w:tblBorders {nsdecls("w")}>'
-            f'<w:top w:val="single" w:sz="10" w:space="0" w:color="{HEX_NAVY}"/>'
-            f'<w:bottom w:val="single" w:sz="10" w:space="0" w:color="{HEX_NAVY}"/>'
-            f'<w:insideH w:val="single" w:sz="4" w:space="0" w:color="{HEX_BORDER}"/>'
-            f'<w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/>'
-            f'</w:tblBorders>'
+            f'<w:tblLook {nsdecls("w")} w:val="04A0" w:firstRow="1" w:lastRow="0" '
+            f'w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>'
         )
     )
+    old_grid = tbl.find(qn("w:tblGrid"))
+    if old_grid is not None:
+        tbl.remove(old_grid)
+    new_grid = OxmlElement("w:tblGrid")
+    for w_dxa in col_dxa:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(w_dxa))
+        new_grid.append(gc)
+    tblPr.addnext(new_grid)
+    return col_dxa
+
+
+def _disable_grid_snap(paragraph) -> None:
+    pPr = paragraph._p.get_or_add_pPr()
+    if pPr.find(qn("w:snapToGrid")) is None:
+        pPr.append(parse_xml(f'<w:snapToGrid {nsdecls("w")} w:val="0"/>'))
 
 
 def add_page_number_field(paragraph) -> None:
@@ -429,13 +471,14 @@ def add_page_number_field(paragraph) -> None:
     set_run_font(r3, size_pt=9.5, east_asia="宋体", color=RGB_MUTED)
 
 
-def add_body_p(doc: Document, segments: list[tuple[str, bool]], indent: bool = True, space_after: float = 1.8) -> None:
+def add_body_p(doc: Document, segments: list[tuple[str, bool]], indent: bool = True, space_after: float = 1.6) -> None:
     p = doc.add_paragraph()
+    _disable_grid_snap(p)
     p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     pf = p.paragraph_format
     pf.space_before = Pt(0)
     pf.space_after = Pt(space_after)
-    pf.line_spacing = Pt(16.1)
+    pf.line_spacing = Pt(15.7)
     if indent:
         pf.first_line_indent = Pt(24)
     for text, is_bold in segments:
@@ -443,15 +486,16 @@ def add_body_p(doc: Document, segments: list[tuple[str, bool]], indent: bool = T
         set_run_font(r, size_pt=12.0, east_asia="宋体", ascii_font="Times New Roman", bold=is_bold, color=RGB_TEXT)
 
 
-def add_bullet_p(doc: Document, lead: str, body: str, space_after: float = 1.5) -> None:
+def add_bullet_p(doc: Document, lead: str, body: str, space_after: float = 1.4) -> None:
     p = doc.add_paragraph()
+    _disable_grid_snap(p)
     p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     pf = p.paragraph_format
     pf.left_indent = Pt(16)
     pf.first_line_indent = Pt(-12)
     pf.space_before = Pt(0)
     pf.space_after = Pt(space_after)
-    pf.line_spacing = Pt(16.1)
+    pf.line_spacing = Pt(15.7)
     r_dot = p.add_run("▪ ")
     set_run_font(r_dot, size_pt=10.5, east_asia="微软雅黑", color=RGB_BLUE, bold=True)
     r_lead = p.add_run(lead.replace("`", ""))
@@ -462,11 +506,12 @@ def add_bullet_p(doc: Document, lead: str, body: str, space_after: float = 1.5) 
 
 def add_h1(doc: Document, text: str) -> None:
     p = doc.add_paragraph()
+    _disable_grid_snap(p)
     pf = p.paragraph_format
-    pf.space_before = Pt(5.5)
-    pf.space_after = Pt(2.5)
+    pf.space_before = Pt(5.0)
+    pf.space_after = Pt(2.2)
     pf.keep_with_next = True
-    pf.line_spacing = Pt(17.5)
+    pf.line_spacing = Pt(17.0)
     r = p.add_run(text)
     set_run_font(r, size_pt=14.0, east_asia="黑体", ascii_font="Arial", bold=True, color=RGB_NAVY)
     add_p_bottom_border(p, HEX_NAVY, sz="8")
@@ -474,17 +519,19 @@ def add_h1(doc: Document, text: str) -> None:
 
 def add_h2(doc: Document, text: str) -> None:
     p = doc.add_paragraph()
+    _disable_grid_snap(p)
     pf = p.paragraph_format
-    pf.space_before = Pt(3.5)
-    pf.space_after = Pt(1.5)
+    pf.space_before = Pt(3.2)
+    pf.space_after = Pt(1.4)
     pf.keep_with_next = True
-    pf.line_spacing = Pt(16.5)
+    pf.line_spacing = Pt(16.2)
     r = p.add_run(text)
     set_run_font(r, size_pt=12.5, east_asia="黑体", ascii_font="Arial", bold=True, color=RGB_BLUE)
 
 
 def add_figure(doc: Document, img_path: Path, caption: str, width_cm: float = 16.0) -> None:
     p_img = doc.add_paragraph()
+    _disable_grid_snap(p_img)
     p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_img.paragraph_format.space_before = Pt(2.0)
     p_img.paragraph_format.space_after = Pt(1.5)
@@ -492,10 +539,11 @@ def add_figure(doc: Document, img_path: Path, caption: str, width_cm: float = 16
     p_img.add_run().add_picture(str(img_path), width=Cm(width_cm))
 
     p_cap = doc.add_paragraph()
+    _disable_grid_snap(p_cap)
     p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_cap.paragraph_format.space_before = Pt(0)
-    p_cap.paragraph_format.space_after = Pt(2.5)
-    p_cap.paragraph_format.line_spacing = Pt(13.0)
+    p_cap.paragraph_format.space_after = Pt(2.2)
+    p_cap.paragraph_format.line_spacing = Pt(12.8)
     r = p_cap.add_run(caption)
     set_run_font(r, size_pt=9.5, east_asia="黑体", ascii_font="Times New Roman", color=RGB_MUTED)
 
@@ -515,34 +563,14 @@ def add_table(
     tbl = doc.add_table(rows=1 + len(rows), cols=len(headers))
     tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     tbl.autofit = False
-    set_table_three_line_borders(tbl)
-
-    # Write explicit OOXML tblW / tblLayout=fixed / tblGrid / tcW so Word, WPS,
-    # and LibreOffice all honor identical column widths (WPS ignores tcW alone).
-    col_dxa = [int(round(w_cm * 566.929133858)) for w_cm in col_widths_cm]
-    tblPr = tbl._tbl.tblPr
-    for tag in ("w:tblW", "w:tblLayout"):
-        old = tblPr.find(qn(tag))
-        if old is not None:
-            tblPr.remove(old)
-    tblPr.append(parse_xml(f'<w:tblW {nsdecls("w")} w:w="{sum(col_dxa)}" w:type="dxa"/>'))
-    tblPr.append(parse_xml(f'<w:tblLayout {nsdecls("w")} w:type="fixed"/>'))
-    old_grid = tbl._tbl.find(qn("w:tblGrid"))
-    if old_grid is not None:
-        tbl._tbl.remove(old_grid)
-    new_grid = OxmlElement("w:tblGrid")
-    for w_dxa in col_dxa:
-        gc = OxmlElement("w:gridCol")
-        gc.set(qn("w:w"), str(w_dxa))
-        new_grid.append(gc)
-    tblPr.addnext(new_grid)
+    col_dxa = _apply_table_pr(tbl, col_widths_cm, three_line=True)
 
     def _set_tc_w(cell, w_dxa: int) -> None:
         tcPr = cell._tc.get_or_add_tcPr()
         old_w = tcPr.find(qn("w:tcW"))
         if old_w is not None:
             tcPr.remove(old_w)
-        tcPr.append(parse_xml(f'<w:tcW {nsdecls("w")} w:w="{w_dxa}" w:type="dxa"/>'))
+        tcPr.insert(0, parse_xml(f'<w:tcW {nsdecls("w")} w:w="{w_dxa}" w:type="dxa"/>'))
 
     hdr_row = tbl.rows[0]
     trPr = hdr_row._tr.get_or_add_trPr()
@@ -770,25 +798,32 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
     for sec in doc.sections:
         sec.page_width = Cm(21.0)
         sec.page_height = Cm(29.7)
-        sec.top_margin = Cm(1.42)
-        sec.bottom_margin = Cm(1.42)
+        sec.top_margin = Cm(1.40)
+        sec.bottom_margin = Cm(1.40)
         sec.left_margin = Cm(1.90)
         sec.right_margin = Cm(1.90)
-        sec.header_distance = Cm(0.82)
-        sec.footer_distance = Cm(0.82)
+        sec.header_distance = Cm(0.80)
+        sec.footer_distance = Cm(0.80)
+        # Remove 18pt w:docGrid so Chinese WPS GUI does not snap 15.7pt lines to 18pt grid.
+        doc_grid = sec._sectPr.find(qn("w:docGrid"))
+        if doc_grid is not None:
+            sec._sectPr.remove(doc_grid)
 
         hdr = sec.header.paragraphs[0]
+        _disable_grid_snap(hdr)
         hdr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         r_hdr = hdr.add_run("开源社区实践作业 · 任务三：基于知识库的可嵌入问答小助手")
         set_run_font(r_hdr, size_pt=9.0, east_asia="宋体", color=RGB_MUTED)
 
         ftr = sec.footer.paragraphs[0]
+        _disable_grid_snap(ftr)
         ftr.alignment = WD_ALIGN_PARAGRAPH.CENTER
         add_page_number_field(ftr)
 
     normal_style = doc.styles["Normal"]
     normal_style.font.size = Pt(12.0)
     normal_style.font.name = "Times New Roman"
+    normal_style._element.get_or_add_pPr().append(parse_xml(f'<w:snapToGrid {nsdecls("w")} w:val="0"/>'))
     normal_style._element.get_or_add_rPr().append(
         parse_xml(f'<w:rFonts {nsdecls("w")} w:eastAsia="宋体" w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>')
     )
@@ -812,10 +847,16 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
     # Abstract (natural, crisp, readable Chinese)
     abs_tbl = doc.add_table(rows=1, cols=1)
     abs_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    abs_tbl.autofit = False
+    abs_dxa = _apply_table_pr(abs_tbl, [16.7], three_line=False)
     c = abs_tbl.rows[0].cells[0]
-    c.width = Cm(16.7)
+    c_tcPr = c._tc.get_or_add_tcPr()
+    old_cw = c_tcPr.find(qn("w:tcW"))
+    if old_cw is not None:
+        c_tcPr.remove(old_cw)
+    c_tcPr.insert(0, parse_xml(f'<w:tcW {nsdecls("w")} w:w="{abs_dxa[0]}" w:type="dxa"/>'))
     set_cell_shading(c, HEX_LIGHT_BG)
-    set_cell_margins(c, top=70, bottom=70, left=120, right=120)
+    set_cell_margins(c, top=62, bottom=62, left=115, right=115)
     c._tc.get_or_add_tcPr().append(
         parse_xml(
             f'<w:tcBorders {nsdecls("w")}>'
@@ -825,10 +866,11 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
         )
     )
     p_abs = c.paragraphs[0]
+    _disable_grid_snap(p_abs)
     p_abs.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     p_abs.paragraph_format.space_before = Pt(0)
     p_abs.paragraph_format.space_after = Pt(0)
-    p_abs.paragraph_format.line_spacing = Pt(16.2)
+    p_abs.paragraph_format.line_spacing = Pt(15.8)
     r_ab1 = p_abs.add_run("摘要：")
     set_run_font(r_ab1, size_pt=12.0, east_asia="黑体", bold=True, color=RGB_NAVY)
     r_ab2 = p_abs.add_run(
@@ -1085,9 +1127,10 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
     # Section 5.2: Optional Small-Model Comparison (Single Figure + Short Note)
     # -----------------------------------------------------------------------
     if fig5 is not None and fig5.exists():
+        # Avoid hard pageBreakBefore (which can create page 7 if any renderer shifts
+        # 1 line onto page 6); instead bind heading + short note + Figure 5 with
+        # keep_with_next so they flow cleanly together onto the top of page 6.
         add_h2(doc, "5.2 端侧超小模型（qwen3.5:2b）对比测试")
-        doc.paragraphs[-1].paragraph_format.page_break_before = True
-        doc.paragraphs[-1].paragraph_format.space_before = Pt(0)
         add_body_p(
             doc,
             [
@@ -1097,9 +1140,10 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
                 ("0 次无效引用、0 次执行失败、余 10 道不可答题 10/10 拒答且 Holdout 中位耗时由 7.59 s 降至 6.11 s", True),
                 ("（可答题 21/25，未通过 4 题为 2 题偏题与 2 题保守仅给原文，无编造）；但脱离系统后格式波动显著，且预编号乐理经 Qwen 3.5 分词达 6,112 tokens 致 4K 窗拒收 5 题，印证服务端定位与校验对小模型尤为关键。", False),
             ],
-            space_after=2.0,
+            space_after=1.8,
         )
-        add_figure(doc, fig5, "图 5  本地端侧超小模型 qwen3.5:2b（2.7 GB）与基线 qwen3:8b（5.2 GB）全景对比汇总", width_cm=15.8)
+        doc.paragraphs[-1].paragraph_format.keep_with_next = True
+        add_figure(doc, fig5, "图 5  本地端侧超小模型 qwen3.5:2b（2.7 GB）与基线 qwen3:8b（5.2 GB）全景对比汇总", width_cm=15.2)
 
     # -----------------------------------------------------------------------
     # Section 6 & 7: Limitations, Future Work & Conclusion
