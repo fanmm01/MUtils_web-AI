@@ -517,13 +517,40 @@ def add_table(
     tbl.autofit = False
     set_table_three_line_borders(tbl)
 
+    # Write explicit OOXML tblW / tblLayout=fixed / tblGrid / tcW so Word, WPS,
+    # and LibreOffice all honor identical column widths (WPS ignores tcW alone).
+    col_dxa = [int(round(w_cm * 566.929133858)) for w_cm in col_widths_cm]
+    tblPr = tbl._tbl.tblPr
+    for tag in ("w:tblW", "w:tblLayout"):
+        old = tblPr.find(qn(tag))
+        if old is not None:
+            tblPr.remove(old)
+    tblPr.append(parse_xml(f'<w:tblW {nsdecls("w")} w:w="{sum(col_dxa)}" w:type="dxa"/>'))
+    tblPr.append(parse_xml(f'<w:tblLayout {nsdecls("w")} w:type="fixed"/>'))
+    old_grid = tbl._tbl.find(qn("w:tblGrid"))
+    if old_grid is not None:
+        tbl._tbl.remove(old_grid)
+    new_grid = OxmlElement("w:tblGrid")
+    for w_dxa in col_dxa:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(w_dxa))
+        new_grid.append(gc)
+    tblPr.addnext(new_grid)
+
+    def _set_tc_w(cell, w_dxa: int) -> None:
+        tcPr = cell._tc.get_or_add_tcPr()
+        old_w = tcPr.find(qn("w:tcW"))
+        if old_w is not None:
+            tcPr.remove(old_w)
+        tcPr.append(parse_xml(f'<w:tcW {nsdecls("w")} w:w="{w_dxa}" w:type="dxa"/>'))
+
     hdr_row = tbl.rows[0]
     trPr = hdr_row._tr.get_or_add_trPr()
     trPr.append(OxmlElement("w:tblHeader"))
     trPr.append(OxmlElement("w:cantSplit"))
     for j, h_text in enumerate(headers):
         cell = hdr_row.cells[j]
-        cell.width = Cm(col_widths_cm[j])
+        _set_tc_w(cell, col_dxa[j])
         cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
         set_cell_shading(cell, HEX_NAVY)
         set_cell_margins(cell, top=48, bottom=48, left=75, right=75)
@@ -542,7 +569,7 @@ def add_table(
         bg = HEX_LIGHT_BG if i % 2 == 1 else "FFFFFF"
         for j, val in enumerate(row_data):
             cell = row.cells[j]
-            cell.width = Cm(col_widths_cm[j])
+            _set_tc_w(cell, col_dxa[j])
             cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
             if bg != "FFFFFF":
                 set_cell_shading(cell, bg)
@@ -563,7 +590,181 @@ def add_table(
     p_sp.paragraph_format.space_after = Pt(2.0)
 
 
-def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path) -> Path:
+# ---------------------------------------------------------------------------
+# Figure 5: Compact Single-Figure Small-Model Comparison (qwen3.5:2b vs qwen3:8b)
+# ---------------------------------------------------------------------------
+def build_fig5_qwen3_5_2b_comparison() -> Path:
+    import json
+
+    out_path = ASSETS_DIR / "fig5_qwen3_5_2b_comparison.png"
+    ev = ROOT / "docs" / "course" / "evidence"
+    ev2 = ev / "qwen3_5_2b"
+
+    def _pf(s: str) -> tuple[int, int]:
+        a, b = s.split("/")
+        return int(a), int(b)
+
+    def _pct(a: int, b: int) -> float:
+        return (a / b * 100.0) if b else 0.0
+
+    z8 = json.loads((ev / "zero_baseline_qwen3_8b.json").read_text(encoding="utf-8"))
+    z2 = json.loads((ev2 / "zero_baseline_qwen3_5_2b.json").read_text(encoding="utf-8"))
+    p8 = json.loads((ev / "prompt_baseline_qwen3_8b.json").read_text(encoding="utf-8"))
+    p2 = json.loads((ev2 / "prompt_baseline_qwen3_5_2b.json").read_text(encoding="utf-8"))
+    l8 = json.loads((ev / "prompt_baseline_linenum_qwen3_8b.json").read_text(encoding="utf-8"))["variants"]
+    l2 = json.loads((ev2 / "prompt_baseline_linenum_qwen3_5_2b.json").read_text(encoding="utf-8"))["variants"]
+    s8 = json.loads((ev / "doc_scale_scatter_qwen3_8b.json").read_text(encoding="utf-8"))["tiers"]
+    s2 = json.loads((ev2 / "doc_scale_scatter_qwen3_5_2b.json").read_text(encoding="utf-8"))["tiers"]
+    r8 = json.loads((ev2 / "rag_item5_qwen3_8b.json").read_text(encoding="utf-8"))["summary"]
+    r2 = json.loads((ev2 / "rag_item5_qwen3_5_2b.json").read_text(encoding="utf-8"))["summary"]
+
+    r8_ans = r8["smoke"]["answerable_passed"] + r8["holdout"]["answerable_passed"]
+    r8_ans_n = r8["smoke"]["answerable_count"] + r8["holdout"]["answerable_count"]
+    r8_ref = r8["smoke"]["refusal_passed"] + r8["holdout"]["refusal_passed"]
+    r8_ref_n = r8["smoke"]["refusal_count"] + r8["holdout"]["refusal_count"]
+    r2_ans = r2["smoke"]["answerable_passed"] + r2["holdout"]["answerable_passed"]
+    r2_ans_n = r2["smoke"]["answerable_count"] + r2["holdout"]["answerable_count"]
+    r2_ref = r2["smoke"]["refusal_passed"] + r2["holdout"]["refusal_passed"]
+    r2_ref_n = r2["smoke"]["refusal_count"] + r2["holdout"]["refusal_count"]
+    r8_lat = r8["holdout"]["terminal_median_seconds"]
+    r2_lat = r2["holdout"]["terminal_median_seconds"]
+
+    navy, teal, amber = "#1B365D", "#1F7A8C", "#D97706"
+    fig = plt.figure(figsize=(11.2, 4.95), dpi=300, facecolor="white")
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.12, 1.08], width_ratios=[1.18, 1.0], hspace=0.40, wspace=0.18)
+    ax_bar = fig.add_subplot(gs[0, 0])
+    ax_sc = fig.add_subplot(gs[0, 1])
+    ax_tbl = fig.add_subplot(gs[1, :])
+
+    # Panel (a): Grouped bars across key paradigms
+    cats = ["裸模型\n有据文本", "提示词4K\n全合规", "行号V2\n4K全合规", "行号V3\n8K全合规", "本系统RAG\n可答(36题)"]
+    f8 = [
+        _pf(z8["answerable_correct_text_only"]),
+        _pf(p8["answerable_facts_and_file_and_quote"]),
+        _pf(l8[1]["full_ok"]),
+        _pf(l8[2]["full_ok"]),
+        (r8_ans, r8_ans_n),
+    ]
+    f2 = [
+        _pf(z2["answerable_correct_text_only"]),
+        _pf(p2["answerable_facts_and_file_and_quote"]),
+        _pf(l2[1]["full_ok"]),
+        _pf(l2[2]["full_ok"]),
+        (r2_ans, r2_ans_n),
+    ]
+    v8 = [_pct(*t) for t in f8]
+    v2 = [_pct(*t) for t in f2]
+    x = np.arange(len(cats))
+    bw = 0.36
+    b1 = ax_bar.bar(x - bw / 2, v8, bw, label="qwen3:8b (5.2 GB)", color=navy, edgecolor="#0F2342", lw=0.6)
+    b2 = ax_bar.bar(x + bw / 2, v2, bw, label="qwen3.5:2b (2.7 GB)", color=amber, edgecolor="#B45309", lw=0.6)
+    for rect, (num, den) in zip(b1, f8):
+        h = rect.get_height()
+        ax_bar.text(rect.get_x() + rect.get_width() / 2, h + 2.2, f"{num}/{den}", ha="center", va="bottom", fontsize=6.5, fontweight="bold", color=navy)
+    for i, (rect, (num, den)) in enumerate(zip(b2, f2)):
+        h = rect.get_height()
+        lbl = f"{num}/{den}†" if i == 2 else f"{num}/{den}"
+        ax_bar.text(rect.get_x() + rect.get_width() / 2, h + 2.2, lbl, ha="center", va="bottom", fontsize=6.5, fontweight="bold", color="#92400E")
+    ax_bar.set_ylim(0, 126)
+    ax_bar.set_yticks([0, 25, 50, 75, 100])
+    ax_bar.set_yticklabels(["0%", "25%", "50%", "75%", "100%"], fontsize=7.6, color="#475569")
+    ax_bar.set_xticks(x)
+    ax_bar.set_xticklabels(cats, fontsize=7.2)
+    ax_bar.set_title("(a) 核心范式与本系统 RAG 有据答对率对比", fontsize=8.8, fontweight="bold", color=navy, pad=6)
+    ax_bar.grid(axis="y", linestyle="--", alpha=0.40, color="#CBD5E1")
+    ax_bar.set_axisbelow(True)
+    ax_bar.spines["top"].set_visible(False)
+    ax_bar.spines["right"].set_visible(False)
+    ax_bar.legend(frameon=False, fontsize=7.2, loc="upper left", ncol=2, columnspacing=0.9)
+
+    # Panel (b): Document-scale full compliance curves (T1..T5)
+    xs8 = [t["mean_tok"] / 1000.0 for t in s8]
+    ys8 = [t["full_mean_pct"] for t in s8]
+    xs2 = [t["mean_tok"] / 1000.0 for t in s2]
+    ys2 = [t["full_mean_pct"] for t in s2]
+    ax_sc.plot(xs8, ys8, color=navy, lw=2.0, marker="o", markersize=5.0, label="qwen3:8b (12K 零截断)")
+    ax_sc.plot(xs2, ys2, color=amber, lw=2.0, linestyle="--", marker="s", markersize=4.8, label="qwen3.5:2b (16K 零截断)")
+    ax_sc.axhline(100.0, color=teal, linestyle="--", lw=1.05, alpha=0.75)
+    ax_sc.text(10.35, 101.8, "RAG (8B): 100%", ha="right", va="bottom", fontsize=6.5, fontweight="bold", color=teal)
+    ax_sc.axhline(84.0, color=amber, linestyle=":", lw=1.05, alpha=0.80)
+    ax_sc.text(10.35, 85.4, "RAG (2B): 84%", ha="right", va="bottom", fontsize=6.4, fontweight="bold", color="#B45309")
+    halo = dict(facecolor="white", edgecolor="none", pad=0.4, alpha=0.85)
+    for i, (xk, yk, y_o) in enumerate(zip(xs8, ys8, ys2)):
+        dy, va = (3.0, "bottom") if yk >= y_o else (-3.6, "top")
+        if i == 0:
+            dy, va = -3.8, "top"
+        ax_sc.text(xk, yk + dy, f"{yk:.1f}%", ha="center", va=va, fontsize=6.3, fontweight="bold", color=navy, bbox=halo)
+    for i, (xk, yk, y_o) in enumerate(zip(xs2, ys2, ys8)):
+        dy, va = (3.0, "bottom") if yk >= y_o else (-3.6, "top")
+        if i == 0:
+            dy, va = 3.2, "bottom"
+        ax_sc.text(xk, yk + dy, f"{yk:.1f}%", ha="center", va=va, fontsize=6.3, fontweight="bold", color="#92400E", bbox=halo)
+    ax_sc.set_xlim(0.4, 10.6)
+    ax_sc.set_ylim(18, 114)
+    ax_sc.set_yticks([20, 40, 60, 80, 100])
+    ax_sc.set_yticklabels(["20%", "40%", "60%", "80%", "100%"], fontsize=7.6, color="#475569")
+    ax_sc.tick_params(axis="x", labelsize=7.5, colors="#475569")
+    ax_sc.set_xlabel("文档体量（千 tokens，每档 3 次 × 25 题）", fontsize=7.4, color="#374151", labelpad=2)
+    ax_sc.set_title("(b) 文档体量与四项全合规率走势（零截断）", fontsize=8.8, fontweight="bold", color=navy, pad=6)
+    ax_sc.grid(axis="y", linestyle="--", alpha=0.40, color="#CBD5E1")
+    ax_sc.set_axisbelow(True)
+    ax_sc.spines["top"].set_visible(False)
+    ax_sc.spines["right"].set_visible(False)
+    ax_sc.legend(frameon=True, facecolor="white", edgecolor="#CBD5E1", fontsize=6.7, loc="lower left")
+
+    # Panel (c): Complete 7-row comparison table matching the report's Navy three-line aesthetic
+    ax_tbl.axis("off")
+    col_labels = ["评测套件（同题集复测）", "qwen3:8b (5.2 GB)", "qwen3.5:2b (2.7 GB)", "差异 (2B − 8B)"]
+    tbl_rows = [
+        ["裸模型无库（有据文本 / 拒答）", f"{z8['answerable_correct_text_only']} / {z8['refusal_correct']}", f"{z2['answerable_correct_text_only']} / {z2['refusal_correct']}", "+8.0 pp / +36.4 pp"],
+        ["全文提示词 4K（事实 / 全合规 / 拒答线索）", f"{p8['answerable_facts_ok']} / {p8['answerable_facts_and_file_and_quote']} / {p8['refusal_cue_hits']}", f"{p2['answerable_facts_ok']} / {p2['answerable_facts_and_file_and_quote']} / {p2['refusal_cue_hits']}", "+4.0 / −4.0 / +9.1 pp"],
+        ["行号 V1 · 原始 8K（精确行号 / 全合规）", f"{l8[0]['exact_line_hit']} / {l8[0]['full_ok']}", f"{l2[0]['exact_line_hit']} / {l2[0]['full_ok']}", "0.0 pp（全合规）"],
+        ["行号 V2 · 预编号 4K（精确行号 / 全合规）", f"{l8[1]['exact_line_hit']} / {l8[1]['full_ok']}", f"{l2[1]['exact_line_hit']} / {l2[1]['full_ok']}†", "−36.0 pp（全合规）"],
+        ["行号 V3 · 预编号 8K（精确行号 / 全合规）", f"{l8[2]['exact_line_hit']} / {l8[2]['full_ok']}", f"{l2[2]['exact_line_hit']} / {l2[2]['full_ok']}", "−36.0 pp（全合规）"],
+        ["文档体量散点 T1→T5 全合规（375 题/模型）", f"{s8[0]['full_mean_pct']:.1f}% → {s8[-1]['full_mean_pct']:.1f}%（单调退化）", f"{s2[0]['full_mean_pct']:.1f}% → {s2[-1]['full_mean_pct']:.1f}%（37%–63%波动）", "T1 −53.4 / T5 +6.6 pp"],
+        ["本系统 RAG 同代码库（可答 / 拒答* / 错引 / 中位耗时）", f"{r8_ans}/{r8_ans_n} / {r8_ref}/{r8_ref_n} / 0 / {r8_lat:.2f}s", f"{r2_ans}/{r2_ans_n} / {r2_ref}/{r2_ref_n} / 0 / {r2_lat:.2f}s", f"可答 −16.0 pp / 快 {r8_lat - r2_lat:.2f}s"],
+    ]
+    tbl = ax_tbl.table(
+        cellText=tbl_rows,
+        colLabels=col_labels,
+        colWidths=[0.355, 0.225, 0.235, 0.185],
+        loc="upper center",
+        bbox=[0.0, 0.08, 1.0, 0.90],
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CBD5E1")
+        cell.set_linewidth(0.55)
+        if r == 0:
+            cell.set_facecolor(navy)
+            cell.set_text_props(color="white", weight="bold", fontsize=7.6)
+            cell.set_height(0.145)
+        else:
+            bg = "#FEF3C7" if r == 7 else ("#F4F7FB" if r % 2 == 0 else "white")
+            cell.set_facecolor(bg)
+            cell.set_height(0.122)
+            txt = tbl_rows[r - 1][c]
+            fg = navy if c == 0 else ("#92400E" if r == 7 and c == 2 else ("#0F766E" if c == 3 and "快" in txt else "#1F2937"))
+            wt = "bold" if (c == 0 or r == 7) else "normal"
+            cell.set_text_props(color=fg, weight=wt, fontsize=7.05)
+            if c == 0:
+                cell._loc = "left"
+        cell.PAD = 0.045
+
+    ax_tbl.text(
+        0.5, 0.025,
+        "(c) 全量量化对照汇总（注：*新版 calculation.py 已精确解出 U10「54升」，余 10 道真正不可答题两模型均 10/10 拒答；†Qwen 3.5 分词器将预编号乐理编为 6,112 tokens，V2 共 5 道乐理题触发 4K 超长拒收）",
+        ha="center", va="top", fontsize=6.4, color="#5A6778", transform=ax_tbl.transAxes,
+    )
+
+    fig.subplots_adjust(left=0.055, right=0.985, top=0.93, bottom=0.045)
+    fig.savefig(out_path, dpi=300, bbox_inches="tight", facecolor="white", pad_inches=0.08)
+    plt.close(fig)
+    return out_path
+
+
+def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | None = None, out_path: Path | None = None) -> Path:
     doc = Document()
 
     for sec in doc.sections:
@@ -881,6 +1082,26 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path) -> Path:
     set_run_font(r_n, size_pt=9.0, east_asia="宋体", color=RGB_MUTED)
 
     # -----------------------------------------------------------------------
+    # Section 5.2: Optional Small-Model Comparison (Single Figure + Short Note)
+    # -----------------------------------------------------------------------
+    if fig5 is not None and fig5.exists():
+        add_h2(doc, "5.2 端侧超小模型（qwen3.5:2b）对比测试")
+        doc.paragraphs[-1].paragraph_format.page_break_before = True
+        doc.paragraphs[-1].paragraph_format.space_before = Pt(0)
+        add_body_p(
+            doc,
+            [
+                ("为评估更小体积端侧模型的可行性，我们在同硬件（RTX 5060）与同代码库下对 ", False),
+                ("qwen3.5:2b（2.7 GB）", True),
+                (" 复测了全部五套基线并与 qwen3:8b 对比（如图 5）。接入本系统 RAG 后，2B 实现 ", False),
+                ("0 次无效引用、0 次执行失败、余 10 道不可答题 10/10 拒答且 Holdout 中位耗时由 7.59 s 降至 6.11 s", True),
+                ("（可答题 21/25，未通过 4 题为 2 题偏题与 2 题保守仅给原文，无编造）；但脱离系统后格式波动显著，且预编号乐理经 Qwen 3.5 分词达 6,112 tokens 致 4K 窗拒收 5 题，印证服务端定位与校验对小模型尤为关键。", False),
+            ],
+            space_after=2.0,
+        )
+        add_figure(doc, fig5, "图 5  本地端侧超小模型 qwen3.5:2b（2.7 GB）与基线 qwen3:8b（5.2 GB）全景对比汇总", width_cm=15.8)
+
+    # -----------------------------------------------------------------------
     # Section 6 & 7: Limitations, Future Work & Conclusion
     # -----------------------------------------------------------------------
     add_h1(doc, "6. 局限性分析与未来展望")
@@ -923,6 +1144,10 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path) -> Path:
     r_ref2 = p_ref.add_run("主工程 https://github.com/fanmm01/MUtils_web-AI  |  开源宿主 Agent Insight https://gitcode.com/openJiuwen/agent-insight")
     set_run_font(r_ref2, size_pt=9.5, east_asia="宋体", ascii_font="Times New Roman", color=RGB_MUTED)
 
+    if out_path is not None:
+        doc.save(str(out_path))
+        return out_path
+
     candidates = [
         OUT_DOCX,
         OUT_DOCX.with_name(OUT_DOCX.stem + "-6页终版.docx"),
@@ -938,13 +1163,19 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path) -> Path:
 
 
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Build course technical report DOCX and figures")
+    parser.add_argument("--out", type=Path, default=None, help="Explicit output DOCX path")
+    args = parser.parse_args()
     ensure_dirs()
     f1 = build_fig1_architecture()
     f2 = build_fig2_agent_insight()
     f3 = build_fig3_experiments()
     f4 = build_fig4_doc_scale_scatter()
-    out = build_report(f1, f2, f3, f4)
-    print(f"Generated figures:\n  {f1}\n  {f2}\n  {f3}\n  {f4}")
+    f5 = build_fig5_qwen3_5_2b_comparison()
+    out = build_report(f1, f2, f3, f4, fig5=f5, out_path=args.out)
+    print(f"Generated figures:\n  {f1}\n  {f2}\n  {f3}\n  {f4}\n  {f5}")
     print(f"Generated Word report:\n  {out}")
 
 
