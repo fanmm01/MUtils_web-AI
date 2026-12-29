@@ -1,6 +1,6 @@
 # Agent Insight 集成与课程验收
 
-问答工程基于已合并的 `main`（提交 `cb0485f`；原 PR #1 提交基于 `aa555bc` 形成 `cli-formats.json`）。宿主采用 openJiuwen 的 Agent Insight 0.9.0，固定到 `9c7d5cb0b4a8178fa852b9d7167e45a18fe2ae4f`。插件随登录后的工作区加载，使用宿主同源分发的 Widget 和独立的问答 API。课程演示仅监听回环地址，使用公开文档和单用户问答服务。[问答工程基线](https://github.com/fanmm01/MUtils_web-AI/tree/cb0485f) · [Agent Insight 宿主](https://gitcode.com/openJiuwen/agent-insight)
+问答工程基于已合并的 `main`（提交 `cb0485f`；原 PR #1 提交基于 `aa555bc` 形成 `cli-formats.json`）。宿主采用 openJiuwen 的 Agent Insight 0.9.0，固定到 `9c7d5cb0b4a8178fa852b9d7167e45a18fe2ae4f`。插件随登录后的工作区加载，使用宿主同源分发的 Widget 和独立的问答 API。课程演示仅监听回环地址，使用公开文档和单用户问答服务。[问答工程基线](https://github.com/fanmm01/grounded-kb-qa/tree/cb0485f) · [Agent Insight 宿主](https://gitcode.com/openJiuwen/agent-insight)
 
 ## 本机演示
 
@@ -14,19 +14,19 @@
 
 ## 在另一台电脑准备环境
 
-将本仓库克隆到 `MUtils_web-AI`，从其父目录运行以下 PowerShell 命令。需要 Python 3.12、uv 和带 npm 的现代 Node.js。启动器会将补丁应用到同级的宿主源码目录。
+将本仓库克隆到 `grounded-kb-qa`，从其父目录运行以下 PowerShell 命令。需要 Python 3.12、uv 和带 npm 的现代 Node.js。启动器会将补丁应用到同级的宿主源码目录。
 
 ```powershell
 git clone https://gitcode.com/openJiuwen/agent-insight.git agent-insight
 git -C agent-insight checkout 9c7d5cb0b4a8178fa852b9d7167e45a18fe2ae4f
-cd MUtils_web-AI
+cd grounded-kb-qa
 uv sync --locked --all-packages --group dev
 npm.cmd ci
 npm.cmd run build
 cd ../agent-insight
 $env:AGENT_INSIGHT_HOME = [IO.Path]::GetFullPath((Join-Path $PWD '../.tools/insight-home'))
 npm.cmd ci
-cd ../MUtils_web-AI
+cd ../grounded-kb-qa
 ```
 
 解压 llama.cpp 的 `llama-server`，准备 GGUF 权重，再将下面两个路径换为实际位置。实测使用 b13032 的 Windows CPU 版本、Qwen2.5-1.5B-Instruct 的 Q4_K_M 量化和 8192 token 上下文。[llama.cpp 版本](https://github.com/ggml-org/llama.cpp/releases/tag/b13032) · [官方 Qwen GGUF 文件](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/tree/main)

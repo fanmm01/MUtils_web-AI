@@ -721,7 +721,7 @@ def build_deck(figs: dict[str, Path]) -> Path:
     )
     add_single_line_text(
         s1, 0.95, 6.12, 11.4, 0.42,
-        "汇报人：范亦胥 / 陈嘉民    |    2026 年 12 月    |    github.com/fanmm01/MUtils_web-AI",
+        "汇报人：范亦胥 / 陈嘉民    |    2026 年 12 月    |    github.com/fanmm01/grounded-kb-qa",
         size_pt=15, color=RGBColor(0xCB, 0xD5, 0xE1),
     )
 

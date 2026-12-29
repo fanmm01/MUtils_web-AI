@@ -1,6 +1,6 @@
 # 在本机 AI 客户端中使用知识库
 
-启动 MUtils API，并在模型页创建生成角色可用的推理配置。运行
+启动 grounded-kb-qa API，并在模型页创建生成角色可用的推理配置。运行
     uv sync --all-packages --group dev
 后，MCP 入口位于 .venv/Scripts/qa-mcp.exe，macOS 和 Linux 对应 .venv/bin/qa-mcp。
 
@@ -34,4 +34,4 @@ read_document 读取固定修订的完整 Markdown。
 在服务的进程环境或 .env 中设置 QA_OPENAI_PROFILE_ID，并重启服务。
 客户端的 Base URL 填 http://127.0.0.1:8000/v1/openai。
 选择 kb:auto 自动选库，或选择目录里列出的 kb:<kb_id> 固定选库。
-如果客户端要求填写 API Key，可使用本地占位值，外接供应商凭据只由 MUtils 管理。
+如果客户端要求填写 API Key，可使用本地占位值，外接供应商凭据只由 grounded-kb-qa 管理。

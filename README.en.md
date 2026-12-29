@@ -1,4 +1,4 @@
-# MUtils_web&AI — Embeddable Grounded Knowledge-Base Q&A Assistant
+# grounded-kb-qa — Embeddable Grounded Knowledge-Base Q&A Assistant
 
 <p align="center">
   <a href="README.md">中文</a> · <strong>English</strong>
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Tests-1895_Py_+_588_TS_Passing-2E7D32" alt="Tests Passing" />
 </p>
 
-**MUtils_web&AI** is a contract-first, multi-format, grounded knowledge-base Q&A system built from scratch to embed into any website, and verified in a real host integration with [Agent Insight 0.9.0](https://gitcode.com/openJiuwen/agent-insight). Designed around **verifiable citations, exact source locators, honest refusals, and a verified feedback loop**, it delivers zero-hallucination streaming answers with fixed-revision provenance even on local 8B and 2.7 GB small models.
+**grounded-kb-qa** is a contract-first, multi-format, grounded knowledge-base Q&A system built from scratch to embed into any website, and verified in a real host integration with [Agent Insight 0.9.0](https://gitcode.com/openJiuwen/agent-insight). Designed around **verifiable citations, exact source locators, honest refusals, and a verified feedback loop**, it delivers zero-hallucination streaming answers with fixed-revision provenance even on local 8B and 2.7 GB small models.
 
 ---
 
@@ -139,8 +139,8 @@ node integrations/agent-insight/verify.mjs
 A plain `git clone` works out of the box—`python scripts/run.py setup` automatically detects and initializes the `packages/docloc` submodule before syncing packages, with no extra manual step required:
 
 ```bash
-git clone https://github.com/fanmm01/MUtils_web-AI.git
-cd MUtils_web-AI
+git clone https://github.com/fanmm01/grounded-kb-qa.git
+cd grounded-kb-qa
 
 # Auto-initialize missing submodules (packages/docloc) + install all Python & Node dependencies
 python scripts/run.py setup
@@ -317,6 +317,6 @@ npm run test:e2e                      # Real Edge + temporary qa-api/qa-worker (
 - **Deployment Boundary**: Out of the box, the API runs as a single-user loopback / controlled-intranet service (`POST /v1/widget/tickets` tokens are not yet enforced for per-request authentication). Before exposing private knowledge bases to public multi-tenant traffic, place OAuth/RBAC KB-level authorization and rate limiting at your reverse proxy or API gateway.
 - **Team Credits**: Yixu Fan (topic, architecture, evaluation & iteration), Jiamin Chen (Agent Insight host integration & testing), Bingcheng Jiang (defense slides & presentation materials); implementation was developed collaboratively by the team with LLM assistance.
 - **Related Repositories**:
-  - Main workspace: [github.com/fanmm01/MUtils_web-AI](https://github.com/fanmm01/MUtils_web-AI)
+  - Main workspace: [github.com/fanmm01/grounded-kb-qa](https://github.com/fanmm01/grounded-kb-qa) (formerly `MUtils_web-AI`)
   - Standalone document parser & locator library `docloc`: [GitHub](https://github.com/fanmm01/docloc) · [Gitee](https://gitee.com/fan-yixu/docloc) · [PyPI](https://pypi.org/project/docloc/)
   - Integrated host platform: [openJiuwen / Agent Insight](https://gitcode.com/openJiuwen/agent-insight)
