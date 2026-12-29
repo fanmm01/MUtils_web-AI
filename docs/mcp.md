@@ -15,7 +15,7 @@
     {
       "mcpServers": {
         "mutils": {
-          "command": "D:/Datastruct/MUtils_web&AI/.venv/Scripts/qa-mcp.exe",
+          "command": "<repo-root>/.venv/Scripts/qa-mcp.exe",
           "args": [],
           "env": {
             "QA_BASE_URL": "http://127.0.0.1:8000",
