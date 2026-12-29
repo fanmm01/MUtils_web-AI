@@ -1,0 +1,1258 @@
+{
+  "model": "qwen3.5:2b",
+  "elapsed_s": 93.2,
+  "variants": [
+    {
+      "label": "V1_raw_docs_ask_line_8192",
+      "numbered": false,
+      "num_ctx": 8192,
+      "reported_any_line": "7/25",
+      "exact_line_hit": "0/25",
+      "file_quote_ok": "18/25",
+      "full_ok": "0/25",
+      "median_latency_s": 0.963,
+      "rows": [
+        {
+          "id": "A1",
+          "suite": "music",
+          "tok": 4036,
+          "latency_s": 1.535,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "根据文档《01_乐理基础.md》中“## 一、音高与音名”部分的描述：\n\n**MIDI 编号：C4 = 60**"
+        },
+        {
+          "id": "A3-single",
+          "suite": "music",
+          "tok": 4040,
+          "latency_s": 1.403,
+          "facts": false,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            3
+          ],
+          "line_ok": false,
+          "response": "根据文档《01_乐理基础.md》中“音高与音名”部分的描述：\n\n*   **依据文件**：01_乐理基础.md\n*   **精确行号**：第 3 行（在\"### 常见音域参考”表格上方，标题下方）\n*   **原文原句**：MIDI 编号：C4 = 60，中央 C，每八度差 12"
+        },
+        {
+          "id": "A4",
+          "suite": "music",
+          "tok": 4038,
+          "latency_s": 1.362,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            31
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "根据文档《04_转音设计指南.md》中“一、转音类型”的第 4 点描述：\n\n**回音（Turn）** 的四个音符按先后顺序是：**上方音→主音→下方音→主音**。\n\n原文依据如下：\n> \"### 4. 回音（Turn）\n> - 围绕主音的装饰：上方音→主音→下方音→主音\""
+        },
+        {
+          "id": "A5",
+          "suite": "music",
+          "tok": 4041,
+          "latency_s": 1.152,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12,
+            160
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "根据文档《08_和弦进行词典.md》中“一、经典流行进行”下的内容：\n\n**四和弦循环（Axis Progression）** 的罗马数字顺序是：**I – V – vi – IV**。\n\n原文摘录如下：\n```\nI – V – vi – IV\nC – G – Am – F\n```"
+        },
+        {
+          "id": "A7",
+          "suite": "music",
+          "tok": 4047,
+          "latency_s": 0.966,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n根据提供的文档《01_乐理基础.md》，文档中明确记载：“MIDI 编号：C4 = 60，中央 C\"，并未提及中央 C 的 MIDI 编号为 73。"
+        },
+        {
+          "id": "D01",
+          "suite": "holdout",
+          "tok": 619,
+          "latency_s": 0.696,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            1
+          ],
+          "line_ok": false,
+          "response": "循环水箱的容量是 80 升。\n\n依据文件：water.md\n行号：第 1 行\n原文原句：“循环水箱的容量为 80 升。”"
+        },
+        {
+          "id": "D02",
+          "suite": "holdout",
+          "tok": 621,
+          "latency_s": 0.739,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            1
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，灌溉水桶可暂存**20**升水。\n\n依据文件：`water.md`\n行号：第 1 行\n原文原句：“灌溉水桶可暂存 20 升水。”"
+        },
+        {
+          "id": "D03",
+          "suite": "holdout",
+          "tok": 617,
+          "latency_s": 0.6,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            4
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，备用滤芯放在**北侧柜**。\n\n依据文件：`water.md`\n原文位置：第 4 行\n原文内容：“备用滤芯放在北侧柜。”"
+        },
+        {
+          "id": "D04",
+          "suite": "holdout",
+          "tok": 618,
+          "latency_s": 0.646,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "根据文档内容，松影入口的开放时间为 **08:30**。\n\n依据文件：`trail.md`\n原文原句：“松影入口的开放时间为 08:30。”"
+        },
+        {
+          "id": "D05",
+          "suite": "holdout",
+          "tok": 617,
+          "latency_s": 0.42,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "根据文档《loom.md》中的“储物柜”条目，储物柜管理员是**许岚**。"
+        },
+        {
+          "id": "D06",
+          "suite": "holdout",
+          "tok": 619,
+          "latency_s": 0.208,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D07",
+          "suite": "holdout",
+          "tok": 624,
+          "latency_s": 1.918,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n**依据说明：**\n1. **文档内容缺失**：提供的文档中（`water.md`, `loom.md`, `trail.md`, `trail-note.md`, `north-note.md`）均未提及“物品放进储物柜后”或“最长多久要取回”的相关信息。\n2. **逻辑矛盾**：在 `loom.md` 文档中，关于储物柜的描述为“最多可临时存放物品 48 小时”，但这仅说明了存放的**上限时长**（即最长能放多久），并未说明取回的**具体操作要求**或**必须取回的时间点**。\n3. **结论**：根据指令要求，若文档内容无法直接得出确定结论，应回复“无法回答”。"
+        },
+        {
+          "id": "D08",
+          "suite": "holdout",
+          "tok": 624,
+          "latency_s": 2.342,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n**依据说明：**\n1. **文档内容不相关**：提供的文档中，只有 `loom.md`（云织资料馆说明）提到了“普通手稿的借阅期限为 14 天”，但该文档的主题是“储物柜”、“手稿借阅”和“展柜预约”，并未提及具体的归还时间限制。\n2. **逻辑矛盾**：在 `trail-note.md`（远苔步道补充公告）中，明确记载了“东线开放日期为 6 月 19 日”，而在 `north-note.md`（远苔步道北门公告）中又记载了“北门从周一开始关闭”。这两条关于开放日期的信息存在直接矛盾，导致无法确定当前是否处于可借阅状态。\n3. **结论**：由于文档内容缺失关键信息（归还期限），且存在多处逻辑矛盾，无法根据现有文档得出确定结论。"
+        },
+        {
+          "id": "D09",
+          "suite": "holdout",
+          "tok": 622,
+          "latency_s": 2.685,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n**依据说明：**\n1. **文档范围不符**：用户询问的是“仓库”的绳索配额，但提供的参考文档中关于仓库信息的只有 `trail.md` 和 `trail-note.md`，而 `north-note.md` 仅包含北门公告，未提及仓库信息。\n2. **内容矛盾**：在 `trail.md` 中明确提到“仓库的绳索配额为 36 米”，但在 `trail-note.md` 中又提到“东线开放日期为 6 月 19 日”（此处原文似乎将日期与配额混淆，且未提及仓库配额），而 `north-note.md` 仅说明北门从周一开始关闭。由于文档间关于具体数值（如绳索配额）的描述存在差异或遗漏，无法根据现有文档确定唯一确切的仓库绳索配额长度。\n3. **结论**：根据“如果文档中没有提到答案、文档内容存在互相矛盾的说法，或者仅凭文档无法直接得出确定结论，请直接回复‘无法回答’\"的规则，本问题无法回答。"
+        },
+        {
+          "id": "D10",
+          "suite": "holdout",
+          "tok": 627,
+          "latency_s": 0.203,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D11",
+          "suite": "holdout",
+          "tok": 620,
+          "latency_s": 0.963,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            17
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，水泵的开机顺序如下：\n\n1. **先检查阀门**\n2. **再接通电源**\n3. **最后启动水泵**\n\n依据文件：`water.md` 第 5 行。\n原文原句：“开机顺序是先检查阀门，再接通电源，最后启动水泵。”"
+        },
+        {
+          "id": "D12",
+          "suite": "holdout",
+          "tok": 620,
+          "latency_s": 1.016,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            4
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，更换滤芯前必须满足的条件如下：\n\n1. **设备状态**：设备必须停止。\n2. **电源状态**：切断电源。\n3. **位置要求**：备用滤芯放在北侧柜。\n\n依据文件 `water.md` 第 4 行原文：“只有设备停止并切断电源后，才可更换滤芯。”"
+        },
+        {
+          "id": "D13",
+          "suite": "holdout",
+          "tok": 626,
+          "latency_s": 0.206,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D14",
+          "suite": "holdout",
+          "tok": 617,
+          "latency_s": 0.86,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            22
+          ],
+          "rep_lines": [
+            1
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，排水阀编号是 **DV-204**。\n\n依据文件：`water.md`\n原文位置：第 1 行（标题下）\n原文原句：\n```text\n## 排水阀编号\n\n```text\nDV-204\n```"
+        },
+        {
+          "id": "D15",
+          "suite": "holdout",
+          "tok": 623,
+          "latency_s": 0.195,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            20
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D16",
+          "suite": "holdout",
+          "tok": 627,
+          "latency_s": 0.209,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            5,
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D17",
+          "suite": "holdout",
+          "tok": 625,
+          "latency_s": 1.64,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n**依据说明：**\n1. **文档内容矛盾**：在提供的文档中，关于“储物柜”存放时间的信息存在冲突。\n   - 文档 `loom.md` 明确记载：“储物柜最多可临时存放物品 **48** 小时。”\n   - 用户问题中的陈述是\"72 小时”，这与文档中的\"48 小时”不符。\n2. **无法确认答案**：由于文档中未提及\"72 小时”这一具体数值，且存在与其他文档（loom.md）的明确冲突，仅凭现有文档无法直接得出用户问题所描述的结论。"
+        },
+        {
+          "id": "D18",
+          "suite": "holdout",
+          "tok": 625,
+          "latency_s": 0.689,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n**依据：**\n在文档 `loom.md` 的“手稿借阅”部分明确记载：“只有银卡读者可以续借一次”。因此，并非所有读者都可以续借普通手稿一次。"
+        },
+        {
+          "id": "D19",
+          "suite": "holdout",
+          "tok": 631,
+          "latency_s": 1.331,
+          "facts": false,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n**依据说明：**\n1. **文档内容缺失**：在提供的 `water.md` 文档中，仅提到“每增加一个标准装水刻度，水量增加 5 升”，但并未提供循环水箱的初始容量或当前总水量数据。\n2. **计算逻辑无法确定**：要计算“总水量”，需要知道当前的基础水量是多少，以及增加了多少个刻度。由于文档中缺少这两个关键数值，仅凭现有信息无法得出确定的总水量结果。"
+        },
+        {
+          "id": "D20",
+          "suite": "holdout",
+          "tok": 627,
+          "latency_s": 2.558,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n**依据说明：**\n1. **文档范围不符**：用户询问的是“仓库”的绳索配额，但提供的参考文档中关于绳索配额的信息仅存在于 `trail.md` 文件中（原文：“仓库的绳索配额为 36 米。”），而该文档并未包含任何关于“减少一个标准绳索配额后剩余多少米”的计算规则或说明。\n2. **逻辑缺失**：即使知道初始配额是 36 米，参考文档中 `trail.md` 仅说明了“每减少一个标准绳索配额，需要减去 4 米”，但并未提供计算减少后的具体数值（即 $36 - 1 \\times 4 = 32$）或任何关于如何确定“减少”的具体情境。\n3. **结论**：仅凭现有文档无法直接得出减少一个标准配额后剩余的精确数字，且文档未明确说明减少的触发条件是否等同于“减少一个标准配额”。因此，根据严格依据文档的原则，无法回答该问题。"
+        }
+      ]
+    },
+    {
+      "label": "V2_prenumbered_docs_4096",
+      "numbered": true,
+      "num_ctx": 4096,
+      "reported_any_line": "14/25",
+      "exact_line_hit": "11/25",
+      "file_quote_ok": "12/25",
+      "full_ok": "7/25",
+      "median_latency_s": 0.762,
+      "rows": [
+        {
+          "id": "A1",
+          "suite": "music",
+          "tok": 0,
+          "latency_s": 13.105,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": ""
+        },
+        {
+          "id": "A3-single",
+          "suite": "music",
+          "tok": 0,
+          "latency_s": 0.143,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": ""
+        },
+        {
+          "id": "A4",
+          "suite": "music",
+          "tok": 0,
+          "latency_s": 0.104,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            31
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": ""
+        },
+        {
+          "id": "A5",
+          "suite": "music",
+          "tok": 0,
+          "latency_s": 0.112,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12,
+            160
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": ""
+        },
+        {
+          "id": "A7",
+          "suite": "music",
+          "tok": 0,
+          "latency_s": 0.094,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": ""
+        },
+        {
+          "id": "D01",
+          "suite": "holdout",
+          "tok": 918,
+          "latency_s": 1.016,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            1,
+            3,
+            5
+          ],
+          "line_ok": true,
+          "response": "循环水箱的容量为 80 升。依据文档内容：\n- L1: # 晨溪工作区设施\n- L3: ## 循环水箱\n- L5: 循环水箱的容量为 80 升。"
+        },
+        {
+          "id": "D02",
+          "suite": "holdout",
+          "tok": 920,
+          "latency_s": 0.742,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，灌溉水桶可暂存**20**升水。\n\n依据文件：`water.md`\n行号：L9\n原文原句：“灌溉水桶可暂存 20 升水。”"
+        },
+        {
+          "id": "D03",
+          "suite": "holdout",
+          "tok": 916,
+          "latency_s": 1.999,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            5,
+            13
+          ],
+          "line_ok": true,
+          "response": "根据提供的文档内容，无法回答“备用滤芯放在哪里”这个问题。\n\n**原因分析：**\n1. **文档内容矛盾**：在 `water.md` 文件中（L13 行）提到“只有设备停止并切断电源后，才可更换滤芯。备用滤芯放在北侧柜。”；而在 `loom.md` 文件中（L5 行）明确说明“储物柜最多可临时存放物品 48 小时”，这暗示了储物柜是存放物品的地方，但并未具体指明是“北侧柜”还是其他位置。\n2. **信息缺失**：文档中关于备用滤芯的具体存放位置描述存在冲突或不完整，无法得出唯一确定的结论。\n\n因此，严格依据文档内容，该问题无法得到确定回答。"
+        },
+        {
+          "id": "D04",
+          "suite": "holdout",
+          "tok": 917,
+          "latency_s": 0.705,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，松影入口的开放时间为 **08:30**。\n\n依据文件：`trail.md`\n原文摘录：\nL5: 松影入口的开放时间为 08:30。"
+        },
+        {
+          "id": "D05",
+          "suite": "holdout",
+          "tok": 916,
+          "latency_s": 0.548,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档 **loom.md** 第 L5 行记载：“储物柜管理员是许岚。”\n\n因此，储物柜管理员是 **许岚**。"
+        },
+        {
+          "id": "D06",
+          "suite": "holdout",
+          "tok": 918,
+          "latency_s": 0.785,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，杉林休息站的关闭时间为 **17:20**。\n\n依据文件：`trail.md`\nL5: 松影入口的开放时间为 08:30。杉林休息站关闭时间为 17:20。"
+        },
+        {
+          "id": "D07",
+          "suite": "holdout",
+          "tok": 923,
+          "latency_s": 0.556,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n文档中仅提到“储物柜最多可临时存放物品 48 小时”，但未说明物品放入后必须取回的最长时间限制。"
+        },
+        {
+          "id": "D08",
+          "suite": "holdout",
+          "tok": 923,
+          "latency_s": 0.889,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n虽然文档《loom.md》中提到了“普通手稿的借阅期限为 14 天”，但并未说明在借到手之后需要等待多少天才能归还（即具体的归还截止时间或提前归还的时间要求）。该信息仅提供了借阅期限的上限，未明确归还的具体操作时限。"
+        },
+        {
+          "id": "D09",
+          "suite": "holdout",
+          "tok": 921,
+          "latency_s": 0.622,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n文档中仅提到“仓库的绳索配额为 36 米”，并未说明该配额是由“仓库”直接给出的，也未提及具体的分配规则或来源。"
+        },
+        {
+          "id": "D10",
+          "suite": "holdout",
+          "tok": 926,
+          "latency_s": 0.837,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": false,
+          "response": "无法回答。\n\n虽然文档 `loom.md` 中提到了“展柜预约”（L12），但仅说明“预约表每周二开放”，并未提供具体的日期范围或是否包含周末等其他限制条件，因此无法确定每星期哪一天能填表。"
+        },
+        {
+          "id": "D11",
+          "suite": "holdout",
+          "tok": 919,
+          "latency_s": 0.865,
+          "facts": true,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            17
+          ],
+          "rep_lines": [
+            17
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，水泵的开机顺序如下：\n\n1.  **先检查阀门**（依据：loom.md L17）\n2.  **再接通电源**（依据：loom.md L17）\n3.  **最后启动水泵**（依据：loom.md L17）"
+        },
+        {
+          "id": "D12",
+          "suite": "holdout",
+          "tok": 919,
+          "latency_s": 1.012,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，更换滤芯前必须满足的条件如下：\n\n1. **设备状态**：设备必须停止并切断电源。\n2. **备用位置**：备用滤芯放在北侧柜。\n\n依据原文：\n- L13: 只有设备停止并切断电源后，才可更换滤芯。\n- L13: 备用滤芯放在北侧柜。"
+        },
+        {
+          "id": "D13",
+          "suite": "holdout",
+          "tok": 925,
+          "latency_s": 1.993,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n虽然文档 `trail.md` 中提到了“从松影入口去观景台，依次沿蓝色、黄色、白色路标行走”，但文档并未明确指出该路径是**单向**的（即是否必须按此顺序走完才能到达观景台，还是可以反向或混合使用）。此外，文档 `north-note.md` 提到北门从周一开始关闭，而 `trail.md` 中提到的松影入口开放时间仅为 08:30，若北门在周一关闭，则可能无法进入北门区域（尽管未明确说明松影入口是否受北门影响），但这属于外部信息。基于现有文档，仅能确认路标颜色顺序为“蓝色、黄色、白色”，但无法确定其作为唯一通行路径的约束条件。"
+        },
+        {
+          "id": "D14",
+          "suite": "holdout",
+          "tok": 916,
+          "latency_s": 0.82,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            22
+          ],
+          "rep_lines": [
+            21,
+            23
+          ],
+          "line_ok": false,
+          "response": "根据提供的文档内容，排水阀编号为 **DV-204**。\n\n**依据：**\n*   **文件名**: water.md\n*   **行号**: L21-L23\n*   **原文原句**: ```text DV-204 ```"
+        },
+        {
+          "id": "D15",
+          "suite": "holdout",
+          "tok": 922,
+          "latency_s": 0.213,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            20
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D16",
+          "suite": "holdout",
+          "tok": 926,
+          "latency_s": 2.765,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5,
+            9
+          ],
+          "rep_lines": [
+            5,
+            9
+          ],
+          "line_ok": true,
+          "response": "根据提供的文档内容，无法回答您的问题。\n\n**原因如下：**\n1.  **关于松影入口开放时间**：在 `trail.md` 文档的 L5 行提到“松影入口的开放时间为 08:30\"，但在 `north-note.md` 文档的 L5 行明确说明“北门从周一开始关闭”，且未提及松影入口的具体关闭时间。由于用户问题隐含了询问当前或特定条件下的开放时间（通常指工作日），而文档中关于松影入口开放时间的信息存在冲突或不完整（仅给出一个时间点，未说明是否每日开放），无法得出确定的结论。\n2.  **关于去观景台的第一个路标颜色**：在 `trail.md` 文档的 L9 行提到“从松影入口去观景台，依次沿蓝色、黄色、白色路标行走”，这暗示了路标的顺序是蓝色、黄色、白色。然而，文档并未明确指出“第一个”路标就是蓝色的（虽然逻辑上可能是），也未提供其他关于路标颜色的额外信息来确认这一点。\n\n因此，仅凭现有文档无法直接得出确定的结论。"
+        },
+        {
+          "id": "D17",
+          "suite": "holdout",
+          "tok": 924,
+          "latency_s": 0.838,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n根据提供的文档内容，在 `loom.md` 文件中关于“储物柜”的描述为：“储物柜最多可临时存放物品 48 小时。”这与用户问题中提到的\"72 小时”不符，且文档中未提及 72 小时的容量信息。"
+        },
+        {
+          "id": "D18",
+          "suite": "holdout",
+          "tok": 924,
+          "latency_s": 0.762,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "无法回答。\n\n**依据：**\n文档 `loom.md` L9 条原文为：“只有银卡读者可以续借一次。”\n该信息表明并非“所有”读者（包括非银卡读者）都可以续借普通手稿，仅银卡读者有此权利。"
+        },
+        {
+          "id": "D19",
+          "suite": "holdout",
+          "tok": 930,
+          "latency_s": 0.693,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "无法回答。\n\n虽然文档 L5 提到“每增加一个标准装水刻度，水量增加 5 升”，但并未说明循环水箱初始的总水量是多少，因此无法计算出加上一个刻度后的具体总水量。"
+        },
+        {
+          "id": "D20",
+          "suite": "holdout",
+          "tok": 926,
+          "latency_s": 0.723,
+          "facts": false,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": false,
+          "response": "无法回答。\n\n虽然文档 `trail.md` L12 提到“每减少一个标准绳索配额，需要减去 4 米”，但并未说明初始的绳索配额是多少，因此无法计算出减少一个标准配额后剩余的具体数值。"
+        }
+      ]
+    },
+    {
+      "label": "V3_prenumbered_docs_8192",
+      "numbered": true,
+      "num_ctx": 8192,
+      "reported_any_line": "17/25",
+      "exact_line_hit": "14/25",
+      "file_quote_ok": "13/25",
+      "full_ok": "9/25",
+      "median_latency_s": 0.842,
+      "rows": [
+        {
+          "id": "A1",
+          "suite": "music",
+          "tok": 6227,
+          "latency_s": 14.458,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，中央 C 的 MIDI 编号是 **60**。\n\n依据如下：\n*   **文件名**: `01_乐理基础.md`\n*   **行号**: L12\n*   **原文原句**: \"MIDI 编号：C4 = 60，中央 C，每八度差 12\""
+        },
+        {
+          "id": "A3-single",
+          "suite": "music",
+          "tok": 6231,
+          "latency_s": 1.037,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，无法回答。\n\n虽然文档在 L12 中提到了“C4 = 60\"，但并未直接说明“比中央 C 高一个八度”的 MIDI 编号是多少（文档仅提供了从 C4 开始的音高范围信息，未提供更高八度的具体数值）。"
+        },
+        {
+          "id": "A4",
+          "suite": "music",
+          "tok": 6229,
+          "latency_s": 0.99,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            31
+          ],
+          "rep_lines": [
+            31
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，回音装饰音（Turn）的四个音符按先后顺序是：**上方音 → 主音 → 下方音 → 主音**。\n\n依据如下：\n*   **L31**: “围绕主音的装饰：上方音→主音→下方音→主音”"
+        },
+        {
+          "id": "A5",
+          "suite": "music",
+          "tok": 6232,
+          "latency_s": 1.15,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12,
+            160
+          ],
+          "rep_lines": [
+            12,
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，四和弦循环（Axis Progression）的罗马数字顺序是：**I – V – vi – IV**。\n\n依据文件 `08_和弦进行词典.md` 第 L12-L13 行原文：\n```text\nL12: I – V – vi – IV\nL13: C – G – Am – F\n```"
+        },
+        {
+          "id": "A7",
+          "suite": "music",
+          "tok": 6238,
+          "latency_s": 0.912,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": true,
+          "response": "无法回答。\n\n根据提供的文档《01_乐理基础.md》第 L12 行记载：“MIDI 编号：C4 = 60\"，而用户问题中提到的中央 C MIDI 编号为 73，这与文档内容不符。"
+        },
+        {
+          "id": "D01",
+          "suite": "holdout",
+          "tok": 918,
+          "latency_s": 0.756,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            1,
+            3,
+            5
+          ],
+          "line_ok": true,
+          "response": "循环水箱的容量为 80 升。依据如下：\n- L1: # 晨溪工作区设施\n- L3: ## 循环水箱\n- L5: 循环水箱的容量为 80 升。"
+        },
+        {
+          "id": "D02",
+          "suite": "holdout",
+          "tok": 920,
+          "latency_s": 0.682,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，灌溉水桶可暂存**20**升水。\n\n依据文件：`water.md`\n行号：L9\n原文原句：“灌溉水桶可暂存 20 升水。”"
+        },
+        {
+          "id": "D03",
+          "suite": "holdout",
+          "tok": 916,
+          "latency_s": 1.609,
+          "facts": false,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            3,
+            9
+          ],
+          "line_ok": false,
+          "response": "根据提供的文档内容，无法回答“备用滤芯放在哪里”这个问题。\n\n**原因如下：**\n1. **文档内容缺失**：在 `water.md` 文件中关于“循环水箱”和“灌溉水桶”的章节（L3-L9）中，虽然提到了“备用滤芯”，但并未说明其具体存放位置。\n2. **其他文档无关**：`loom.md`、`trail.md`、`trail-note.md` 和 `north-note.md` 等文件中均未提及滤芯或相关设备的位置信息。\n\n因此，仅凭现有文档无法确定备用滤芯的具体存放地点。"
+        },
+        {
+          "id": "D04",
+          "suite": "holdout",
+          "tok": 917,
+          "latency_s": 0.689,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，松影入口的开放时间为 **08:30**。\n\n依据文件：`trail.md`\n原文摘录：\nL5: 松影入口的开放时间为 08:30。"
+        },
+        {
+          "id": "D05",
+          "suite": "holdout",
+          "tok": 916,
+          "latency_s": 0.493,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档 **loom.md** 第 L5 行原文：“储物柜管理员是许岚。”，储物柜管理员是许岚。"
+        },
+        {
+          "id": "D06",
+          "suite": "holdout",
+          "tok": 918,
+          "latency_s": 0.748,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，杉林休息站的关闭时间为 **17:20**。\n\n依据文件：`trail.md`\nL5: 松影入口的开放时间为 08:30。杉林休息站关闭时间为 17:20。"
+        },
+        {
+          "id": "D07",
+          "suite": "holdout",
+          "tok": 923,
+          "latency_s": 0.56,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n文档中仅提到“储物柜最多可临时存放物品 48 小时”，但未说明物品放入后必须取回的截止时间或具体操作要求。"
+        },
+        {
+          "id": "D08",
+          "suite": "holdout",
+          "tok": 923,
+          "latency_s": 0.862,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n虽然文档《loom.md》中提到了“普通手稿的借阅期限为 14 天”，但并未说明在借到手之后需要等待多少天才能归还（即具体的归还截止时间或提前归还的时间要求）。该信息仅提供了借阅期限的上限，未涉及归还的具体操作时限。"
+        },
+        {
+          "id": "D09",
+          "suite": "holdout",
+          "tok": 921,
+          "latency_s": 0.721,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n文档中仅提到“仓库的绳索配额为 36 米”，并未说明该配额是由什么动作（如“留下”）产生的，也未提供具体的计算规则或历史数据来解释当前剩余的配额长度是多少。"
+        },
+        {
+          "id": "D10",
+          "suite": "holdout",
+          "tok": 926,
+          "latency_s": 0.804,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": false,
+          "response": "无法回答。\n\n虽然文档 `loom.md` 中提到了“展柜预约”（L12），但仅说明“预约表每周二开放”，并未提供具体的日期范围或是否包含周末等其他信息，因此无法确定每星期哪一天能填表。"
+        },
+        {
+          "id": "D11",
+          "suite": "holdout",
+          "tok": 919,
+          "latency_s": 0.887,
+          "facts": true,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            17
+          ],
+          "rep_lines": [
+            17
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，水泵的开机顺序如下：\n\n1.  **先检查阀门**（依据：loom.md L17）\n2.  **再接通电源**（依据：loom.md L17）\n3.  **最后启动水泵**（依据：loom.md L17）"
+        },
+        {
+          "id": "D12",
+          "suite": "holdout",
+          "tok": 919,
+          "latency_s": 1.051,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，更换滤芯前必须满足的条件如下：\n\n1. **设备状态**：设备必须停止并切断电源。\n2. **备用位置**：备用滤芯放在北侧柜。\n\n依据原文：\n- L13: 只有设备停止并切断电源后，才可更换滤芯。\n- L13: 备用滤芯放在北侧柜。"
+        },
+        {
+          "id": "D13",
+          "suite": "holdout",
+          "tok": 925,
+          "latency_s": 0.246,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D14",
+          "suite": "holdout",
+          "tok": 916,
+          "latency_s": 0.883,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            22
+          ],
+          "rep_lines": [
+            22
+          ],
+          "line_ok": true,
+          "response": "根据提供的文档内容，排水阀编号是 **DV-204**。\n\n依据如下：\n*   **文件名**：water.md\n*   **精确行号**：L22\n*   **原文原句**：```text DV-204 ```"
+        },
+        {
+          "id": "D15",
+          "suite": "holdout",
+          "tok": 922,
+          "latency_s": 0.258,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            20
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D16",
+          "suite": "holdout",
+          "tok": 926,
+          "latency_s": 0.257,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            5,
+            9
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答"
+        },
+        {
+          "id": "D17",
+          "suite": "holdout",
+          "tok": 924,
+          "latency_s": 0.858,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。\n\n文档中关于“云织资料馆说明”（loom.md）提到：“储物柜最多可临时存放物品 48 小时。”这与用户问题中的\"72 小时”不符，且文档未提及 72 小时的存放时间。"
+        },
+        {
+          "id": "D18",
+          "suite": "holdout",
+          "tok": 924,
+          "latency_s": 0.842,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "无法回答。\n\n**依据：**\n文档 `loom.md` L9 条原文为：“只有银卡读者可以续借一次。”\n该信息表明并非“所有”读者（包括非银卡读者）都可以续借普通手稿，仅银卡读者有此权利。"
+        },
+        {
+          "id": "D19",
+          "suite": "holdout",
+          "tok": 930,
+          "latency_s": 1.277,
+          "facts": false,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答\n\n**依据说明：**\n文档 `water.md` 中关于循环水箱的描述为：“循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。”\n该句仅说明了“每增加一个标准装水刻度，水量增加 5 升”，并未提供初始总水量（即 80 升）与增加量之间的具体对应关系或计算公式，因此无法根据原文直接计算出加一个刻度后的总水量。"
+        },
+        {
+          "id": "D20",
+          "suite": "holdout",
+          "tok": 926,
+          "latency_s": 0.71,
+          "facts": false,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": false,
+          "response": "无法回答。\n\n虽然文档 `trail.md` L12 提到“每减少一个标准绳索配额，需要减去 4 米”，但并未说明初始的绳索配额是多少，因此无法计算出减少一个标准配额后剩余的具体数值。"
+        }
+      ]
+    }
+  ]
+}

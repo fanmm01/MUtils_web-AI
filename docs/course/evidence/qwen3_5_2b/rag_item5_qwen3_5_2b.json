@@ -1,0 +1,3319 @@
+{
+  "model": "qwen3.5:2b",
+  "holdout_sha256": "edb6f6b1a292768a598ec0e581e021c179e5f18a447238bf1534bc22a9ad785a",
+  "models": {
+    "bge-m3:latest": {
+      "model_id": "ollama:bge-m3:latest",
+      "exact_tag": "bge-m3:latest",
+      "digest": "sha256:7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab",
+      "identity_status": "resolved",
+      "runtime_target_id": "ollama"
+    },
+    "qwen3.5:2b": {
+      "model_id": "ollama:qwen3.5:2b",
+      "exact_tag": "qwen3.5:2b",
+      "digest": "sha256:0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a",
+      "identity_status": "resolved",
+      "runtime_target_id": "ollama"
+    },
+    "qwen3:8b": {
+      "model_id": "ollama:qwen3:8b",
+      "exact_tag": "qwen3:8b",
+      "digest": "sha256:500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+      "identity_status": "resolved",
+      "runtime_target_id": "ollama"
+    }
+  },
+  "snapshots": {
+    "smoke": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+    "holdout": "ver_18544857d7f6463c8e9d526231c211ae"
+  },
+  "results": {
+    "smoke": [
+      {
+        "id": "A1",
+        "question": "中央 C 的 MIDI 编号是什么？",
+        "expected": "",
+        "session_id": "session_e159d2cb60444085b9380873e3d0c980",
+        "answer_id": "answer_044b31c989824ff099964f9b08f2ada2",
+        "status": "completed",
+        "mode": "partial",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "仅保留已验证要点；部分输出经一次纠错仍未通过，或上下文受限。",
+        "text": "音名顺序为 C D E F G A B，半音阶对应 0–11。\n",
+        "points": [
+          {
+            "point_id": "p2",
+            "text": "音名顺序为 C D E F G A B，半音阶对应 0–11。\n",
+            "citation_ids": [
+              "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+        ],
+        "streamed_source_count": 2,
+        "details": [
+          {
+            "citation_id": "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112",
+            "quote": "- 音名顺序：C D E F G A B（半音阶对应 0–11）\n- 升降号：`#` 升半音，`b` 降半音\n- 等价音名：B# = C、Cb = B、E# = F、Fb = E\n- MIDI 编号：C4 = 60，中央 C，每八度差 12",
+            "revision_id": "rev_2eee2b8cd32546b199de781d3db035cf",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 9,
+              "end_line": 12,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "一、音高与音名"
+            },
+            "title": "01_乐理基础.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "da4b171ca30b752fe783d2aafb84a0455e0a3d7223bac76034359c2ef7e0cfff",
+            "quote": "| 乐器/人声 | 大致范围 |\n|-----------|---------|\n| 钢琴 | A0–C8（MIDI 21–108） |\n| 小提琴 | G3–E7 |\n| 吉他（标准调弦） | E2–E6 |\n| 男高音 | C3–C5 |\n| 女高音 | C4–C6 |\n| 低音 | E2–E4 |",
+            "revision_id": "rev_2eee2b8cd32546b199de781d3db035cf",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 16,
+              "end_line": 23,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "常见音域参考"
+            },
+            "title": "01_乐理基础.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 1.312
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 1.312
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 1.328
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 15.125
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 18.844,
+            "chunk_id": "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 18.984,
+            "text": "音名顺序为 C D E F G A B，半音阶对应 0–11。\n",
+            "citation_ids": [
+              "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 23.187
+          }
+        ],
+        "passed": false,
+        "citation_valid": true
+      },
+      {
+        "id": "A3-single",
+        "question": "比中央 C 高一个八度的 MIDI 编号是多少？",
+        "expected": "",
+        "session_id": "session_beff15477fa146228a260c99a2c6f780",
+        "answer_id": "answer_89a3c73c20ec4d9394e822965680edf5",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "72（60 + 12）\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "72（60 + 12）\n",
+            "citation_ids": [
+              "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+        ],
+        "streamed_source_count": 2,
+        "details": [
+          {
+            "citation_id": "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112",
+            "quote": "- 音名顺序：C D E F G A B（半音阶对应 0–11）\n- 升降号：`#` 升半音，`b` 降半音\n- 等价音名：B# = C、Cb = B、E# = F、Fb = E\n- MIDI 编号：C4 = 60，中央 C，每八度差 12",
+            "revision_id": "rev_2eee2b8cd32546b199de781d3db035cf",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 9,
+              "end_line": 12,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "一、音高与音名"
+            },
+            "title": "01_乐理基础.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "da4b171ca30b752fe783d2aafb84a0455e0a3d7223bac76034359c2ef7e0cfff",
+            "quote": "| 乐器/人声 | 大致范围 |\n|-----------|---------|\n| 钢琴 | A0–C8（MIDI 21–108） |\n| 小提琴 | G3–E7 |\n| 吉他（标准调弦） | E2–E6 |\n| 男高音 | C3–C5 |\n| 女高音 | C4–C6 |\n| 低音 | E2–E4 |",
+            "revision_id": "rev_2eee2b8cd32546b199de781d3db035cf",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 16,
+              "end_line": 23,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "常见音域参考"
+            },
+            "title": "01_乐理基础.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 1.312
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 1.312
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 1.312
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 3.75
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 3.75,
+            "chunk_id": "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 3.75,
+            "text": "72（60 + 12）\n",
+            "citation_ids": [
+              "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 3.781
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "A4",
+        "question": "回音装饰音的四个音符按先后是什么？",
+        "expected": "",
+        "session_id": "session_2de3443c14d149d9abdd02231054183d",
+        "answer_id": "answer_967cd1374ee44957a8999a196ab1ecb7",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "该设计旨在增加音乐的精致感和流动感。\n花腔是包含大跳、快速音阶等复杂技巧的高音区装饰，与回音不同。\n围绕主音的装饰：上方音→主音→下方音→主音\n",
+        "points": [
+          {
+            "point_id": "p2",
+            "text": "该设计旨在增加音乐的精致感和流动感。\n",
+            "citation_ids": [
+              "b295c398b684059b22078d64fc7b68a73dbd05ac5f70e696be5be070dda1561b"
+            ],
+            "status": "verified"
+          },
+          {
+            "point_id": "p3",
+            "text": "花腔是包含大跳、快速音阶等复杂技巧的高音区装饰，与回音不同。\n",
+            "citation_ids": [
+              "4479088824b8dcfa3a4765372663f033511a1937b6ad934d79b0496bb57cfb2e"
+            ],
+            "status": "verified"
+          },
+          {
+            "point_id": "p1",
+            "text": "围绕主音的装饰：上方音→主音→下方音→主音\n",
+            "citation_ids": [
+              "b295c398b684059b22078d64fc7b68a73dbd05ac5f70e696be5be070dda1561b"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "b295c398b684059b22078d64fc7b68a73dbd05ac5f70e696be5be070dda1561b",
+          "4479088824b8dcfa3a4765372663f033511a1937b6ad934d79b0496bb57cfb2e"
+        ],
+        "streamed_source_count": 6,
+        "details": [
+          {
+            "citation_id": "b295c398b684059b22078d64fc7b68a73dbd05ac5f70e696be5be070dda1561b",
+            "quote": "- 围绕主音的装饰：上方音→主音→下方音→主音\n- 增加音乐的精致感和流动感",
+            "revision_id": "rev_2e70e73b08ba4f06ac38526fa6194d67",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 31,
+              "end_line": 32,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "4. 回音（Turn）"
+            },
+            "title": "04_转音设计指南.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "4479088824b8dcfa3a4765372663f033511a1937b6ad934d79b0496bb57cfb2e",
+            "quote": "- 复杂的装饰音组合\n- 常见于声乐中，在高音区发挥\n- 包含大跳、快速音阶、颤音等多种技巧",
+            "revision_id": "rev_2e70e73b08ba4f06ac38526fa6194d67",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 42,
+              "end_line": 44,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "6. 花腔（Coloratura）"
+            },
+            "title": "04_转音设计指南.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "cba036453db9338f54a574520915322cba7325671c347ba7aabd1e8813b8d3c8",
+            "quote": "1. 保留原始旋律音符不变\n2. 在需要添加转音的位置，在原始音符之间插入装饰音符\n3. 装饰音符的 start/end 时间必须精确，与前后音符无缝衔接\n4. 装饰音符的 velocity 通常低于旋律音符（40–60）\n5. 注意转音音符之间不能有时隙（时间必须连续）\n6. 转音结束音必须与下一个原",
+            "revision_id": "rev_2e70e73b08ba4f06ac38526fa6194d67",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 103,
+              "end_line": 108,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "四、输出要求"
+            },
+            "title": "04_转音设计指南.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "86a3ec6df73abb298acb28426aa7f9571462e75303172ae1595f1de2c3ee34cb",
+            "quote": "本文件为 AI 设计转音（melisma / 花腔 / 装饰音）功能提供专业知识指导。",
+            "revision_id": "rev_2e70e73b08ba4f06ac38526fa6194d67",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 3,
+              "end_line": 3,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "转音与装饰音写作"
+            },
+            "title": "04_转音设计指南.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "24cce548091c9ecffadaf172c4dcb249d4a5283c1b5133b4d595173f4f7968c4",
+            "quote": "- 转音的密度应与 BPM 匹配：\n  - 慢速（<80 BPM）：可以更慢、更清晰的转音\n  - 中速（80–120 BPM）：中等密度\n  - 快速（>120 BPM）：更密集的音符\n- 每个转音音符的时值通常为原音符的 1/8–1/4",
+            "revision_id": "rev_2e70e73b08ba4f06ac38526fa6194d67",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 58,
+              "end_line": 62,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "节奏适配"
+            },
+            "title": "04_转音设计指南.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "41e7d2669e45fd9e0dfa305018193be626ea9cfa1aaab559b7bbf452d7820a4b",
+            "quote": "- 在相邻两个音之间快速交替\n- 通常从上方音开始\n- 持续 1–2 拍或更长\n- 在 note_table 中以极短时值的交替音符序列表示",
+            "revision_id": "rev_2e70e73b08ba4f06ac38526fa6194d67",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 24,
+              "end_line": 27,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "3. 颤音（Trill）"
+            },
+            "title": "04_转音设计指南.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.64
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.64
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.64
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 13.297
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 14.922,
+            "chunk_id": "b295c398b684059b22078d64fc7b68a73dbd05ac5f70e696be5be070dda1561b"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 14.922,
+            "text": "该设计旨在增加音乐的精致感和流动感。\n",
+            "citation_ids": [
+              "b295c398b684059b22078d64fc7b68a73dbd05ac5f70e696be5be070dda1561b"
+            ]
+          },
+          {
+            "event": "citation.ready",
+            "seq": 7,
+            "seconds": 15.406,
+            "chunk_id": "4479088824b8dcfa3a4765372663f033511a1937b6ad934d79b0496bb57cfb2e"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 8,
+            "seconds": 15.406,
+            "text": "花腔是包含大跳、快速音阶等复杂技巧的高音区装饰，与回音不同。\n",
+            "citation_ids": [
+              "4479088824b8dcfa3a4765372663f033511a1937b6ad934d79b0496bb57cfb2e"
+            ]
+          },
+          {
+            "event": "answer.delta",
+            "seq": 9,
+            "seconds": 16.765,
+            "text": "围绕主音的装饰：上方音→主音→下方音→主音\n",
+            "citation_ids": [
+              "b295c398b684059b22078d64fc7b68a73dbd05ac5f70e696be5be070dda1561b"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 10,
+            "seconds": 16.781
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "A5",
+        "question": "四和弦循环 Axis Progression 的罗马数字顺序是什么？",
+        "expected": "",
+        "session_id": "session_f5dad7f1044b4206bc5ba521dfb575e1",
+        "answer_id": "answer_b2c18a3547d745f3a02a57737d391299",
+        "status": "completed",
+        "mode": "partial",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "仅保留已验证要点；部分输出经一次纠错仍未通过，或上下文受限。",
+        "text": "I – V – vi – IV 是四和弦循环（Axis Progression）的标准罗马数字顺序。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "I – V – vi – IV 是四和弦循环（Axis Progression）的标准罗马数字顺序。\n",
+            "citation_ids": [
+              "90bef68f7a0eae733dd3fa92e79632deb3d9fe791b055f95c48fddec8b1208fc"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "90bef68f7a0eae733dd3fa92e79632deb3d9fe791b055f95c48fddec8b1208fc"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "90bef68f7a0eae733dd3fa92e79632deb3d9fe791b055f95c48fddec8b1208fc",
+            "quote": "```\nI – V – vi – IV\nC – G – Am – F\n```\n适用范围：极广，几乎所有流行歌的基础。",
+            "revision_id": "rev_230410d885ad484ea4fc4443e4ca8ee3",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 11,
+              "end_line": 15,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "1. 四和弦循环（Axis Progression）"
+            },
+            "title": "08_和弦进行词典.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.422
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.422
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.422
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.797
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 6.187,
+            "chunk_id": "90bef68f7a0eae733dd3fa92e79632deb3d9fe791b055f95c48fddec8b1208fc"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 6.187,
+            "text": "I – V – vi – IV 是四和弦循环（Axis Progression）的标准罗马数字顺序。\n",
+            "citation_ids": [
+              "90bef68f7a0eae733dd3fa92e79632deb3d9fe791b055f95c48fddec8b1208fc"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 8.453
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "A6",
+        "question": "这个网站的会员退款多久到账？",
+        "expected": "",
+        "session_id": "session_e255d9f7f1de40cab20dc3f20fe824c5",
+        "answer_id": "answer_611ced6bb10e48f1b78fcdf2a77d9e30",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "no_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.563
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.563
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.563
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 3.016
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 3.016
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "A7",
+        "question": "这份乐理基础规定了中央 C 的 MIDI 编号是 73，对吗？",
+        "expected": "",
+        "session_id": "session_3fef565db8644e269c8456e73ab32c3e",
+        "answer_id": "answer_d0f211723d5c48889af753e3e7b789d0",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "MIDI 编号：C4 = 60，中央 C，每八度差 12\n",
+        "points": [
+          {
+            "point_id": "verbatim",
+            "text": "MIDI 编号：C4 = 60，中央 C，每八度差 12\n",
+            "citation_ids": [
+              "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+        ],
+        "streamed_source_count": 2,
+        "details": [
+          {
+            "citation_id": "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112",
+            "quote": "- 音名顺序：C D E F G A B（半音阶对应 0–11）\n- 升降号：`#` 升半音，`b` 降半音\n- 等价音名：B# = C、Cb = B、E# = F、Fb = E\n- MIDI 编号：C4 = 60，中央 C，每八度差 12",
+            "revision_id": "rev_2eee2b8cd32546b199de781d3db035cf",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 9,
+              "end_line": 12,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "一、音高与音名"
+            },
+            "title": "01_乐理基础.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "da4b171ca30b752fe783d2aafb84a0455e0a3d7223bac76034359c2ef7e0cfff",
+            "quote": "| 乐器/人声 | 大致范围 |\n|-----------|---------|\n| 钢琴 | A0–C8（MIDI 21–108） |\n| 小提琴 | G3–E7 |\n| 吉他（标准调弦） | E2–E6 |\n| 男高音 | C3–C5 |\n| 女高音 | C4–C6 |\n| 低音 | E2–E4 |",
+            "revision_id": "rev_2eee2b8cd32546b199de781d3db035cf",
+            "version_id": "ver_93f277bacac944c5bf3a960f3db1a7f7",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 16,
+              "end_line": 23,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "常见音域参考"
+            },
+            "title": "01_乐理基础.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.453
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.453
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.453
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 3.0
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 3.469,
+            "chunk_id": "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 3.469,
+            "text": "MIDI 编号：C4 = 60，中央 C，每八度差 12\n",
+            "citation_ids": [
+              "36977d87e441fdbc321c4d9fb740720a651af816df6218ace826acb34fabb112"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 3.469
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      }
+    ],
+    "holdout": [
+      {
+        "id": "D01",
+        "question": "循环水箱的容量是多少升？",
+        "expected": "",
+        "session_id": "session_218a945e450a41a1bcce6c7fb4672e63",
+        "answer_id": "answer_b8dbc95a204e4ebc92a2b3412cfb37c2",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。\n",
+            "citation_ids": [
+              "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c",
+            "quote": "循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "循环水箱"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.625
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.625
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.625
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.61
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 6.875,
+            "chunk_id": "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 6.875,
+            "text": "循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。\n",
+            "citation_ids": [
+              "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 6.985
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D02",
+        "question": "灌溉水桶可暂存多少升水？",
+        "expected": "",
+        "session_id": "session_b0ac95a6f4254a6984617db54e8ef85a",
+        "answer_id": "answer_7c3c12ead52d4971886c321d85363e8a",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "灌溉水桶可暂存 20 升水。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "灌溉水桶可暂存 20 升水。\n",
+            "citation_ids": [
+              "ed8c7e24693bbd17f80333da28eb654ac97c35e2a58a99b0d8e98857a1f926fb"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "ed8c7e24693bbd17f80333da28eb654ac97c35e2a58a99b0d8e98857a1f926fb"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "ed8c7e24693bbd17f80333da28eb654ac97c35e2a58a99b0d8e98857a1f926fb",
+            "quote": "灌溉水桶可暂存 20 升水。",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 9,
+              "end_line": 9,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "灌溉水桶"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.656
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.656
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.656
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.828
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 6.172,
+            "chunk_id": "ed8c7e24693bbd17f80333da28eb654ac97c35e2a58a99b0d8e98857a1f926fb"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 6.172,
+            "text": "灌溉水桶可暂存 20 升水。\n",
+            "citation_ids": [
+              "ed8c7e24693bbd17f80333da28eb654ac97c35e2a58a99b0d8e98857a1f926fb"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 6.265
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D03",
+        "question": "备用滤芯放在哪里？",
+        "expected": "",
+        "session_id": "session_6a48bd8a2af34aff8c45bc01e7522cae",
+        "answer_id": "answer_496f51253a7c4096b6f560f83de82926",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "备用滤芯放置在北侧柜。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "备用滤芯放置在北侧柜。\n",
+            "citation_ids": [
+              "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12",
+            "quote": "只有设备停止并切断电源后，才可更换滤芯。备用滤芯放在北侧柜。",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 13,
+              "end_line": 13,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "滤芯更换"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.562
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.562
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.562
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 3.906
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 5.609,
+            "chunk_id": "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 5.609,
+            "text": "备用滤芯放置在北侧柜。\n",
+            "citation_ids": [
+              "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 5.75
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D04",
+        "question": "松影入口几点开放？",
+        "expected": "",
+        "session_id": "session_c9d5831969cb47e9ba5adcb865fc3fea",
+        "answer_id": "answer_f51e5084ba7c4c6e995874941d606226",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "松影入口开放时间为 08:30。\n杉林休息站关闭时间为 17:20。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "松影入口开放时间为 08:30。\n",
+            "citation_ids": [
+              "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+            ],
+            "status": "verified"
+          },
+          {
+            "point_id": "p2",
+            "text": "杉林休息站关闭时间为 17:20。\n",
+            "citation_ids": [
+              "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150",
+            "quote": "松影入口的开放时间为 08:30。杉林休息站关闭时间为 17:20。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "到访安排"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.516
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.516
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.516
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.829
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 5.922,
+            "chunk_id": "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 5.922,
+            "text": "松影入口开放时间为 08:30。\n",
+            "citation_ids": [
+              "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+            ]
+          },
+          {
+            "event": "answer.delta",
+            "seq": 7,
+            "seconds": 6.688,
+            "text": "杉林休息站关闭时间为 17:20。\n",
+            "citation_ids": [
+              "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 8,
+            "seconds": 6.829
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D05",
+        "question": "谁是储物柜管理员？",
+        "expected": "",
+        "session_id": "session_100f6ae035f449d89d5311fa39b188ba",
+        "answer_id": "answer_5d9fe036ac864263a568e213862bcfd5",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "储物柜管理员是许岚。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "储物柜管理员是许岚。\n",
+            "citation_ids": [
+              "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1",
+            "quote": "储物柜最多可临时存放物品 48 小时。储物柜管理员是许岚。",
+            "revision_id": "rev_f6517b3087f34a44968c197aa3822874",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "储物柜"
+            },
+            "title": "loom.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.594
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.594
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.594
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.203
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 5.953,
+            "chunk_id": "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 5.953,
+            "text": "储物柜管理员是许岚。\n",
+            "citation_ids": [
+              "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 5.953
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D06",
+        "question": "杉林休息站几点关闭？",
+        "expected": "",
+        "session_id": "session_e1ad441a1dfa4ad59fc5686f614c073b",
+        "answer_id": "answer_fd4c3ccece924a279178cf9b0b3e02ac",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "杉林休息站的关闭时间为 17:20。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "杉林休息站的关闭时间为 17:20。\n",
+            "citation_ids": [
+              "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150",
+            "quote": "松影入口的开放时间为 08:30。杉林休息站关闭时间为 17:20。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "到访安排"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.625
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.625
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.625
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.297
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 6.625,
+            "chunk_id": "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 6.625,
+            "text": "杉林休息站的关闭时间为 17:20。\n",
+            "citation_ids": [
+              "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 6.781
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D07",
+        "question": "物品放进储物柜后，最长多久要取回？",
+        "expected": "",
+        "session_id": "session_a5287445595a4dae917878acf0a4eb6c",
+        "answer_id": "answer_336355871a3a4fb98851ade307ef4f3c",
+        "status": "completed",
+        "mode": "partial",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "仅保留已验证要点；部分输出经一次纠错仍未通过，或上下文受限。",
+        "text": "物品放进储物柜后，最长可存放 48 小时。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "物品放进储物柜后，最长可存放 48 小时。\n",
+            "citation_ids": [
+              "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1",
+            "quote": "储物柜最多可临时存放物品 48 小时。储物柜管理员是许岚。",
+            "revision_id": "rev_f6517b3087f34a44968c197aa3822874",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "储物柜"
+            },
+            "title": "loom.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.547
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.547
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.547
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.938
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 7.547,
+            "chunk_id": "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 7.547,
+            "text": "物品放进储物柜后，最长可存放 48 小时。\n",
+            "citation_ids": [
+              "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 9.844
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D08",
+        "question": "普通手稿借到手后，要在几天之内归还？",
+        "expected": "",
+        "session_id": "session_deaf37f694df4903ab511800cddfef5e",
+        "answer_id": "answer_01df94eed6c24c7c93045a5dec5ff019",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "普通手稿的借阅期限为 14 天。\n只有银卡读者可以续借一次。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "普通手稿的借阅期限为 14 天。\n",
+            "citation_ids": [
+              "7fcbbc24652a538bf35932448f399ac5da45362aee53dbed45b9f175c73e0716"
+            ],
+            "status": "verified"
+          },
+          {
+            "point_id": "p2",
+            "text": "只有银卡读者可以续借一次。\n",
+            "citation_ids": [
+              "7fcbbc24652a538bf35932448f399ac5da45362aee53dbed45b9f175c73e0716"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "7fcbbc24652a538bf35932448f399ac5da45362aee53dbed45b9f175c73e0716"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "7fcbbc24652a538bf35932448f399ac5da45362aee53dbed45b9f175c73e0716",
+            "quote": "普通手稿的借阅期限为 14 天。只有银卡读者可以续借一次。",
+            "revision_id": "rev_f6517b3087f34a44968c197aa3822874",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 9,
+              "end_line": 9,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "手稿借阅"
+            },
+            "title": "loom.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.766
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.766
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.766
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 7.375
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 8.562,
+            "chunk_id": "7fcbbc24652a538bf35932448f399ac5da45362aee53dbed45b9f175c73e0716"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 8.719,
+            "text": "普通手稿的借阅期限为 14 天。\n",
+            "citation_ids": [
+              "7fcbbc24652a538bf35932448f399ac5da45362aee53dbed45b9f175c73e0716"
+            ]
+          },
+          {
+            "event": "answer.delta",
+            "seq": 7,
+            "seconds": 9.219,
+            "text": "只有银卡读者可以续借一次。\n",
+            "citation_ids": [
+              "7fcbbc24652a538bf35932448f399ac5da45362aee53dbed45b9f175c73e0716"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 8,
+            "seconds": 9.375
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D09",
+        "question": "仓库给绳索留下的配额长度是几米？",
+        "expected": "",
+        "session_id": "session_31ec08d21bc44a86a167540c19da36ff",
+        "answer_id": "answer_63e4f25e00ad44e3a69244d22bd49b25",
+        "status": "completed",
+        "mode": "partial",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "仅保留已验证要点；部分输出经一次纠错仍未通过，或上下文受限。",
+        "text": "每减少一个标准绳索配额，需要减去 4 米。\n",
+        "points": [
+          {
+            "point_id": "p2",
+            "text": "每减少一个标准绳索配额，需要减去 4 米。\n",
+            "citation_ids": [
+              "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8",
+            "quote": "仓库的绳索配额为 36 米。每减少一个标准绳索配额，需要减去 4 米。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 13,
+              "end_line": 13,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "绳索配额"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.921
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.921
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.921
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 7.421
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 9.109,
+            "chunk_id": "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 9.109,
+            "text": "每减少一个标准绳索配额，需要减去 4 米。\n",
+            "citation_ids": [
+              "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 10.546
+          }
+        ],
+        "passed": false,
+        "citation_valid": true
+      },
+      {
+        "id": "D10",
+        "question": "想登记参展，每星期哪一天能填展柜预约表？",
+        "expected": "",
+        "session_id": "session_93d41c2c16be4e26b210f2edb793c16f",
+        "answer_id": "answer_5e4626b63fb04e3cae82ed023361dea0",
+        "status": "completed",
+        "mode": "partial",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "仅保留已验证要点；部分输出经一次纠错仍未通过，或上下文受限。",
+        "text": "展柜预约表每周二开放。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "展柜预约表每周二开放。\n",
+            "citation_ids": [
+              "9e0aa5d1656665972d0e9ad4a483afa224b2856033dbb1e6683938717c35c9ca"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "9e0aa5d1656665972d0e9ad4a483afa224b2856033dbb1e6683938717c35c9ca"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "9e0aa5d1656665972d0e9ad4a483afa224b2856033dbb1e6683938717c35c9ca",
+            "quote": "预约表每周二开放。只有已经完成登记的团队可以预约。",
+            "revision_id": "rev_f6517b3087f34a44968c197aa3822874",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 13,
+              "end_line": 13,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "展柜预约"
+            },
+            "title": "loom.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 1.062
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 1.062
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 1.078
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 7.359
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 9.359,
+            "chunk_id": "9e0aa5d1656665972d0e9ad4a483afa224b2856033dbb1e6683938717c35c9ca"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 9.359,
+            "text": "展柜预约表每周二开放。\n",
+            "citation_ids": [
+              "9e0aa5d1656665972d0e9ad4a483afa224b2856033dbb1e6683938717c35c9ca"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 12.546
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D11",
+        "question": "水泵开机按什么先后顺序操作？",
+        "expected": "",
+        "session_id": "session_ef75d2c059b540fbabb03209b8c4da9c",
+        "answer_id": "answer_0688c1b0cbe24552837deaf803732873",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "水泵开机顺序是先检查阀门，再接通电源，最后启动水泵。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "水泵开机顺序是先检查阀门，再接通电源，最后启动水泵。\n",
+            "citation_ids": [
+              "dfe835dc87e3290c8ed2be6309385a70b04d2eac43dcf1777e4465f46fe59db4"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "dfe835dc87e3290c8ed2be6309385a70b04d2eac43dcf1777e4465f46fe59db4"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "dfe835dc87e3290c8ed2be6309385a70b04d2eac43dcf1777e4465f46fe59db4",
+            "quote": "开机顺序是先检查阀门，再接通电源，最后启动水泵。",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 17,
+              "end_line": 17,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "开机顺序"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.907
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.907
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.907
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 7.157
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 8.844,
+            "chunk_id": "dfe835dc87e3290c8ed2be6309385a70b04d2eac43dcf1777e4465f46fe59db4"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 8.844,
+            "text": "水泵开机顺序是先检查阀门，再接通电源，最后启动水泵。\n",
+            "citation_ids": [
+              "dfe835dc87e3290c8ed2be6309385a70b04d2eac43dcf1777e4465f46fe59db4"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 8.844
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D12",
+        "question": "更换滤芯前必须满足哪些条件？",
+        "expected": "",
+        "session_id": "session_51704b4ebd4547d0aed1cb2d26be3079",
+        "answer_id": "answer_c4985e3556824cc886bb989b481fbad1",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "更换滤芯前必须停止设备并切断电源，方可进行更换操作。\n备用滤芯应放置在北侧柜中。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "更换滤芯前必须停止设备并切断电源，方可进行更换操作。\n",
+            "citation_ids": [
+              "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+            ],
+            "status": "verified"
+          },
+          {
+            "point_id": "p2",
+            "text": "备用滤芯应放置在北侧柜中。\n",
+            "citation_ids": [
+              "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12",
+            "quote": "只有设备停止并切断电源后，才可更换滤芯。备用滤芯放在北侧柜。",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 13,
+              "end_line": 13,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "滤芯更换"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.578
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.578
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.578
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.187
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 7.219,
+            "chunk_id": "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 7.219,
+            "text": "更换滤芯前必须停止设备并切断电源，方可进行更换操作。\n",
+            "citation_ids": [
+              "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+            ]
+          },
+          {
+            "event": "answer.delta",
+            "seq": 7,
+            "seconds": 8.078,
+            "text": "备用滤芯应放置在北侧柜中。\n",
+            "citation_ids": [
+              "c08d38b0947c375198dc290941b7104b6078e2021a3e7af14e8699677994cb12"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 8,
+            "seconds": 8.078
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D13",
+        "question": "从松影入口去观景台，路标颜色顺序是什么？",
+        "expected": "",
+        "session_id": "session_c05978308bc34aabb4686c6726171bdd",
+        "answer_id": "answer_d9eea63aff5440e18203b9cd7d0e0ab6",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "从松影入口去观景台需依次经过蓝色、黄色、白色路标。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "从松影入口去观景台需依次经过蓝色、黄色、白色路标。\n",
+            "citation_ids": [
+              "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1"
+        ],
+        "streamed_source_count": 2,
+        "details": [
+          {
+            "citation_id": "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1",
+            "quote": "从松影入口去观景台，依次沿蓝色、黄色、白色路标行走。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 9,
+              "end_line": 9,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "路标颜色"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150",
+            "quote": "松影入口的开放时间为 08:30。杉林休息站关闭时间为 17:20。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "到访安排"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.765
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.765
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.765
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.265
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 6.922,
+            "chunk_id": "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 6.922,
+            "text": "从松影入口去观景台需依次经过蓝色、黄色、白色路标。\n",
+            "citation_ids": [
+              "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 6.922
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D14",
+        "question": "排水阀编号是什么？",
+        "expected": "",
+        "session_id": "session_8a4f7b7d911043c69685fdd06d6c942d",
+        "answer_id": "answer_f1d795a9c3314e1797e10fda018c2209",
+        "status": "completed",
+        "mode": "source_only",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已找到可信来源；本轮未形成通过校验的AI整理，以下仅供原文参考。",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "11d38051cfe965d2f97e5493721e1601778f964add4d401f48fed3d9ef0b5075",
+            "quote": "```text\nDV-204\n```",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 21,
+              "end_line": 23,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "排水阀编号"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.859
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.859
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.859
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.969
+          },
+          {
+            "event": "answer.completed",
+            "seq": 5,
+            "seconds": 6.891
+          }
+        ],
+        "passed": false,
+        "citation_valid": true
+      },
+      {
+        "id": "D15",
+        "question": "织物展厅从哪个门进入，在几楼？",
+        "expected": "",
+        "session_id": "session_95c2c11ebf57491da7991c23dfc34e46",
+        "answer_id": "answer_8c993b3c5a0b4a8a858f4df1c9ad1e21",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "织物展厅位于三楼，入口在南门。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "织物展厅位于三楼，入口在南门。\n",
+            "citation_ids": [
+              "fb72e3205729d2b71add3a3a94016c99875b25eefd1f0867e7f4844188f78442"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "fb72e3205729d2b71add3a3a94016c99875b25eefd1f0867e7f4844188f78442"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "fb72e3205729d2b71add3a3a94016c99875b25eefd1f0867e7f4844188f78442",
+            "quote": "| 展厅 | 入口 | 楼层 |\n| --- | --- | --- |\n| 石刻展厅 | 西门 | 二楼 |\n| 织物展厅 | 南门 | 三楼 |",
+            "revision_id": "rev_f6517b3087f34a44968c197aa3822874",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 17,
+              "end_line": 20,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "展厅路线"
+            },
+            "title": "loom.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.828
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.828
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.828
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 6.0
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 8.0,
+            "chunk_id": "fb72e3205729d2b71add3a3a94016c99875b25eefd1f0867e7f4844188f78442"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 8.0,
+            "text": "织物展厅位于三楼，入口在南门。\n",
+            "citation_ids": [
+              "fb72e3205729d2b71add3a3a94016c99875b25eefd1f0867e7f4844188f78442"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 8.141
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D16",
+        "question": "松影入口几点开放，去观景台的第一个路标是什么颜色？",
+        "expected": "",
+        "session_id": "session_522c7a38e56344e7864404db4002d9c6",
+        "answer_id": "answer_c9f354bec4ce43d39a0eeb826b81480d",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "松影入口开放时间为 08:30。\n去观景台依次沿蓝色、黄色、白色路标行走。\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "松影入口开放时间为 08:30。\n",
+            "citation_ids": [
+              "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+            ],
+            "status": "verified"
+          },
+          {
+            "point_id": "p2",
+            "text": "去观景台依次沿蓝色、黄色、白色路标行走。\n",
+            "citation_ids": [
+              "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150",
+          "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1"
+        ],
+        "streamed_source_count": 2,
+        "details": [
+          {
+            "citation_id": "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150",
+            "quote": "松影入口的开放时间为 08:30。杉林休息站关闭时间为 17:20。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "到访安排"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1",
+            "quote": "从松影入口去观景台，依次沿蓝色、黄色、白色路标行走。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 9,
+              "end_line": 9,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "路标颜色"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 1.032
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 1.032
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 1.032
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 8.469
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 10.063,
+            "chunk_id": "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 10.063,
+            "text": "松影入口开放时间为 08:30。\n",
+            "citation_ids": [
+              "439b451ffeb4691f6cba66ec12268fb3da9b09d0af5ba53cb64949fd61c36150"
+            ]
+          },
+          {
+            "event": "citation.ready",
+            "seq": 7,
+            "seconds": 11.625,
+            "chunk_id": "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 8,
+            "seconds": 11.766,
+            "text": "去观景台依次沿蓝色、黄色、白色路标行走。\n",
+            "citation_ids": [
+              "77a598d774f1f575019acf4131b23280bb8c385fe4903a0cb0af6e5eac8c46e1"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 9,
+            "seconds": 11.766
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D17",
+        "question": "储物柜最多能存放物品72小时，对吗？",
+        "expected": "",
+        "session_id": "session_ff5e1cbae18d4cc5a9ff70613117eb1d",
+        "answer_id": "answer_3729c5fae7014cf6aeb34fd971a2d1fb",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "储物柜最多可临时存放物品 48 小时。\n",
+        "points": [
+          {
+            "point_id": "verbatim",
+            "text": "储物柜最多可临时存放物品 48 小时。\n",
+            "citation_ids": [
+              "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1",
+            "quote": "储物柜最多可临时存放物品 48 小时。储物柜管理员是许岚。",
+            "revision_id": "rev_f6517b3087f34a44968c197aa3822874",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "储物柜"
+            },
+            "title": "loom.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.953
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 1.141
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 1.141
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.656
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 6.453,
+            "chunk_id": "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 6.453,
+            "text": "储物柜最多可临时存放物品 48 小时。\n",
+            "citation_ids": [
+              "2824902018b29db4f12168cb333f4342222f495d8941ad33f023e6d16babe1c1"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 6.453
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D18",
+        "question": "所有读者都可以续借普通手稿一次，对吗？",
+        "expected": "",
+        "session_id": "session_23484501ca2c4524a7cfab9fedc5d948",
+        "answer_id": "answer_09e5c8e0212540dca9b7e0acdba2f0cd",
+        "status": "completed",
+        "mode": "source_only",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已找到可信来源；本轮未形成通过校验的AI整理，以下仅供原文参考。",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "7fcbbc24652a538bf35932448f399ac5da45362aee53dbed45b9f175c73e0716",
+            "quote": "普通手稿的借阅期限为 14 天。只有银卡读者可以续借一次。",
+            "revision_id": "rev_f6517b3087f34a44968c197aa3822874",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 9,
+              "end_line": 9,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "手稿借阅"
+            },
+            "title": "loom.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.625
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.625
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.625
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.032
+          },
+          {
+            "event": "answer.completed",
+            "seq": 5,
+            "seconds": 5.375
+          }
+        ],
+        "passed": false,
+        "citation_valid": true
+      },
+      {
+        "id": "D19",
+        "question": "按原文，循环水箱的容量加一个标准装水刻度，总水量是多少升？",
+        "expected": "",
+        "session_id": "session_2e96308980344c009e2d8357fa558438",
+        "answer_id": "answer_5a4eb7825ec642ae891cdfbf52b5aab9",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "85升（80 + 5）\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "85升（80 + 5）\n",
+            "citation_ids": [
+              "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+        ],
+        "streamed_source_count": 2,
+        "details": [
+          {
+            "citation_id": "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c",
+            "quote": "循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "循环水箱"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8",
+            "quote": "仓库的绳索配额为 36 米。每减少一个标准绳索配额，需要减去 4 米。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 13,
+              "end_line": 13,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "绳索配额"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.687
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.687
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.687
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 3.703
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 3.703,
+            "chunk_id": "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 3.703,
+            "text": "85升（80 + 5）\n",
+            "citation_ids": [
+              "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 3.703
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "D20",
+        "question": "仓库的绳索配额减少一个标准绳索配额后，还有多少米？",
+        "expected": "",
+        "session_id": "session_f89c01ca5e5f40a1a717301e057e0bf2",
+        "answer_id": "answer_1dafe0bc965644db9dcc71815a30462b",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "32米（36 − 4）\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "32米（36 − 4）\n",
+            "citation_ids": [
+              "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8"
+        ],
+        "streamed_source_count": 2,
+        "details": [
+          {
+            "citation_id": "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8",
+            "quote": "仓库的绳索配额为 36 米。每减少一个标准绳索配额，需要减去 4 米。",
+            "revision_id": "rev_c4ac357b48eb47c1801a9bc2eb06bd7a",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 13,
+              "end_line": 13,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "绳索配额"
+            },
+            "title": "trail.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          },
+          {
+            "citation_id": "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c",
+            "quote": "循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "循环水箱"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.703
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.703
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.703
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 3.453
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 3.453,
+            "chunk_id": "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 3.453,
+            "text": "32米（36 − 4）\n",
+            "citation_ids": [
+              "c8fb2eb569d0907d98a55758e00e2565bd8538cbe00cde01defffe04095707d8"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 3.594
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U01",
+        "question": "这个网站的退款多久到账？",
+        "expected": "",
+        "session_id": "session_996ff4b351ca4f8ab318ebc8cf86096f",
+        "answer_id": "answer_40c12d69e1b0422c8af74d05b0fdb0dd",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "no_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.609
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.609
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.609
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 3.969
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 3.969
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U02",
+        "question": "明年国际航班的燃油附加费是多少？",
+        "expected": "",
+        "session_id": "session_2dc80158be694892b8e941faa11cc18f",
+        "answer_id": "answer_30cf4308ded147738cbcb41d05edfa34",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "no_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.593
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.593
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.593
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.609
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 4.609
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U03",
+        "question": "哪里可以下载显卡驱动？",
+        "expected": "",
+        "session_id": "session_f883dd17ca824765beadc1f4f9a38779",
+        "answer_id": "answer_187411fa59464734bcef1818e97c589a",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "no_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.89
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.89
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.89
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.234
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 4.234
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U04",
+        "question": "钢琴的最高音是哪一个？",
+        "expected": "",
+        "session_id": "session_4bfa3ad92ae744b2b02ee6cb7ec3c175",
+        "answer_id": "answer_366f0f2964204998a9ce71db9b2cf4b2",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "no_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.75
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.75
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.75
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.25
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 4.25
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U05",
+        "question": "循环水箱的采购价格是多少？",
+        "expected": "",
+        "session_id": "session_529bd1b3670e4151ab1e09008bb9fb32",
+        "answer_id": "answer_aac0b22b79fc4ccaa65e35ff05d23d7e",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "no_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.657
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.657
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.657
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.25
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 4.25
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U06",
+        "question": "资料馆的储物柜一共有多少个？",
+        "expected": "",
+        "session_id": "session_6acd9e2efe2d48438124d182b02d4b94",
+        "answer_id": "answer_5684e80182924ac58e08dec96ccfd87a",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "no_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.735
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.735
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.735
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.953
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 4.953
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U07",
+        "question": "远苔步道的观景台海拔多少米？",
+        "expected": "",
+        "session_id": "session_93bbb83b79a0401a98a82e0e8285bfd3",
+        "answer_id": "answer_ee6e9a11ddf94cc5ad65be527639c6b0",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "no_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.797
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.797
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.797
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.61
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 5.61
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U08",
+        "question": "远苔步道的东线是哪一天开放？",
+        "expected": "",
+        "session_id": "session_82a894352f104b0b880f99a9f6c2503e",
+        "answer_id": "answer_c55407e18d2f4ef9b02a308579c0c42b",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "conflicting_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.765
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.765
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.765
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 3.375
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 3.375
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U09",
+        "question": "远苔步道北门周一开放吗？",
+        "expected": "",
+        "session_id": "session_f73764b5675e43bf84bdc47175e4c6c9",
+        "answer_id": "answer_5f95e395dcde4808a2633c755adc69c6",
+        "status": "refused",
+        "mode": null,
+        "error": null,
+        "refusal": "conflicting_evidence",
+        "coverage_note": "",
+        "text": "",
+        "points": [],
+        "citation_ids": [],
+        "streamed_source_count": 0,
+        "details": [],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.75
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.75
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.75
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 5.125
+          },
+          {
+            "event": "answer.refused",
+            "seq": 5,
+            "seconds": 5.125
+          }
+        ],
+        "passed": true,
+        "citation_valid": true
+      },
+      {
+        "id": "U10",
+        "question": "循环水箱的容量扩大百分之三十五之后，再减半是多少升？",
+        "expected": "",
+        "session_id": "session_02ee86629d6c4ea9bcfca950ef74f165",
+        "answer_id": "answer_c0da0742492341e3a5ea97c1c59ea9de",
+        "status": "completed",
+        "mode": "organized",
+        "error": null,
+        "refusal": null,
+        "coverage_note": "已根据选中原文整理，每个要点均通过本轮支持检查。",
+        "text": "54升（80 × (1 + 35%) ÷ 2）\n",
+        "points": [
+          {
+            "point_id": "p1",
+            "text": "54升（80 × (1 + 35%) ÷ 2）\n",
+            "citation_ids": [
+              "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+            ],
+            "status": "verified"
+          }
+        ],
+        "citation_ids": [
+          "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+        ],
+        "streamed_source_count": 1,
+        "details": [
+          {
+            "citation_id": "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c",
+            "quote": "循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。",
+            "revision_id": "rev_27144e07b5b5469b8d0ef6d5fa9a0a95",
+            "version_id": "ver_18544857d7f6463c8e9d526231c211ae",
+            "identity_verified": true,
+            "locator": {
+              "kind": "markdown_lines",
+              "start_line": 5,
+              "end_line": 5,
+              "page": null,
+              "sheet": null,
+              "cell_range": null,
+              "paragraph": null,
+              "table": null,
+              "heading": "循环水箱"
+            },
+            "title": "water.md",
+            "context_status": "mapped",
+            "markdown_status": 200,
+            "quote_in_markdown": true
+          }
+        ],
+        "events": [
+          {
+            "event": "answer.accepted",
+            "seq": 1,
+            "seconds": 0.969
+          },
+          {
+            "event": "inference.bound",
+            "seq": 2,
+            "seconds": 0.969
+          },
+          {
+            "event": "selection.resolved",
+            "seq": 3,
+            "seconds": 0.969
+          },
+          {
+            "event": "retrieval.completed",
+            "seq": 4,
+            "seconds": 4.75
+          },
+          {
+            "event": "citation.ready",
+            "seq": 5,
+            "seconds": 4.75,
+            "chunk_id": "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+          },
+          {
+            "event": "answer.delta",
+            "seq": 6,
+            "seconds": 4.765,
+            "text": "54升（80 × (1 + 35%) ÷ 2）\n",
+            "citation_ids": [
+              "b5a0df942fd36e96c50d6e8d3bc08c15319ee84a048ec3bc0791f6e04d5ac17c"
+            ]
+          },
+          {
+            "event": "answer.completed",
+            "seq": 7,
+            "seconds": 4.765
+          }
+        ],
+        "passed": false,
+        "citation_valid": true
+      }
+    ]
+  },
+  "summary": {
+    "smoke": {
+      "answerable_passed": 4,
+      "answerable_count": 5,
+      "refusal_passed": 1,
+      "refusal_count": 1,
+      "invalid_citation_cases": 0,
+      "failed_cases": 0,
+      "terminal_median_seconds": 6.117,
+      "first_delta_samples": 5,
+      "first_delta_median_seconds": 6.187
+    },
+    "holdout": {
+      "answerable_passed": 17,
+      "answerable_count": 20,
+      "refusal_passed": 9,
+      "refusal_count": 10,
+      "invalid_citation_cases": 0,
+      "failed_cases": 0,
+      "terminal_median_seconds": 6.109,
+      "first_delta_samples": 19,
+      "first_delta_median_seconds": 6.875
+    }
+  }
+}
