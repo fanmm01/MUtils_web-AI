@@ -626,7 +626,41 @@ def run_command(
 # --------------------------------------------------------------------------- #
 
 
+def _ensure_submodules() -> int:
+    """Populate Git submodules (notably ``packages/docloc``) after a plain clone."""
+    marker = ROOT / "packages" / "docloc" / "pyproject.toml"
+    if marker.is_file():
+        return 0
+    if not (ROOT / ".git").exists():
+        fail(
+            f"missing {marker} and no .git metadata found; "
+            "clone with `git clone --recurse-submodules https://github.com/fanmm01/MUtils_web-AI.git`."
+        )
+        return 1
+    git = shutil.which("git")
+    if not git:
+        fail("git is not on PATH; cannot initialize submodule packages/docloc")
+        return 1
+    say("[setup] packages/docloc submodule is empty; initializing automatically...")
+    code = run_command(
+        "git submodule update --init --recursive",
+        [git, "submodule", "update", "--init", "--recursive"],
+    )
+    if code != 0:
+        return code
+    if not marker.is_file():
+        fail(
+            f"submodule initialization finished but {marker} is still missing; "
+            "verify network access to https://github.com/fanmm01/docloc.git"
+        )
+        return 1
+    return 0
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
+    code = _ensure_submodules()
+    if code != 0:
+        return code
     uv = shutil.which("uv")
     if not uv:
         fail("uv is not on PATH; see https://docs.astral.sh/uv/")
@@ -1138,6 +1172,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for tool in ("uv", "node", "npm"):
         path = shutil.which(tool)
         record(tool, path is not None, path or "not on PATH")
+    docloc_manifest = ROOT / "packages" / "docloc" / "pyproject.toml"
+    docloc_detail = (
+        str(docloc_manifest)
+        if docloc_manifest.is_file()
+        else "empty; run `python scripts/run.py setup`"
+    )
+    record("docloc submodule", docloc_manifest.is_file(), docloc_detail)
     record("node_modules", (ROOT / "node_modules").is_dir(), str(ROOT / "node_modules"))
     bundle = ROOT / "WebWidget" / "dist" / "qa-widget.js"
     record("widget bundle", bundle.is_file(), str(bundle))

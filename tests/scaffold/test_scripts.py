@@ -308,3 +308,76 @@ def test_launcher_passes_trace_env_to_started_backends(monkeypatch, tmp_path, co
     for _, env in spawns:
         assert env["QA_DEBUG_TRACE"] == "local"
         assert log_directories == [launcher.service_log_dir(env)]
+
+
+def test_ensure_submodules_skips_git_when_docloc_present(monkeypatch, tmp_path) -> None:
+    from scripts import run as launcher
+
+    manifest = tmp_path / "packages" / "docloc" / "pyproject.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("[project]\nname = 'docloc'\n", encoding="utf-8")
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        launcher,
+        "run_command",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not run git")),
+    )
+    assert launcher._ensure_submodules() == 0
+
+
+def test_ensure_submodules_initializes_missing_docloc_after_plain_clone(
+    monkeypatch, tmp_path
+) -> None:
+    from scripts import run as launcher
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        launcher.shutil, "which", lambda name: "/usr/bin/git" if name == "git" else None
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(label: str, cmd: list[str], cwd: Path = tmp_path, env=None) -> int:
+        del label, cwd, env
+        calls.append(cmd)
+        manifest = tmp_path / "packages" / "docloc" / "pyproject.toml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("[project]\nname = 'docloc'\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(launcher, "run_command", fake_run)
+    assert launcher._ensure_submodules() == 0
+    assert calls == [["/usr/bin/git", "submodule", "update", "--init", "--recursive"]]
+
+
+def test_ensure_submodules_fails_cleanly_without_git_metadata(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    from scripts import run as launcher
+
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    assert launcher._ensure_submodules() == 1
+    assert "--recurse-submodules" in capsys.readouterr().err
+
+
+def test_cmd_setup_runs_submodule_init_before_uv_sync(monkeypatch, tmp_path) -> None:
+    import argparse
+
+    from scripts import run as launcher
+
+    order: list[str] = []
+    (tmp_path / "node_modules").mkdir()
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    monkeypatch.setattr(launcher, "_ensure_submodules", lambda: (order.append("submodule"), 0)[1])
+    monkeypatch.setattr(
+        launcher.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None
+    )
+    monkeypatch.setattr(launcher, "require_npm", lambda: "/usr/bin/npm")
+    monkeypatch.setattr(
+        launcher,
+        "run_command",
+        lambda label, cmd, cwd=tmp_path, env=None: (order.append(label), 0)[1],
+    )
+    args = argparse.Namespace(force=False)
+    assert launcher.cmd_setup(args) == 0
+    assert order == ["submodule", "uv sync --all-packages --group dev"]
