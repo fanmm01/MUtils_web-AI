@@ -8,13 +8,23 @@ runtime is configured; without one these routes return 503, never a fake 200.
 
 from __future__ import annotations
 
+import uuid
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Query
 
-from qa_contracts.base import Page
-from qa_contracts.errors import ErrorDetail, ValidationFailed
+from qa_contracts.base import Page, utc_now
+from qa_contracts.errors import (
+    Conflict,
+    ErrorDetail,
+    FeatureNotImplemented,
+    PermissionDenied,
+    ProviderUnavailable,
+    ValidationFailed,
+)
 from qa_contracts.models import (
+    AccessScope,
     DiscoveryReport,
     DiscoveryRequest,
     InferenceProfile,
@@ -33,9 +43,17 @@ from qa_contracts.models import (
     UpdateSessionInference,
     VerifyModelRequest,
 )
-from qa_contracts.operations import Job
+from qa_contracts.operations import (
+    Job,
+    JobCommand,
+    JobEvent,
+    JobFileDiagnostic,
+    JobKind,
+    JobState,
+)
 
 from ..deps import ContainerDep, PrincipalDep, ScopeDep, services_for
+from ..worker import LEASE_SECONDS
 
 
 async def _model_services(container: ContainerDep):
@@ -69,9 +87,15 @@ async def model_capabilities(
     # scaffold table: versions come from persisted discovery, and install is
     # present only because preview/confirm/pull are wired in this build.
     observed: dict[str, RuntimeStatus] = {}
-    if container.model_repository is not None and container.opened:
-        for status in await container.model_repository.list_runtimes():
-            observed[status.target_id] = status
+    if container.settings.mode == "operational":
+        if not container.opened:
+            try:
+                await services_for(container)
+            except (FeatureNotImplemented, ProviderUnavailable):
+                pass
+        if container.model_repository is not None and container.opened:
+            for status in await container.model_repository.list_runtimes():
+                observed[status.target_id] = status
     runtimes = []
     for target in container.settings.runtime_targets:
         if not target.configured:
@@ -151,7 +175,169 @@ async def list_models(
     return await models.list_models(query)
 
 
-@router.get("/v1/models/{model_id}", response_model=ModelRef)
+@router.post("/v1/models/{model_id:path}/verifications", response_model=Job, status_code=202)
+async def verify_model(
+    model_id: str,
+    body: VerifyModelRequest,
+    container: ContainerDep,
+    principal: PrincipalDep,
+    scope: ScopeDep,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> Job:
+    del principal
+    key = _required_key(idempotency_key)
+    models = await _model_services(container)
+    # Authorize BEFORE consulting idempotency or enqueueing a durable job so an
+    # unprivileged caller can never enqueue a job for qa-worker or replay one.
+    await models.authorize_verify(model_id, scope)
+    jobs = container.jobs
+    assert jobs is not None
+    requested = {"model_id": model_id, "roles": [role.value for role in body.roles]}
+    inline_worker = f"inline-verify-{uuid.uuid4().hex}"
+    lease_until = utc_now() + timedelta(seconds=LEASE_SECONDS)
+
+    async def _reserve_claimed_job() -> tuple[Job, bool]:
+        existing = await jobs.find_by_idempotency(JobKind.MODEL_VERIFY.value, key)
+        if existing is not None:
+            recorded = await jobs.payload(existing.job_id)
+            if recorded != requested:
+                raise Conflict(
+                    f"idempotency key {key} for a different verification",
+                    f"recorded request {recorded}",
+                )
+            return existing, False
+        enqueued = await jobs.enqueue(
+            JobCommand(
+                kind=JobKind.MODEL_VERIFY,
+                payload=requested,
+                idempotency_key=key,
+            ),
+            f"verify-{uuid.uuid4().hex}",
+        )
+        claimed = await jobs.update(
+            enqueued.model_copy(
+                update={
+                    "state": JobState.RUNNING,
+                    "worker_id": inline_worker,
+                    "lease_until": lease_until,
+                }
+            ),
+            enqueued.revision,
+        )
+        return claimed, True
+
+    if container.store is not None:
+        async with container.store.transaction():
+            job, should_run = await _reserve_claimed_job()
+    else:
+        job, should_run = await _reserve_claimed_job()
+    if not should_run:
+        return job
+
+    try:
+        verification = await models.verify_model(model_id, body.roles, scope)
+    except Exception:
+        try:
+            await jobs.update_with_event(
+                job.model_copy(
+                    update={
+                        "state": JobState.FAILED,
+                        "progress": 1.0,
+                        "worker_id": None,
+                        "lease_until": None,
+                        "error_code": "VERIFICATION_FAILED",
+                    }
+                ),
+                job.revision,
+                JobEvent(
+                    job_id=job.job_id,
+                    seq=1,
+                    event="job.failed",
+                    progress=1.0,
+                    diagnostic="role verification failed unexpectedly",
+                ),
+                worker_id=inline_worker,
+            )
+        except Exception:
+            pass
+        raise
+
+    state = JobState.SUCCEEDED if not verification.failed_roles else JobState.FAILED
+    # The terminal state and its event are persisted together: before this, a
+    # successful verification wrote only the row, so an events subscriber saw
+    # an empty stream for a job that had clearly finished.
+    terminal_event = JobEvent(
+        job_id=job.job_id,
+        seq=1,
+        event="job.completed" if state == JobState.SUCCEEDED else "job.failed",
+        progress=1.0,
+        diagnostic=(
+            None
+            if state == JobState.SUCCEEDED
+            else "role verification failed: "
+            + ", ".join(role.value for role in verification.failed_roles)
+        ),
+    )
+    try:
+        return await jobs.update_with_event(
+            job.model_copy(
+                update={
+                    "state": state,
+                    "progress": 1.0,
+                    "worker_id": None,
+                    "lease_until": None,
+                    "diagnostics": [
+                        JobFileDiagnostic(
+                            relative_path=role.value,
+                            status="failed",
+                            message="role verification failed",
+                        )
+                        for role in verification.failed_roles
+                    ]
+                    + [
+                        JobFileDiagnostic(
+                            relative_path=role.value,
+                            status="skipped",
+                            message=(
+                                "served by a deterministic local adapter; no runtime"
+                                " probe is needed or possible"
+                            ),
+                        )
+                        for role in verification.locally_adapted_roles
+                    ],
+                }
+            ),
+            job.revision,
+            terminal_event,
+            worker_id=inline_worker,
+        )
+    except Conflict:
+        current = await jobs.get(job.job_id)
+        if (
+            current.state == JobState.CANCEL_REQUESTED
+            and current.worker_id == inline_worker
+        ):
+            return await jobs.update_with_event(
+                current.model_copy(
+                    update={
+                        "state": JobState.CANCELLED,
+                        "worker_id": None,
+                        "lease_until": None,
+                    }
+                ),
+                current.revision,
+                JobEvent(
+                    job_id=job.job_id,
+                    seq=1,
+                    event="job.cancelled",
+                    diagnostic="verification cancelled",
+                ),
+                worker_id=inline_worker,
+            )
+        raise
+
+
+@router.get("/v1/models/{model_id:path}", response_model=ModelRef)
 async def get_model(
     model_id: str, container: ContainerDep, principal: PrincipalDep
 ) -> ModelRef:
@@ -186,10 +372,15 @@ async def get_profile(
     profile_id: str,
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
     revision: str | None = None,
 ) -> InferenceProfile:
     del principal
     models = await _model_services(container)
+    if not isinstance(scope, AccessScope) or (
+        not scope.can_manage_models and profile_id not in scope.allowed_profile_ids
+    ):
+        raise PermissionDenied("read inference profile")
     return await models.get_profile(profile_id, revision)
 
 
@@ -270,98 +461,4 @@ async def confirm_install(
     models = await _model_services(container)
     return await models.confirm_install(
         body, scope, principal_id=principal.principal_id, idempotency_key=key
-    )
-
-
-@router.post("/v1/models/{model_id}/verifications", response_model=Job, status_code=202)
-async def verify_model(
-    model_id: str,
-    body: VerifyModelRequest,
-    container: ContainerDep,
-    principal: PrincipalDep,
-    scope: ScopeDep,
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
-) -> Job:
-    del principal
-    from qa_contracts.errors import Conflict
-    from qa_contracts.operations import (
-        JobCommand,
-        JobEvent,
-        JobFileDiagnostic,
-        JobKind,
-        JobState,
-    )
-
-    key = _required_key(idempotency_key)
-    models = await _model_services(container)
-    jobs = container.jobs
-    assert jobs is not None
-    requested = {"model_id": model_id, "roles": [role.value for role in body.roles]}
-    # A reused key must replay the recorded verification, never silently verify
-    # a different model/role set under the first key. Both payloads are compared
-    # before any runtime call happens.
-    existing = await jobs.find_by_idempotency(JobKind.MODEL_VERIFY.value, key)
-    if existing is not None:
-        recorded = await jobs.payload(existing.job_id)
-        if recorded != requested:
-            raise Conflict(
-                f"idempotency key {key} for a different verification",
-                f"recorded request {recorded}",
-            )
-        return existing
-    job = await jobs.enqueue(
-        JobCommand(
-            kind=JobKind.MODEL_VERIFY,
-            payload=requested,
-            idempotency_key=key,
-        ),
-        f"verify-{model_id}-{key}",
-    )
-    verification = await models.verify_model(model_id, body.roles, scope)
-    state = JobState.SUCCEEDED if not verification.failed_roles else JobState.FAILED
-    # The terminal state and its event are persisted together: before this, a
-    # successful verification wrote only the row, so an events subscriber saw
-    # an empty stream for a job that had clearly finished.
-    terminal_event = (
-        JobEvent(
-            job_id=job.job_id,
-            seq=1,
-            event="job.completed" if state == JobState.SUCCEEDED else "job.failed",
-            progress=1.0,
-            diagnostic=(
-                None
-                if state == JobState.SUCCEEDED
-                else "role verification failed: "
-                + ", ".join(role.value for role in verification.failed_roles)
-            ),
-        )
-    )
-    return await jobs.update_with_event(
-        job.model_copy(
-            update={
-                "state": state,
-                "progress": 1.0,
-                "diagnostics": [
-                    JobFileDiagnostic(
-                        relative_path=role.value,
-                        status="failed",
-                        message="role verification failed",
-                    )
-                    for role in verification.failed_roles
-                ]
-                + [
-                    JobFileDiagnostic(
-                        relative_path=role.value,
-                        status="skipped",
-                        message=(
-                            "served by a deterministic local adapter; no runtime"
-                            " probe is needed or possible"
-                        ),
-                    )
-                    for role in verification.locally_adapted_roles
-                ],
-            }
-        ),
-        job.revision,
-        terminal_event,
     )

@@ -24,7 +24,8 @@ from ..deps import (
     ContainerDep,
     ScopeDep,
     ensure_kb,
-    require_kb_access,
+    require_kb_manage,
+    require_kb_read,
     services_for,
 )
 
@@ -42,7 +43,7 @@ async def create_document(
 ) -> ChangeReceipt:
     _require_kb(kb_id, body.kb_id)
     await ensure_kb(container, kb_id)
-    require_kb_access(scope, kb_id)
+    require_kb_manage(scope, kb_id)
     services = await services_for(container)
     return await services.content.put(body)
 
@@ -56,7 +57,7 @@ async def list_documents(
     cursor: str | None = None,
 ) -> Page[Document]:
     await ensure_kb(container, kb_id)
-    require_kb_access(scope, kb_id)
+    require_kb_read(scope, kb_id)
     services = await services_for(container)
     return await services.content.list(kb_id, limit, cursor)
 
@@ -70,7 +71,7 @@ async def get_document(
 ) -> DocumentDetail:
     services = await services_for(container)
     detail = await services.content.get(document_id, revision_id)
-    require_kb_access(scope, detail.document.kb_id)
+    require_kb_read(scope, detail.document.kb_id)
     return detail
 
 
@@ -83,7 +84,7 @@ async def list_document_chunks(
 ) -> Page[Chunk]:
     services = await services_for(container)
     detail = await services.content.get(document_id, revision_id)
-    require_kb_access(scope, detail.document.kb_id)
+    require_kb_read(scope, detail.document.kb_id)
     assert container.revision_evidence_reader is not None
     chunks, _ = await container.revision_evidence_reader.load_document_chunks(
         detail.revision, detail.document.kb_id, scope,
@@ -103,7 +104,7 @@ async def preview_document(
     """Bounded reading preview for the revision the document list showed."""
     services = await services_for(container)
     detail = await services.content.get(document_id, revision_id)
-    require_kb_access(scope, detail.document.kb_id)
+    require_kb_read(scope, detail.document.kb_id)
     from ..citation_reading import DocumentReadingService
 
     reader = DocumentReadingService(services.content, container.revision_evidence_reader)
@@ -142,7 +143,7 @@ async def read_document(
     """Read HTML or Markdown for a fixed revision."""
     services = await services_for(container)
     detail = await services.content.get(document_id, revision_id)
-    require_kb_access(scope, detail.document.kb_id)
+    require_kb_read(scope, detail.document.kb_id)
     from kb_management.reading import preview_context
 
     from ..citation_reading import DocumentReadingService
@@ -152,6 +153,10 @@ async def read_document(
     detail, revision, projection = await reader.full(document_id, revision_id, access=scope)
     reader_headers = {
         "Cache-Control": "private, no-store",
+        "Content-Security-Policy": (
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'none';"
+            " base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        ),
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
     }
@@ -176,8 +181,10 @@ async def update_document(
     document_id: str, body: PutDocument, container: ContainerDep, scope: ScopeDep
 ) -> ChangeReceipt:
     await ensure_kb(container, body.kb_id)
-    require_kb_access(scope, body.kb_id)
+    require_kb_manage(scope, body.kb_id)
     services = await services_for(container)
+    detail = await services.content.get(document_id)
+    require_kb_manage(scope, detail.document.kb_id)
     return await services.content.put(body, document_id=document_id)
 
 
@@ -191,7 +198,7 @@ async def delete_document(
     # services_for first: scaffold must answer 501 before an access decision.
     services = await services_for(container)
     detail = await services.content.get(document_id)
-    require_kb_access(scope, detail.document.kb_id)
+    require_kb_manage(scope, detail.document.kb_id)
     return await services.content.delete(document_id, expected_revision_id)
 
 
@@ -201,7 +208,7 @@ async def create_qa(
 ) -> ChangeReceipt:
     _require_kb(kb_id, body.kb_id)
     await ensure_kb(container, kb_id)
-    require_kb_access(scope, kb_id)
+    require_kb_manage(scope, kb_id)
     services = await services_for(container)
     return await services.content.put_qa(body)
 
@@ -215,7 +222,7 @@ async def list_qa(
     cursor: str | None = None,
 ) -> Page[QAPair]:
     await ensure_kb(container, kb_id)
-    require_kb_access(scope, kb_id)
+    require_kb_read(scope, kb_id)
     services = await services_for(container)
     return await services.content.list_qa(kb_id, limit, cursor)
 
@@ -224,7 +231,7 @@ async def list_qa(
 async def get_qa(qa_id: str, container: ContainerDep, scope: ScopeDep) -> QAPair:
     services = await services_for(container)
     pair = await services.content.get_qa(qa_id)
-    require_kb_access(scope, pair.kb_id)
+    require_kb_read(scope, pair.kb_id)
     return pair
 
 
@@ -233,8 +240,10 @@ async def update_qa(
     qa_id: str, body: PutQA, container: ContainerDep, scope: ScopeDep
 ) -> ChangeReceipt:
     await ensure_kb(container, body.kb_id)
-    require_kb_access(scope, body.kb_id)
+    require_kb_manage(scope, body.kb_id)
     services = await services_for(container)
+    pair = await services.content.get_qa(qa_id)
+    require_kb_manage(scope, pair.kb_id)
     return await services.content.put_qa(body, qa_id=qa_id)
 
 
@@ -247,7 +256,7 @@ async def delete_qa(
 ) -> ChangeReceipt:
     services = await services_for(container)
     pair = await services.content.get_qa(qa_id)
-    require_kb_access(scope, pair.kb_id)
+    require_kb_manage(scope, pair.kb_id)
     return await services.content.delete_qa(qa_id, expected_revision_id)
 
 

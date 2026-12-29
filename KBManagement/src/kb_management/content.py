@@ -106,13 +106,30 @@ class ContentService:
                 previous = await self._content.latest_revision(identity)
                 previous_source = previous.source_id
                 previous_path = previous.relative_path
+            if (
+                previous_source is not None
+                and req.relative_path is not None
+                and req.relative_path != previous_path
+            ):
+                raise ValidationFailed(
+                    [
+                        ErrorDetail(
+                            field="relative_path",
+                            reason="source-owned document relative_path cannot be changed",
+                        )
+                    ]
+                )
             revision = Revision(
                 revision_id=f"rev_{uuid.uuid4().hex}",
                 document_id=identity,
                 parent_revision_id=existing.latest_revision_id if existing else None,
                 content_kind=ContentKind.DOCUMENT,
                 source_id=previous_source,
-                relative_path=req.relative_path or previous_path,
+                relative_path=(
+                    previous_path
+                    if previous_source is not None
+                    else (req.relative_path or previous_path)
+                ),
                 normalized_text=req.text,
             )
             await self._content.append_revision(

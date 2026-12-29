@@ -37,8 +37,8 @@ P1 阶段没有数据库。P2 `SQLiteStore` 已实现：构造/导入不建库�
 
 ## 5. 解析与 OCR
 
-- 支持 `.md`、`.txt`、`.docx`、`.xls`、`.xlsx` 和文本型 PDF。Markdown 与 TXT 按扩展名保留行号，支持 UTF-8、GB18030 和带 BOM 的 UTF-16、UTF-32。
-- 旧版 `.doc` 由 worker 调用 PATH 上的 LibreOffice 转换。每次转换使用独立的临时配置目录，转换后的段落和表格用于定位。缺少转换器时报告 `CONVERSION_UNAVAILABLE`。 [LibreOffice 下载](https://www.libreoffice.org/download/download-libreoffice/)
+- 通过工作区 `docloc` 库支持 19 种文档/电子书/帮助扩展名：`.md`、`.markdown`、`.txt`、`.rst`、`.docx`、`.doc`、`.rtf`、`.xlsx`、`.xls`、`.csv`、`.tsv`、`.pptx`、`.html`、`.htm`、`.mht`、`.mhtml`、`.epub`、`.chm` 和文本型 `.pdf`（此外 `personal_formats` 支持带 frontmatter/wikilink 的 Markdown 与源码文件）。Markdown 与 TXT 保留真实行号，支持 UTF-8、GB18030 和带 BOM 的 UTF-16、UTF-32。
+- Word 97–2003 二进制 `.doc`（以及 `.doc` 扩展名的 RTF/HTML/DOCX）由 `docloc` 原生纯 Python 解析，无需 LibreOffice；更早的 Word 6.0/95 `.doc` 由 worker 调用 PATH 上的 LibreOffice 转换，转换后的段落和表格用于定位，缺少转换器时报告 `CONVERSION_UNAVAILABLE`。 [LibreOffice 下载](https://www.libreoffice.org/download/download-libreoffice/)
 - 扫描 PDF 需要 worker 的 PATH 上有 Tesseract，并设置 `QA_OCR_LANGUAGE`。例如 `eng` 用于英语，`chi_sim+eng` 用于简体中文和英语。用 `tesseract --list-langs` 查看已安装语言。OCR 处理无文本层的页面并保留原 PDF 页码，包含原生文本的页面直接提取。 [Tesseract 安装与语言包](https://tesseract-ocr.github.io/tessdoc/Installation.html)
 - 纯扫描 PDF 在 OCR 关闭时报告 `OCR_REQUIRED`，缺少工具或语言数据时报告 `OCR_UNAVAILABLE`，识别不到文本时报告 `OCR_NO_TEXT`。混合 PDF 的原生文本可继续导入，修订诊断会记录 OCR 问题。工具探测脚本只检查 PATH。
 

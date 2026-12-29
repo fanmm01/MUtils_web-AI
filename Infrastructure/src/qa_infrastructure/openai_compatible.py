@@ -17,6 +17,7 @@ and credential the capability is reported as blocked rather than assumed.
 
 from __future__ import annotations
 
+import codecs
 import json
 import math
 import os
@@ -48,15 +49,24 @@ from qa_contracts.models import (
 
 from .provider_failures import provider_response_error, provider_transport_error
 
+_DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
 
 async def _is_upstream_failure(response: httpx.Response) -> bool:
     """Some gateways report their own upstream failures as HTTP 400."""
     if response.status_code != 400:
         return False
+    data = bytearray()
     async with aclosing(response.aiter_bytes(chunk_size=4096)) as chunks:
-        body = await anext(chunks, b"")
+        async for chunk in chunks:
+            remaining = 4096 - len(data)
+            if remaining <= 0:
+                break
+            data.extend(chunk[:remaining])
+            if len(data) >= 4096:
+                break
     try:
-        parsed = json.loads(body)
+        parsed = json.loads(bytes(data))
     except ValueError:
         return False
     error = parsed.get("error") if isinstance(parsed, Mapping) else None
@@ -80,7 +90,10 @@ class OpenAICompatibleRuntime:
         thinking: bool | None = None,
         streaming: bool = True,
         embedding_revisions: Mapping[str, str] | None = None,
+        max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
+        if max_response_bytes < 1:
+            raise ValueError("max_response_bytes must be positive")
         parsed = httpx.URL(endpoint)
         if parsed.scheme not in {"http", "https"} or not parsed.host:
             raise ValueError("external model endpoint must be an absolute HTTP URL")
@@ -103,6 +116,7 @@ class OpenAICompatibleRuntime:
         self._api_key_env = api_key_env
         self._transport = transport
         self._timeout = timeout
+        self._max_response_bytes = max_response_bytes
         self._client: httpx.AsyncClient | None = None
 
     # -- lifecycle --------------------------------------------------------
@@ -186,12 +200,11 @@ class OpenAICompatibleRuntime:
             yield fragment
 
     def _check_identity(self, binding: RoleBinding) -> None:
-        # Legacy direct adapter callers could pass a synthetic runtime identity.
-        if self.target_id == EXTERNAL_RUNTIME_ID and binding.runtime_target_id != self.target_id:
-            return
         configured = self.model_ref(binding.identity.exact_tag)
         if (
-            binding.runtime_target_id != self.target_id
+            not binding.runtime_target_id
+            or binding.identity.runtime_target_id != binding.runtime_target_id
+            or binding.runtime_target_id != self.target_id
             or configured.model_id != binding.identity.model_id
             or configured.deployment_revision != binding.identity.deployment_revision
         ):
@@ -238,6 +251,57 @@ class OpenAICompatibleRuntime:
                 exc, "external runtime stream failed or timed out"
             ) from exc
 
+    def _check_content_length(self, response: httpx.Response) -> None:
+        raw_length = response.headers.get("content-length")
+        if not raw_length:
+            return
+        try:
+            length = int(raw_length.strip())
+        except ValueError:
+            return
+        if length > self._max_response_bytes:
+            raise ProviderUnavailable("upstream response exceeded size limit")
+
+    async def _read_bounded(self, response: httpx.Response) -> bytes:
+        self._check_content_length(response)
+        data = bytearray()
+        chunk_size = min(65536, self._max_response_bytes + 1)
+        async for chunk in response.aiter_bytes(chunk_size=chunk_size):
+            if len(data) + len(chunk) > self._max_response_bytes:
+                raise ProviderUnavailable("upstream response exceeded size limit")
+            data.extend(chunk)
+        return bytes(data)
+
+    async def _iter_bounded_lines(self, response: httpx.Response) -> AsyncIterator[str]:
+        self._check_content_length(response)
+        total = 0
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        buffer = ""
+        chunk_size = min(65536, self._max_response_bytes + 1)
+        async for chunk in response.aiter_bytes(chunk_size=chunk_size):
+            total += len(chunk)
+            if total > self._max_response_bytes:
+                raise ProviderUnavailable("upstream response exceeded size limit")
+            buffer += decoder.decode(chunk)
+            while True:
+                nl = buffer.find("\n")
+                cr = buffer.find("\r")
+                if nl == -1 and cr == -1:
+                    break
+                if cr != -1 and (nl == -1 or cr < nl):
+                    if cr == len(buffer) - 1:
+                        break
+                    line = buffer[:cr]
+                    buffer = buffer[cr + 2 :] if buffer[cr + 1] == "\n" else buffer[cr + 1 :]
+                else:
+                    line = buffer[:nl]
+                    buffer = buffer[nl + 1 :]
+                yield line
+        buffer += decoder.decode(b"", final=True)
+        if buffer:
+            for line in buffer.splitlines():
+                yield line
+
     async def _stream_response(self, payload: dict, tag: str) -> AsyncIterator[DraftFragment]:
         async with self._http().stream(
             "POST", f"{self._api_base}/chat/completions",
@@ -259,9 +323,9 @@ class OpenAICompatibleRuntime:
             if not payload["stream"] or response.headers.get("content-type", "").startswith(
                 "application/json"
             ):
-                await response.aread()
+                raw = await self._read_bounded(response)
                 try:
-                    choice = response.json()["choices"][0]
+                    choice = json.loads(raw)["choices"][0]
                     content = choice["message"].get("content")
                 except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
                     raise ProviderUnavailable("invalid external chat response") from exc
@@ -271,7 +335,7 @@ class OpenAICompatibleRuntime:
                     yield DraftFragment(text=content)
                 return
             finished = False
-            async for line in response.aiter_lines():
+            async for line in self._iter_bounded_lines(response):
                 if not line.startswith("data:"):
                     continue
                 data = line[len("data:"):].strip()
@@ -352,19 +416,31 @@ class OpenAICompatibleRuntime:
     ) -> httpx.Response:
         client = self._http()
         try:
-            response = await client.request(
+            async with client.stream(
                 method,
                 f"{self._api_base}{path}",
                 headers=self._headers(),
                 json=payload,
-            )
+            ) as response:
+                if response.status_code == 401:
+                    raise ProviderUnavailable(
+                        "the external model rejected the configured credential"
+                    )
+                if not response.is_success:
+                    raise provider_response_error(response, "external runtime")
+                content = await self._read_bounded(response)
+                headers = {}
+                content_type = response.headers.get("content-type")
+                if content_type is not None:
+                    headers["content-type"] = content_type
+                return httpx.Response(
+                    response.status_code,
+                    headers=headers,
+                    content=content,
+                    request=response.request,
+                )
         except httpx.HTTPError as exc:
             raise provider_transport_error(exc, "external runtime request failed") from exc
-        if response.status_code == 401:
-            raise ProviderUnavailable("the external model rejected the configured credential")
-        if not response.is_success:
-            raise provider_response_error(response, "external runtime")
-        return response
 
 
 def build_external_runtime(

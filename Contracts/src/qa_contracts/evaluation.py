@@ -202,15 +202,21 @@ def read_report_payload(value: object) -> EvaluationReport:
             "EvaluationReport", [{"type": "dict_type", "loc": (), "input": value}]
         )
     payload = dict(value)
-    version = payload.get("report_version", EVALUATION_MIN_READABLE_VERSION)
-    cases = payload.get("cases")
-    if isinstance(cases, list):
-        payload["cases"] = [
-            {key: item for key, item in case.items() if key != "answer_text"}
-            if isinstance(case, dict)
-            else case
-            for case in cases
-        ]
-    if version == EVALUATION_MIN_READABLE_VERSION:
-        payload["report_version"] = EVALUATION_REPORT_VERSION
+    if "report_version" in payload:
+        version = payload["report_version"]
+        if type(version) is not int:
+            raise ValidationError.from_exception_data(
+                "EvaluationReport",
+                [{"type": "int_type", "loc": ("report_version",), "input": version}],
+            )
+        if version == EVALUATION_MIN_READABLE_VERSION:
+            cases = payload.get("cases")
+            if isinstance(cases, list):
+                payload["cases"] = [
+                    {key: item for key, item in case.items() if key != "answer_text"}
+                    if isinstance(case, dict)
+                    else case
+                    for case in cases
+                ]
+            payload["report_version"] = EVALUATION_REPORT_VERSION
     return EvaluationReport.model_validate(payload)

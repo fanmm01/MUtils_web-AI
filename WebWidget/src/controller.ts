@@ -124,6 +124,7 @@ export class WidgetController {
   close(): void {
     if (this.state.destroyed || !this.state.open) return;
     const focusInside = this.view.root.activeElement !== null;
+    this.preview.hide(undefined, { immediate: true });
     this.dispatch({ type: "close" });
     if (focusInside) this.view.launcher.focus();
   }
@@ -232,10 +233,14 @@ export class WidgetController {
           );
           if (this.state.destroyed) return;
           sessionId = session.session_id;
-          this.dispatch({ type: "session/created", sessionId, scopeRevision: session.scope_revision });
-          if (session.inference_revision !== undefined) {
-            this.dispatch({ type: "inference/set", inference: session.inference, inferenceRevision: session.inference_revision });
-          }
+          this.dispatch({
+            type: "session/created",
+            sessionId,
+            scopeRevision: session.scope_revision,
+            ...(session.inference_revision !== undefined
+              ? { inference: session.inference, inferenceRevision: session.inference_revision }
+              : {}),
+          });
           this.dispatch({ type: "submit/session", sessionId });
           void this.client.getHistory(sessionId, { signal: this.lifetime.signal }).then((turns) => {
             this.dispatch({ type: "history/loaded", turns });
@@ -296,9 +301,7 @@ export class WidgetController {
     if (!citation || citation.detailLoading) return;
     this.dispatch({ type: "citation/loading", answerId, citationId });
     try {
-      const lookupId = answer?.sources?.some((source) => source.citationId === citationId)
-        ? citation.chunk_id ?? citationId : citationId;
-      const detail = await this.client.getCitation(answerId, lookupId, { signal: this.lifetime.signal });
+      const detail = await this.client.getCitation(answerId, citation.citation_id, { signal: this.lifetime.signal });
       this.dispatch({ type: "citation/loaded", answerId, citationId, detail });
     } catch (error) {
       if (!this.state.destroyed) this.dispatch({ type: "citation/failed", answerId, citationId, message: describeError(error).message });
@@ -433,7 +436,9 @@ export class WidgetController {
         this.dispatch({ type: "inference/set", inference: current.inference, inferenceRevision: current.inference_revision });
       } catch (error) {
         if (!this.state.destroyed && generation === this.inferenceGeneration) {
-          this.dispatch({ type: "request/failed", error: describeError(error) });
+          this.failedInferenceChange = true;
+          this.lastChangeError = describeError(error);
+          this.dispatch({ type: "request/failed", error: this.lastChangeError });
         }
         return;
       }
@@ -448,19 +453,25 @@ export class WidgetController {
       );
       // Same rule as the scope patch: an accepted inference revision is the
       // server's truth even if a newer request superseded this one. Keep the
-      // displayed revision monotonic instead of dropping a confirmed update.
+      // displayed revision monotonic instead of dropping a confirmed update,
+      // but only clear the failure guard when this is still the latest request.
       if (this.state.destroyed) return;
       const revisionNow = this.state.inferenceRevision;
       if (revisionNow !== null && updated.inference_revision < revisionNow) return;
-      this.failedInferenceChange = false;
-      this.lastChangeError = null;
+      const isLatest = generation === this.inferenceGeneration;
+      if (isLatest) {
+        this.failedInferenceChange = false;
+        this.lastChangeError = null;
+      }
       this.dispatch({
         type: "inference/set",
         inference: updated.inference,
         inferenceRevision: updated.inference_revision,
+        ...(isLatest ? {} : { preserveError: true }),
       });
     } catch (error) {
       if (!this.state.destroyed && generation === this.inferenceGeneration) {
+        this.failedInferenceChange = true;
         this.lastChangeError = describeError(error);
         this.dispatch({ type: "request/failed", error: this.lastChangeError });
       }
@@ -494,13 +505,14 @@ export class WidgetController {
       this.dispatch({ type: "selection/incomplete" });
       return;
     }
-    if (syncSelector) this.selector?.reset(selection);
+    const nextSelection = copySelection(selection);
+    if (syncSelector) this.selector?.reset(nextSelection);
     const { sessionId, scopeRevision } = this.state;
     if (!sessionId || scopeRevision === null) {
       // No session yet: the selection becomes the new session's default.
       this.failedSelectionChange = false;
       this.lastChangeError = null;
-      this.dispatch({ type: "selection/set", selection });
+      this.dispatch({ type: "selection/set", selection: nextSelection });
       return;
     }
     // A new requested scope is not effective until the server confirms its CAS.
@@ -508,28 +520,29 @@ export class WidgetController {
     try {
       const session = await this.client.setSessionSelection(
         sessionId,
-        { selection, expected_scope_revision: scopeRevision },
+        { selection: nextSelection, expected_scope_revision: scopeRevision },
         { signal: this.lifetime.signal },
       );
       // The server is authoritative even when a newer request superseded this
-      // one: two changes issued back to back both carry the old expected
-      // revision, so the first is accepted (revision+1) and the second is a 409.
-      // Dropping the accepted response would leave the widget showing the old
-      // scope while the server already holds the new one, and every later send
-      // would use a stale scope. Adopt it only when it is not older than what we
-      // already display.
+      // one: adopt a monotonic revision, but only clear the failure guard when
+      // this response still belongs to the latest requested generation.
       if (this.state.destroyed) return;
       const revisionNow = this.state.scopeRevision;
       if (revisionNow !== null && session.scope_revision < revisionNow) return;
-      this.failedSelectionChange = false;
-      this.lastChangeError = null;
+      const isLatest = generation === this.selectionGeneration;
+      if (isLatest) {
+        this.failedSelectionChange = false;
+        this.lastChangeError = null;
+      }
       this.dispatch({
         type: "selection/set",
-        selection: session.selection,
+        selection: copySelection(session.selection),
         scopeRevision: session.scope_revision,
+        ...(isLatest ? {} : { preserveError: true }),
       });
     } catch (error) {
       if (!this.state.destroyed && generation === this.selectionGeneration) {
+        this.failedSelectionChange = true;
         this.lastChangeError = describeError(error);
         this.dispatch({ type: "request/failed", error: this.lastChangeError });
       }
@@ -625,7 +638,7 @@ export class WidgetController {
       if ((event as KeyboardEvent).key !== "Escape") return;
       if (!this.preview.element.hidden) {
         event.stopPropagation();
-        this.preview.hide();
+        this.preview.hide(undefined, { immediate: true });
         return;
       }
       this.close();
@@ -641,17 +654,14 @@ export class WidgetController {
     anchor: HTMLElement,
   ): Promise<PreviewData> {
     const key = anchor.dataset.previewKey ?? "";
-    const citationId = key.slice(key.indexOf(":") + 1);
+    const citationId =
+      anchor.closest<HTMLElement>("[data-citation-id]")?.dataset.citationId
+      ?? (key.startsWith(`${answerId}:`) ? key.slice(answerId.length + 1) : key.slice(key.indexOf(":") + 1));
     const citation = this.findAnswer(answerId)?.citations.find(
       (item) => item.citation_id === citationId,
     );
     if (!citation) throw new Error("引用已不在当前回答中。");
-    const lookupId = this.findAnswer(answerId)?.sources?.some(
-      (source) => source.citationId === citationId,
-    )
-      ? citation.chunk_id ?? citationId
-      : citationId;
-    const detail = await this.client.getCitation(answerId, lookupId, {
+    const detail = await this.client.getCitation(answerId, citation.citation_id, {
       signal: this.lifetime.signal,
     });
     const context = detail.context;

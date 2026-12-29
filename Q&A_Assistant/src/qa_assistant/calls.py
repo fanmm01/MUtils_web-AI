@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from uuid import uuid4
@@ -30,6 +31,8 @@ class OutputLimitExceeded(ValueError):
 
 
 class ModelCallRunner:
+    _MAX_TRACKED_ANSWERS = 1024
+
     def __init__(
         self,
         generator: object,
@@ -42,7 +45,19 @@ class ModelCallRunner:
         self.repository = repository
         self.trace = trace
         self.max_output_chars = max_output_chars
-        self._steps: dict[str, int] = {}
+        self._steps: OrderedDict[str, int] = OrderedDict()
+
+    def clear(self, answer_id: str) -> None:
+        """Forget per-answer step tracking once an answer completes."""
+        self._steps.pop(answer_id, None)
+
+    def _next_step(self, answer_id: str) -> int:
+        step = self._steps.get(answer_id, 0)
+        self._steps[answer_id] = step + 1
+        self._steps.move_to_end(answer_id)
+        while len(self._steps) > self._MAX_TRACKED_ANSWERS:
+            self._steps.popitem(last=False)
+        return step
 
     async def record(self, answer_id: str, stage: str, **kwargs: object) -> None:
         if self.trace is not None:
@@ -106,8 +121,7 @@ class ModelCallRunner:
         stream: Callable | None = None,
     ) -> AsyncIterator[DraftFragment]:
         started = time.monotonic()
-        step = self._steps.get(request.answer_id, 0)
-        self._steps[request.answer_id] = step + 1
+        step = self._next_step(request.answer_id)
         call_id = request.generation_id
         if self.repository is not None:
             await self.repository.begin(

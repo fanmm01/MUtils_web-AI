@@ -15,7 +15,7 @@ from fastapi import APIRouter, Header
 from fastapi.responses import StreamingResponse
 
 from qa_contracts.base import ContractModel, utc_now
-from qa_contracts.errors import Conflict, ErrorDetail, ValidationFailed
+from qa_contracts.errors import Conflict, ErrorDetail, PermissionDenied, ValidationFailed
 from qa_contracts.models import AccessScope, InstallPlan, TransferHandle
 from qa_contracts.operations import (
     Job,
@@ -27,7 +27,15 @@ from qa_contracts.operations import (
     WidgetTicket,
 )
 
-from ..deps import ContainerDep, PrincipalDep, ScopeDep, services_for
+from ..deps import (
+    ContainerDep,
+    PrincipalDep,
+    ScopeDep,
+    require_kb_admin,
+    require_kb_manage,
+    require_kb_read,
+    services_for,
+)
 from ..identity import install_identity_drift as _install_identity_drift
 
 router = APIRouter(tags=["operations"])
@@ -42,10 +50,37 @@ class JobEventEnvelope(ContractModel):
     data: JobEvent | JobEventV2
 
 
+async def _authorize_job(
+    jobs, job: Job, scope: AccessScope, *, write: bool
+) -> None:
+    if not isinstance(scope, AccessScope):
+        raise PermissionDenied("manage job" if write else "read job")
+    if job.kind == JobKind.IMPORT:
+        payload = await jobs.payload(job.job_id)
+        kb_id = payload.get("kb_id")
+        if isinstance(kb_id, str) and kb_id:
+            if write:
+                require_kb_manage(scope, kb_id)
+            else:
+                require_kb_read(scope, kb_id)
+        else:
+            require_kb_admin(scope)
+        return
+    if job.kind in {JobKind.MODEL_INSTALL, JobKind.MODEL_VERIFY}:
+        if not scope.can_manage_models:
+            raise PermissionDenied("manage model jobs")
+        return
+    raise PermissionDenied("access job")
+
+
 @router.get("/v1/jobs/{job_id}", response_model=Job)
-async def get_job(job_id: str, container: ContainerDep) -> Job:
+async def get_job(job_id: str, container: ContainerDep, scope: ScopeDep) -> Job:
     services = await services_for(container)
-    return await services.container.jobs.get(job_id)  # type: ignore[union-attr]
+    jobs = services.container.jobs
+    assert jobs is not None
+    job = await jobs.get(job_id)
+    await _authorize_job(jobs, job, scope, write=False)
+    return job
 
 
 @router.get(
@@ -69,6 +104,7 @@ async def get_job(job_id: str, container: ContainerDep) -> Job:
 async def job_events(
     job_id: str,
     container: ContainerDep,
+    scope: ScopeDep,
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
     accept: str | None = Header(default=None, alias="Accept"),
 ):
@@ -76,7 +112,8 @@ async def job_events(
     services = await services_for(container)
     jobs = services.container.jobs
     assert jobs is not None
-    await jobs.get(job_id)
+    job = await jobs.get(job_id)
+    await _authorize_job(jobs, job, scope, write=False)
     after = _cursor(last_event_id)
     if accept and "text/event-stream" in accept.lower():
         async def stream():
@@ -169,7 +206,7 @@ async def _live_events(jobs, job_id: str, after: int):
 
 
 @router.post("/v1/jobs/{job_id}/cancel", response_model=Job)
-async def cancel_job(job_id: str, container: ContainerDep) -> Job:
+async def cancel_job(job_id: str, container: ContainerDep, scope: ScopeDep) -> Job:
     """Request cancellation without lying about work that is still running.
 
     A queued job has not written anything, so it becomes ``cancelled`` at once.
@@ -182,6 +219,7 @@ async def cancel_job(job_id: str, container: ContainerDep) -> Job:
     jobs = services.container.jobs
     assert jobs is not None
     job = await jobs.get(job_id)
+    await _authorize_job(jobs, job, scope, write=True)
     if job.state == JobState.CANCEL_REQUESTED:
         return job
     if job.state == JobState.QUEUED:
@@ -215,6 +253,7 @@ async def resume_job(
     job_id: str,
     container: ContainerDep,
     principal: PrincipalDep,
+    scope: ScopeDep,
 ) -> Job:
     """Continue an install whose outcome is unknown after a worker or cancel.
 
@@ -225,7 +264,10 @@ async def resume_job(
     missing layers instead of re-downloading finished ones. A job whose outcome
     is not ``outcome_unknown`` cannot be resumed.
     """
+    del principal
     services = await services_for(container)
+    if not isinstance(scope, AccessScope) or not scope.can_manage_models:
+        raise PermissionDenied("resume model install")
     jobs = services.container.jobs
     models = services.models
     assert jobs is not None
@@ -234,6 +276,7 @@ async def resume_job(
 
         raise ProviderUnavailable("no model runtime is configured")
     job = await jobs.get(job_id)
+    await _authorize_job(jobs, job, scope, write=True)
     if job.kind != JobKind.MODEL_INSTALL:
         raise Conflict("an install job", f"kind {job.kind.value}")
     if job.state != JobState.OUTCOME_UNKNOWN:
@@ -358,6 +401,8 @@ JOB_SSE_POLL_SECONDS = 0.1
 #: An idle job stream emits a comment only after this long without an event,
 #: matching the answer stream's keep-alive semantics (plan §5.3).
 JOB_SSE_IDLE_SECONDS = 15.0
+#: SQLite signed 64-bit integer upper bound for event sequence cursors.
+_MAX_EVENT_SEQ = (1 << 63) - 1
 
 
 def _event_name(event: JobEvent | JobEventV2) -> str:
@@ -375,9 +420,18 @@ def _cursor(value: str | None) -> int:
         raise ValidationFailed(
             [ErrorDetail(field="Last-Event-ID", reason="must be an integer sequence")]
         ) from exc
-    if cursor < 0:
+    if cursor < 0 or cursor > _MAX_EVENT_SEQ:
         raise ValidationFailed(
-            [ErrorDetail(field="Last-Event-ID", reason="must not be negative")]
+            [
+                ErrorDetail(
+                    field="Last-Event-ID",
+                    reason=(
+                        "must not be negative"
+                        if cursor < 0
+                        else f"must not exceed {_MAX_EVENT_SEQ}"
+                    ),
+                )
+            ]
         )
     return cursor
 

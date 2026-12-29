@@ -207,6 +207,9 @@ async def _execute_claimed_job(bundle, jobs, job, cancelled) -> str:
             diagnostic=error.message,
         )
     if outcome.cancelled:
+        current = await jobs.get(job.job_id)
+        if current.worker_id != job.worker_id or current.state != JobState.CANCEL_REQUESTED:
+            return job.job_id
         return await _confirm_cancel(jobs, job)
     if outcome.failed:
         return await _finish(
@@ -241,6 +244,20 @@ async def _execute_claimed_job(bundle, jobs, job, cancelled) -> str:
                 jobs, job, published_version_id=getattr(stop, "published", None)
             )
         except APIError as error:
+            # Re-check lease ownership before touching the job row: if another
+            # worker reclaimed this job after lease expiry, exit silently
+            # instead of calling ``_confirm_cancel`` (which raises Conflict) or
+            # failing the new worker's execution.
+            current = await jobs.get(job.job_id)
+            if current.worker_id != job.worker_id or current.state not in (
+                JobState.RUNNING,
+                JobState.CANCEL_REQUESTED,
+            ):
+                return job.job_id
+            if current.state == JobState.CANCEL_REQUESTED:
+                return await _confirm_cancel(jobs, job)
+            if current.lease_until is not None and current.lease_until <= utc_now():
+                return job.job_id
             # A publish CAS conflict (or any domain refusal) means the pointer
             # did NOT move. Falling through would report `succeeded` with a
             # version that never became active (review path D).
@@ -251,8 +268,6 @@ async def _execute_claimed_job(bundle, jobs, job, cancelled) -> str:
                     message=f"built but not published: {error.message}",
                 )
             )
-            if await _job_stopped(jobs, job):
-                return await _confirm_cancel(jobs, job)
             return await _finish(
                 jobs, job, JobState.FAILED,
                 error_code=error.code.value,
@@ -417,12 +432,19 @@ async def _execute_model_verify(bundle, jobs, job) -> str:
         )
     payload = await jobs.payload(job.job_id)
     roles = [ModelRole(role) for role in payload.get("roles", [])]
+    container = getattr(bundle, "container", None)
+    settings = getattr(container, "settings", None)
+    allowed_policies = (
+        list(settings.inference_policies)
+        if settings is not None and getattr(settings, "inference_policies", None)
+        else [InferencePolicy.LOCAL_ONLY, InferencePolicy.CONFIGURED]
+    )
     access = AccessScope(
         principal_id="local-operator",
         can_manage_models=True,
-        # This job was already authorized on submission. verify_model still
-        # checks that the external target is configured on this worker.
-        allowed_policies=[InferencePolicy.LOCAL_ONLY, InferencePolicy.CONFIGURED],
+        # Recovery respects the server's configured inference policies while
+        # still relying on route-level authorization before enqueueing.
+        allowed_policies=allowed_policies,
     )
     try:
         verification = await models.verify_model(
@@ -465,6 +487,12 @@ async def _execute_model_install(bundle, jobs, job, cancelled) -> str:
     try:
         async for state in models.follow(handle):
             if await cancelled():
+                current = await jobs.get(job.job_id)
+                if (
+                    current.worker_id != job.worker_id
+                    or current.state != JobState.CANCEL_REQUESTED
+                ):
+                    return job.job_id
                 return await _cancel_install(jobs, job, models, handle)
             if state.total_bytes and state.bytes_downloaded is not None:
                 progress = min(
@@ -484,6 +512,12 @@ async def _execute_model_install(bundle, jobs, job, cancelled) -> str:
                 break
     except Exception:
         if await cancelled():
+            current = await jobs.get(job.job_id)
+            if (
+                current.worker_id != job.worker_id
+                or current.state != JobState.CANCEL_REQUESTED
+            ):
+                return job.job_id
             # A cancel while the stream broke still needs the runtime's answer,
             # not a failure claim that hides an in-flight transfer.
             return await _cancel_install(jobs, job, models, handle)

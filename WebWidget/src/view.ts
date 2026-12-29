@@ -343,6 +343,25 @@ export function createWidgetView(
   };
 }
 
+/** Allow only http:, https:, or safe relative paths starting with `/` or `#`. */
+export function safeHttpUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (trimmed.startsWith("#")) return trimmed;
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.includes("\\")) return null;
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return trimmed;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function citationMeta(
   answerId: string,
   citation: AnswerState["citations"][number],
@@ -350,7 +369,7 @@ function citationMeta(
   anchors?: PreviewAnchors,
 ): HTMLElement {
   const locator = citation.locator ? ` · ${citation.locator}` : "";
-  const url = anchors?.citationUrl(answerId, citation.citation_id) ?? null;
+  const url = safeHttpUrl(anchors?.citationUrl(answerId, citation.citation_id) ?? null);
   const key = anchors?.citationKey(answerId, citation.citation_id) ?? "";
   const label = `${title}${locator}`;
   if (!url) {

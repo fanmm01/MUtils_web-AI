@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from kb_management.reading import locate_chunk
+from kb_management.reading import build_projection, locate_chunk
 from qa_contracts.answers import Hit
 from qa_contracts.errors import PermissionDenied
-from qa_contracts.knowledge import Chunk, Locator
+from qa_contracts.knowledge import Chunk, ContentKind, Locator, Revision
 from qa_contracts.operations import AccessScope
 from qa_contracts.selection import PinnedKBTarget, ResolvedScope
 from qa_infrastructure.snapshots import PublishedRevisionEvidenceReader
@@ -140,6 +140,32 @@ def test_partial_lines_need_one_occurrence_or_a_verified_line_hint():
     assert locate_chunk(located, repeated).ranges == ((5, 7),)
 
 
+def test_table_row_locating_supports_deep_rows_and_flags_duplicates():
+    lines = [
+        "参数\t默认值",
+        "alpha\t1",
+        "beta\t2",
+        "gamma\t3",
+        "delta\t4",
+        "epsilon\t5",
+        "",
+        "说明段落",
+    ]
+    deep_chunk = Chunk(
+        chunk_id="t1", kb_id="kb", version_id="v", revision_id="r", content_hash="h",
+        text="参数\t默认值\nepsilon\t5",
+        locator=Locator(kind="excel_range", sheet="S", cell_range="A1:B1,A6:B6"),
+        ordinal=4,
+    )
+    loc = locate_chunk(deep_chunk, lines)
+    assert loc.status == "mapped"
+    assert loc.ranges == ((1, 1), (6, 6))
+
+    dup_lines = [*lines, "", "参数\t默认值", "epsilon\t5"]
+    dup_loc = locate_chunk(deep_chunk, dup_lines)
+    assert dup_loc.status == "ambiguous"
+
+
 def test_markdown_expansion_stops_at_repeated_heading_and_respects_grants(api, tmp_path):
     client, kb, _ = api
     root = tmp_path / "source"
@@ -190,3 +216,140 @@ def test_markdown_expansion_stops_at_repeated_heading_and_respects_grants(api, t
         client.portal.call(
             evidence.load_markdown_neighbors, [anchor], scope, AccessScope(principal_id="guest")
         )
+
+
+def test_build_projection_locates_chunks_lazily():
+    lines = [f"主题 {i}：唯一条目内容 #{i}" for i in range(1, 2001)]
+    revision = Revision(
+        revision_id="rev_large",
+        document_id="doc_large",
+        content_kind=ContentKind.DOCUMENT,
+        normalized_text="\n".join(lines),
+        relative_path="manual.chm",
+    )
+    chunks = [
+        Chunk(
+            chunk_id=f"c_{i}",
+            kb_id="kb_large",
+            version_id="v1",
+            revision_id="rev_large",
+            content_hash="h",
+            text=line,
+            locator=Locator(kind="help_topic", page=i),
+            ordinal=i - 1,
+        )
+        for i, line in enumerate(lines, start=1)
+    ]
+    projection = build_projection(revision, chunks)
+    # Building the projection must not eagerly scan every chunk.
+    assert projection.locations == {}
+    loc = projection.located("c_1500")
+    assert loc.status == "mapped"
+    assert loc.ranges == ((1500, 1500),)
+    assert list(projection.locations) == ["c_1500"]
+    assert projection.located("missing_chunk").status == "unavailable"
+
+
+def test_table_immediately_after_heading_without_blank_line_maps_accurately():
+    lines = [
+        "# 配置参数",
+        "参数\t默认值",
+        "host\t127.0.0.1",
+        "port\t8000",
+    ]
+    chunk = Chunk(
+        chunk_id="t_adj",
+        kb_id="kb",
+        version_id="v",
+        revision_id="r",
+        content_hash="h",
+        text="参数\t默认值\nport\t8000",
+        locator=Locator(kind="html_table", table=0),
+        ordinal=1,
+    )
+    loc = locate_chunk(chunk, lines)
+    assert loc.status == "mapped"
+    assert loc.ranges == ((2, 2), (4, 4))
+
+
+def test_inline_match_rejects_whitespace_only_and_requires_blank_boundaries():
+    lines = ["alpha", "beta", "", "gamma"]
+    blank_chunk = Chunk(
+        chunk_id="w1",
+        kb_id="kb",
+        version_id="v",
+        revision_id="r",
+        content_hash="h",
+        text="   \t  ",
+        locator=Locator(kind="text_lines"),
+        ordinal=0,
+    )
+    assert locate_chunk(blank_chunk, lines).status == "unavailable"
+
+    from kb_management.reading import _find_inline_matches
+
+    assert _find_inline_matches(lines, "   ") == []
+    # Leading blank boundary line must only match the actual blank line (line 3), not line 1.
+    assert _find_inline_matches(lines, "\ngamma") == [(3, 4)]
+    # Trailing blank boundary line must only match the actual blank line (line 3).
+    assert _find_inline_matches(lines, "beta\n") == [(2, 3)]
+
+
+def test_word_table_single_header_uses_docloc_projection_without_false_ambiguous():
+    import docloc
+
+    doc = docloc.ParsedDocument(
+        blocks=[
+            docloc.ParsedBlock(
+                text="Label",
+                locator=docloc.Locator(kind=docloc.LocatorKind.WORD_PARAGRAPH, paragraph=0),
+            ),
+            docloc.ParsedBlock(
+                text="Label",
+                locator=docloc.Locator(kind=docloc.LocatorKind.WORD_TABLE, table=0),
+                rows=(docloc.TableRow(row_number=1, cells=("Label",)),),
+            ),
+        ],
+        format="docx",
+    )
+    docloc_proj = docloc.build_reading_projection(doc)
+    # Legacy contract convention stores WORD_TABLE index in paragraph.
+    chunk = Chunk(
+        chunk_id="wt0",
+        kb_id="kb",
+        version_id="v",
+        revision_id="r",
+        content_hash="h",
+        text="Label",
+        locator=Locator(kind="word_table", paragraph=0),
+        ordinal=1,
+    )
+    loc = locate_chunk(chunk, list(docloc_proj.lines), docloc_projection=docloc_proj)
+    assert loc.status == "mapped"
+    assert loc.ranges == ((3, 3),)
+
+
+def test_markdown_suffixes_and_stored_document_end_line():
+    from kb_management.indexing import _stored_document
+    from kb_management.reading import projection_format
+
+    for ext, expected in (
+        ("a.md", "markdown"),
+        ("b.markdown", "markdown"),
+        ("c.mdown", "text"),
+        ("d.mkd", "text"),
+    ):
+        rev = Revision(
+            revision_id="r", document_id="d", relative_path=ext, normalized_text="x"
+        )
+        assert projection_format(rev) == expected
+
+    multi = Revision(
+        revision_id="r_multi",
+        document_id="doc_plain",
+        relative_path="notes.txt",
+        normalized_text="line 1\nline 2\nline 3",
+    )
+    parsed = _stored_document(multi)
+    assert parsed.blocks[0].locator.start_line == 1
+    assert parsed.blocks[0].locator.end_line == 3

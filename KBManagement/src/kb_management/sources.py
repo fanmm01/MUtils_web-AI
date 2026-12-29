@@ -36,13 +36,42 @@ class SourceRoot:
     path: Path
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _has_link_or_junction_component(root: Path, target: Path) -> bool:
+    """Return True if ``root``, ``target``, or any un-resolved component between them is a link."""
+    if _is_link_or_junction(root):
+        return True
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    for part in rel.parts:
+        if part == "..":
+            return True
+        current = current / part
+        if _is_link_or_junction(current):
+            return True
+    return False
+
+
 def _safe_child(root: Path, relative: str) -> Path:
     """Resolve ``relative`` inside ``root`` and refuse every escape or symlink."""
+    rel_path = Path(relative)
+    if rel_path.is_absolute() or rel_path.drive or ".." in rel_path.parts:
+        raise PermissionDenied("read source file")
+    raw = root / rel_path
+    if _has_link_or_junction_component(root, raw):
+        raise PermissionDenied("read source file")
     try:
-        candidate = (root / relative).resolve(strict=True)
+        candidate = raw.resolve(strict=True)
+        resolved_root = root.resolve(strict=True)
     except OSError as exc:
         raise PermissionDenied("read source file") from exc
-    if not candidate.is_relative_to(root.resolve()) or candidate.is_symlink():
+    if not candidate.is_relative_to(resolved_root) or _is_link_or_junction(candidate):
         raise PermissionDenied("read source file")
     return candidate
 
@@ -82,51 +111,55 @@ class LocalSource:
             diagnostics.append(f"{error.filename or self.root.path}: could not be scanned")
             status = "failed"
 
-        for directory, dirs, names in os.walk(
-            self.root.path, followlinks=False, onerror=scan_error
-        ):
-            for name in list(dirs):
-                directory_path = Path(directory) / name
-                if directory_path.is_symlink():
-                    relative = directory_path.relative_to(self.root.path).as_posix()
-                    diagnostics.append(f"{relative}: symbolic links are not followed")
-                    status = "failed"
-                    dirs.remove(name)
-            for name in sorted(names):
-                path = Path(directory) / name
-                relative = path.relative_to(self.root.path).as_posix()
-                if not self._match(relative, chosen):
-                    continue
-                if path.is_symlink():
-                    diagnostics.append(f"{relative}: symbolic links are not followed")
-                    status = "failed"
-                    continue
-                kind = detect_kind(relative)
-                if kind is None or kind not in SUPPORTED_EXTENSIONS:
-                    continue
-                count += 1
-                if count > self.max_files:
-                    diagnostics.append(f"scan stopped after {self.max_files} files")
-                    interrupted = True
-                    break
-                try:
-                    resolved = path.resolve(strict=True)
-                    if not resolved.is_relative_to(self.root.path.resolve(strict=True)):
-                        diagnostics.append(f"{relative}: path escapes the authorized root")
+        if _is_link_or_junction(self.root.path):
+            diagnostics.append(f"{self.root.path.name}: symbolic links are not followed")
+            status = "failed"
+        else:
+            for directory, dirs, names in os.walk(
+                self.root.path, followlinks=False, onerror=scan_error
+            ):
+                for name in list(dirs):
+                    directory_path = Path(directory) / name
+                    if _is_link_or_junction(directory_path):
+                        relative = directory_path.relative_to(self.root.path).as_posix()
+                        diagnostics.append(f"{relative}: symbolic links are not followed")
+                        status = "failed"
+                        dirs.remove(name)
+                for name in sorted(names):
+                    path = Path(directory) / name
+                    relative = path.relative_to(self.root.path).as_posix()
+                    if not self._match(relative, chosen):
+                        continue
+                    if _is_link_or_junction(path):
+                        diagnostics.append(f"{relative}: symbolic links are not followed")
                         status = "failed"
                         continue
-                    digest = await _digest_file(resolved)
-                    files.append(
-                        ManifestFile(
-                            relative_path=relative, digest=digest,
-                            size=resolved.stat().st_size,
+                    kind = detect_kind(relative)
+                    if kind is None or kind not in SUPPORTED_EXTENSIONS:
+                        continue
+                    count += 1
+                    if count > self.max_files:
+                        diagnostics.append(f"scan stopped after {self.max_files} files")
+                        interrupted = True
+                        break
+                    try:
+                        resolved = path.resolve(strict=True)
+                        if not resolved.is_relative_to(self.root.path.resolve(strict=True)):
+                            diagnostics.append(f"{relative}: path escapes the authorized root")
+                            status = "failed"
+                            continue
+                        digest = await _digest_file(resolved)
+                        files.append(
+                            ManifestFile(
+                                relative_path=relative, digest=digest,
+                                size=resolved.stat().st_size,
+                            )
                         )
-                    )
-                except OSError as exc:
-                    diagnostics.append(f"{relative}: could not be read ({exc.strerror})")
-                    status = "failed"
-            if interrupted:
-                break
+                    except OSError as exc:
+                        diagnostics.append(f"{relative}: could not be read ({exc.strerror})")
+                        status = "failed"
+                if interrupted:
+                    break
         restricted = bool(
             chosen.include_globs or chosen.exclude_globs or chosen.relative_paths
         )
@@ -343,7 +376,9 @@ def _upload_path(root: Path, source_id: str, digest: str, relative_path: str) ->
     source_key = hashlib.sha256(source_id.encode("utf-8")).hexdigest()
     digest_key = hashlib.sha256(digest.encode("utf-8")).hexdigest()
     target = root / source_key / digest_key / relative_path
-    if not target.parent.resolve().is_relative_to(root.resolve()):
+    if _has_link_or_junction_component(root, target) or not (
+        target.parent.resolve().is_relative_to(root.resolve())
+    ):
         raise ValidationFailed([_detail("relative_path", "escapes upload storage")])
     return target
 

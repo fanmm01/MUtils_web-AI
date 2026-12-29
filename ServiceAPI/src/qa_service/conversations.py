@@ -256,6 +256,7 @@ class ConversationService:
         request: SubmitAnswer,
         principal: Principal,
         session_id: str | None = None,
+        access: AccessScope | None = None,
     ) -> Answer | None:
         """The answer a previous request already recorded for this key.
 
@@ -276,6 +277,8 @@ class ConversationService:
             return None
         session = await self._repository.get_session(existing.session_id)
         self._authorize(session, principal)
+        if isinstance(access, AccessScope):
+            self._require_answer_access(existing, access)
         if session_id is not None and existing.session_id != session_id:
             raise Conflict(
                 f"idempotency key {key} for session {session_id}",
@@ -481,6 +484,10 @@ class ConversationService:
     async def preview_selection(self, request, principal: Principal, access: AccessScope):
         if self._qa is None:
             raise NotFound("qa service")
+        if not isinstance(access, AccessScope):
+            raise PermissionDenied("preview selection")
+        inference = request.inference or InferenceSelection()
+        self._require_inference_access(inference, access)
         context = RoutingContext()
         prepared = await self._qa.prepare_selection(
             request.question, request.selection, context, access
@@ -495,7 +502,7 @@ class ConversationService:
                 selection=request.selection,
                 inference=request.inference,
             ),
-            request.inference or InferenceSelection(),
+            inference,
             access,
         )
         return await self._qa.select(request.question, prepared, context, binding)
@@ -570,6 +577,62 @@ class ConversationService:
         self.start(answer.answer_id, access, client_questions=client_questions)
         return answer
 
+    async def accept_ask(
+        self,
+        request: SubmitAnswer,
+        principal: Principal,
+        access: AccessScope,
+        *,
+        session_id: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Atomically replay or auto-create a session and accept an ask request.
+
+        Serializing the idempotency lookup, optional auto-session creation, and
+        answer acceptance inside a single ``BEGIN IMMEDIATE`` transaction ensures
+        concurrent ``POST /v1/ask`` calls with ``session_id=None`` and the same
+        ``Idempotency-Key`` converge on a single session, answer, and execution.
+        """
+        store = getattr(self._repository, "_store", None)
+        if store is not None and hasattr(store, "transaction"):
+            async with store.transaction():
+                return await self._accept_ask_in_tx(
+                    request, principal, access, session_id=session_id, key=key
+                )
+        return await self._accept_ask_in_tx(
+            request, principal, access, session_id=session_id, key=key
+        )
+
+    async def _accept_ask_in_tx(
+        self,
+        request: SubmitAnswer,
+        principal: Principal,
+        access: AccessScope,
+        *,
+        session_id: str | None,
+        key: str | None,
+    ) -> Answer:
+        if key:
+            existing = await self.idempotent_answer(
+                key, request, principal, session_id, access=access
+            )
+            if existing is not None:
+                return await self.get_answer(existing.answer_id, principal, access)
+        target_session_id = session_id
+        if target_session_id is None:
+            created = await self.create(
+                CreateSession(selection=request.selection, inference=request.inference),
+                principal,
+            )
+            target_session_id = created.session_id
+        return await self.accept(
+            target_session_id,
+            request,
+            principal,
+            access,
+            key=key,
+        )
+
     async def accept(
         self,
         session_id: str,
@@ -595,6 +658,7 @@ class ConversationService:
             if existing is not None:
                 session = await self._repository.get_session(existing.session_id)
                 self._authorize(session, principal)
+                self._require_answer_access(existing, access)
                 # A key is scoped to the session it was first used in. The
                 # lookup above matches on principal + key only, so without this
                 # check a key reused in another session returned that other
@@ -616,11 +680,15 @@ class ConversationService:
         session = await self.get(session_id, principal)
         selection = request.selection or session.selection
         inference = request.inference or session.inference
-        if inference.profile_id is None:
+        # Validate inference policy/profile access before checking runtime/profile
+        # availability so disallowed policies consistently fail with 403 even when
+        # no model runtime is configured.
+        self._require_inference_access(inference, access)
+        if self._model_service is None:
             # Distinguish the two operator states instead of one opaque 503:
             # (a) no runtime is configured at all, or (b) a runtime exists but
             # no inference profile was discovered/bound yet.
-            if self._model_service is None:
+            if inference.profile_id is None:
                 raise ProviderUnavailable(
                     "no model runtime is configured: start the service through"
                     " `python scripts/run.py up` (it loads .env and probes"
@@ -628,16 +696,16 @@ class ConversationService:
                     " QA_RUNTIME_ENDPOINTS before starting qa-api"
                 )
             raise ProviderUnavailable(
-                "no inference profile is configured: run model discovery"
-                " (POST /v1/models/discovery, or the admin model page) and create"
-                " an inference profile before asking questions"
-            )
-        if self._model_service is None:
-            raise ProviderUnavailable(
                 "no model runtime is configured: the selected inference profile"
                 " cannot be used without a configured runtime; start through"
                 " `python scripts/run.py up` or set QA_RUNTIME_TARGETS and"
                 " QA_RUNTIME_ENDPOINTS"
+            )
+        if inference.profile_id is None:
+            raise ProviderUnavailable(
+                "no inference profile is configured: run model discovery"
+                " (POST /v1/models/discovery, or the admin model page) and create"
+                " an inference profile before asking questions"
             )
         binding = await self._model_service.build_binding(
             inference.profile_id, await self._active_scopes(access, selection)
@@ -679,6 +747,7 @@ class ConversationService:
                 session = await self.get(session_id, principal)
                 selection = request.selection or session.selection
                 inference = request.inference or session.inference
+                self._require_inference_access(inference, access)
                 if inference.profile_id is None:
                     raise ProviderUnavailable(
                         "an inference profile is required for answer generation"
@@ -697,6 +766,7 @@ class ConversationService:
                 "a stable session revision", "concurrent session updates kept winning"
             )
         assert answer is not None
+        self._require_answer_access(answer, access)
         from qa_contracts.models import BindingOwner
 
         repository = getattr(self._model_service, "_repository", None)
@@ -746,6 +816,7 @@ class ConversationService:
     async def _search_binding(
         self, request: SearchRequest, inference: InferenceSelection, access: AccessScope
     ) -> InferenceBinding:
+        self._require_inference_access(inference, access)
         profile_id = inference.profile_id
         if profile_id is None and self._model_service is not None:
             # Profiles live in the model repository, not the conversation one.
@@ -767,17 +838,33 @@ class ConversationService:
         return InferenceBinding(binding_id=f"binding_{uuid.uuid4().hex}", policy=inference.policy)
 
     @staticmethod
+    def _require_inference_access(
+        inference: InferenceSelection, access: AccessScope
+    ) -> None:
+        if not isinstance(access, AccessScope):
+            raise PermissionDenied("use inference configuration")
+        allowed_policies = set(getattr(access, "allowed_policies", []) or [])
+        if inference.policy not in allowed_policies:
+            granted = ", ".join(sorted(p.value for p in allowed_policies)) or "none"
+            raise PermissionDenied(
+                f"inference policy {inference.policy.value} is not allowed"
+                f" (server grants: {granted})"
+            )
+        if inference.profile_id is not None:
+            allowed_profiles = set(getattr(access, "allowed_profile_ids", []) or [])
+            if inference.profile_id not in allowed_profiles:
+                raise PermissionDenied(
+                    f"inference profile {inference.profile_id} is outside the"
+                    " server-authorized profile set"
+                )
+
+    @staticmethod
     def _apply_inference_policy(
         inference: InferenceSelection, binding: InferenceBinding, access: AccessScope,
     ) -> InferenceBinding:
         from qa_contracts.models import ExecutionLocation, InferencePolicy
 
-        allowed = set(getattr(access, "allowed_policies", []) or [])
-        if inference.policy not in allowed:
-            raise PermissionDenied(
-                f"inference policy {inference.policy.value} is not allowed"
-                f" (server grants: {', '.join(sorted(p.value for p in allowed)) or 'none'})"
-            )
+        ConversationService._require_inference_access(inference, access)
         if binding.policy == inference.policy:
             return binding
         if inference.policy == InferencePolicy.LOCAL_ONLY and any(
@@ -1693,6 +1780,9 @@ class ConversationService:
             raise NotFound("qa service")
         if not isinstance(access, AccessScope):
             raise PermissionDenied("search")
+        selection = request.selection or AutoSelectionFallback()
+        inference = request.inference or InferenceSelection()
+        self._require_inference_access(inference, access)
         if not access.kb_ids:
             return SearchResult(
                 selection_result=SelectionResult(
@@ -1700,8 +1790,6 @@ class ConversationService:
                 ),
                 hits=[],
             )
-        selection = request.selection or AutoSelectionFallback()
-        inference = request.inference or InferenceSelection()
         pinned = PinnedRequestContext(
             principal_id=principal.principal_id,
             scope_revision=1,

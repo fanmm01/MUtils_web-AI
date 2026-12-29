@@ -65,21 +65,21 @@ from qa_contracts.selection import (
 )
 
 from .answer_quality import (
-    arithmetic_kind,
     clearly_unresponsive,
     conflicting_sources,
     default_port_evidence,
-    derive_calculation,
     direct_evidence,
     faq_evidence,
     question_facets,
     source_answers,
 )
+from .calculation import resolve_calculation
 from .calls import ModelCallRunner, OutputLimitExceeded
 from .generation import (
     GroundedGenerator,
     ParseIssue,
     PointStreamBuffer,
+    _unfence,
     parse_selection,
 )
 from .model_binding import InferenceBindingValidator
@@ -175,7 +175,7 @@ class QAService:
             rewriter = getattr(self._context_builder, "_rewriter", None)
         if rewriter is None:
             return question
-        role_binding = binding.require_role(ModelRole.REWRITER)
+        role_binding = self._binding_validator.require_role(binding, ModelRole.REWRITER)
         request = generation.model_copy(update={
             "prompt": build_followup_prompt(question, history),
             "stage": "rewrite",
@@ -190,7 +190,7 @@ class QAService:
             raw = await self._call_runner.collect(
                 request, role_binding, stream=rewriter.stream
             )
-        response = json.loads(raw)
+        response = json.loads(_unfence(raw))
         if not isinstance(response, dict) or response.keys() != {"kind", "query"}:
             raise ValueError("rewriter returned an invalid response")
         kind, query = response["kind"], response["query"]
@@ -384,7 +384,7 @@ class QAService:
                 evidence_reader=self._evidence_reader,
             )
         else:
-            hits = list(selected.hits)
+            hits = list(selected.hits[: request.top_k])
         return SearchResult(
             selection_result=result,
             resolved_scope=selected.scope,
@@ -657,7 +657,9 @@ class QAService:
                 },
             )
             question = retrieval_question or call.generation.question
-            calculation_type = arithmetic_kind(question)
+            calculation_type, calculation = (
+                resolve_calculation(question, sources) if sources else ("", None)
+            )
             facets = [question] if calculation_type else question_facets(question)
 
             def answers_a_facet(text, source):
@@ -669,7 +671,10 @@ class QAService:
             refusal = (
                 "no_evidence" if not sources
                 else "unsupported_calculation" if calculation_type == "unsupported"
-                else "conflicting_evidence" if conflicting_sources(question, sources)
+                else "conflicting_evidence" if (
+                    (calculation is not None and calculation.conflict)
+                    or (calculation is None and conflicting_sources(question, sources))
+                )
                 else None
             )
             if refusal:
@@ -683,23 +688,26 @@ class QAService:
                 return
 
             # Keep full originals in the result, but bound model context explicitly.
+            # When a deterministic calculation succeeded on the full source set,
+            # skip selector-budget truncation so no contributing or cited chunk is lost.
             candidates = list(sources)
-            while candidates:
-                selector_request = request_for(
-                    "selection",
-                    build_selection_prompt(question, candidates),
-                    selection_schema([source.ref for source in candidates]),
-                    max_tokens=256,
-                )
-                if await fits(selector_request):
-                    break
-                removed = candidates.pop()
-                sources = [
-                    source.model_copy(update={"selection_reason": "context_budget_excluded"})
-                    if source.ref == removed.ref
-                    else source
-                    for source in sources
-                ]
+            if calculation is None:
+                while candidates:
+                    selector_request = request_for(
+                        "selection",
+                        build_selection_prompt(question, candidates),
+                        selection_schema([source.ref for source in candidates]),
+                        max_tokens=256,
+                    )
+                    if await fits(selector_request):
+                        break
+                    removed = candidates.pop()
+                    sources = [
+                        source.model_copy(update={"selection_reason": "context_budget_excluded"})
+                        if source.ref == removed.ref
+                        else source
+                        for source in sources
+                    ]
             chosen: list[int] = []
             proven_quotes: dict[int, list[str]] = {}
             selection_issues: list[ValidationIssue] = []
@@ -716,8 +724,9 @@ class QAService:
                 )
                 if not excerpt_check.supported:
                     excerpt = None
-            direct = excerpt or direct_evidence(question, candidates)
-            calculation = derive_calculation(question, candidates) if calculation_type else None
+            direct = excerpt or (
+                None if calculation_type else direct_evidence(question, candidates)
+            )
             if excerpt is not None:
                 candidates = [excerpt.source]
                 chosen = [excerpt.source.ref]
@@ -806,7 +815,6 @@ class QAService:
             if direct is not None:
                 relevant_ids.add(direct.source.ref)
             if calculation is not None:
-                budget_limited = False
                 relevant_ids.update(source.ref for source in calculation.sources)
             chosen_set = set(chosen) & relevant_ids
             if direct is not None and chosen:
@@ -963,15 +971,21 @@ class QAService:
                     repair=repair, max_points=self._answer_max_points + int(repair)
                 )
                 limited = False
+                buffered_rows: list[DraftSentence | ParseIssue] = []
                 try:
                     async for fragment in self._call_runner.stream(request, generator_binding):
                         for row in buffer.feed(fragment):
-                            yield row
+                            if repair:
+                                buffered_rows.append(row)
+                            else:
+                                yield row
                 except OutputLimitExceeded:
                     limited = True
                 tail, dropped = buffer.finish()
                 if abandoned is not None:
                     abandoned.extend(dropped)
+                for row in buffered_rows:
+                    yield row
                 for row in tail:
                     yield row
                 if limited and not tail:
@@ -1002,14 +1016,22 @@ class QAService:
                 if await fits(generation_request):
                     position = 0
                     async for row in streamed_rows(generation_request):
+                        if (
+                            isinstance(row, ParseIssue)
+                            and row.reason_code == "point_limit_exceeded"
+                        ):
+                            continue
                         position += 1
                         target = f"p{position}"
                         point, ready, issues = await check_row(row, target)
-                        if point is not None and len(accepted) < self._answer_max_points:
-                            if not repeat_of_accepted(point.text):
+                        if point is not None:
+                            if (
+                                len(accepted) < self._answer_max_points
+                                and not repeat_of_accepted(point.text)
+                            ):
                                 for event in point_events(point, ready):
                                     yield event
-                        else:
+                        elif len(accepted) < self._answer_max_points:
                             pending[target] = issues
                     await record(
                         "claim.validation",
@@ -1030,7 +1052,7 @@ class QAService:
                         outcome="limited",
                         message="选中资料与整理提示词超过预算，保留原文。",
                     )
-            if pending:
+            if pending and len(accepted) < self._answer_max_points:
                 # All first-pass failures share ONE repair, including formatting.
                 repair_issues = [issue for issues in pending.values() for issue in issues][:64]
                 repair_request = request_for(
@@ -1066,6 +1088,11 @@ class QAService:
                     async for row in streamed_rows(
                         repair_request, repair=True, abandoned=abandoned
                     ):
+                        if (
+                            isinstance(row, ParseIssue)
+                            and row.reason_code == "point_limit_exceeded"
+                        ):
+                            continue
                         target = row.point_id if isinstance(row, ParseIssue) else row.sentence_id
                         if target not in pending or target in seen_targets or target in abandoned:
                             await record(
@@ -1076,7 +1103,11 @@ class QAService:
                             continue
                         seen_targets.add(target)
                         point, ready, issues = await check_row(row, target)
-                        if point is not None and not repeat_of_accepted(point.text, similar=True):
+                        if (
+                            point is not None
+                            and len(accepted) < self._answer_max_points
+                            and not repeat_of_accepted(point.text, similar=True)
+                        ):
                             for event in point_events(point, ready):
                                 yield event
                             del pending[target]
@@ -1110,23 +1141,33 @@ class QAService:
                     )
             if not accepted and direct is not None:
                 source = direct.source
-                # Restore this source's selected flag for the same immutable citation.
-                sources = [
-                    item.model_copy(
-                        update={"selected": True, "selection_reason": "verbatim_answer"}
-                    ) if item.ref == source.ref else item
-                    for item in sources
-                ]
                 exact = DraftSentence(
                     sentence_id="verbatim", text=direct.text,
                     citation_ids=[source.citation.chunk_id],
                 )
                 verified = excerpt_check if excerpt is not None else None
                 if verified is None:
+                    checker = getattr(self._evidence_guard, "_support_checker", None)
+                    has_live_judge = (
+                        checker is not None
+                        and callable(getattr(checker, "check_organized", None))
+                        and (
+                            getattr(checker, "call_runner", None) is not None
+                            or getattr(checker, "_runtime", None) is not None
+                        )
+                    )
                     verified = await self._evidence_guard.validate_organized(
-                        exact, call, support_binding, self._evidence_reader
+                        exact, call, support_binding, self._evidence_reader,
+                        question=question if (not chosen and has_live_judge) else None,
                     )
                 if verified.supported:
+                    # Restore this source's selected flag for the same immutable citation.
+                    sources = [
+                        item.model_copy(
+                            update={"selected": True, "selection_reason": "verbatim_answer"}
+                        ) if item.ref == source.ref else item
+                        for item in sources
+                    ]
                     point = AnswerPoint(
                         point_id="verbatim", text=direct.text + "\n",
                         citation_ids=exact.citation_ids,
@@ -1217,6 +1258,10 @@ class QAService:
                 AnswerFailedV2,
                 AnswerFailedData(reason=code, incomplete=bool(accepted), answer=final),
             )
+        finally:
+            clear = getattr(self._call_runner, "clear", None)
+            if callable(clear):
+                clear(call.generation.answer_id)
 
     async def _answer_call(
         self,
@@ -1353,7 +1398,9 @@ class QAService:
                 call.generation.question,
                 hits,
                 generator_binding.budget_tokens or 4096,
-                resolved_question=retrieval_question,
+                resolved_question=(
+                    evidence_question if evidence_question != call.generation.question else None
+                ),
             )
             generation = call.generation.model_copy(update={"prompt": prompt})
             grounded = GroundedGenerator(generator=self._generator)

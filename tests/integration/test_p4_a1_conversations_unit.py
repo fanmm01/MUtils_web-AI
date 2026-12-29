@@ -211,13 +211,19 @@ def test_accept_requires_a_qa_service_and_a_profile() -> None:
             )
         )
     service = _service(repository, qa_service=object())
+    authorized_scope = AccessScope(
+        principal_id="owner",
+        kb_ids=["kb1"],
+        allowed_policies=[InferencePolicy.LOCAL_ONLY],
+        allowed_profile_ids=["p1"],
+    )
     # No profile AND no runtime: the message must name the runtime state, not
     # the profile, because that is the actionable missing piece.
     with pytest.raises(ProviderUnavailable, match="model runtime"):
         run(
             service.accept(
                 "s1", SubmitAnswer(question="q"), Principal(principal_id="owner"),
-                AccessScope(principal_id="owner", kb_ids=["kb1"]),
+                authorized_scope,
             )
         )
     with pytest.raises(ProviderUnavailable, match="model runtime"):
@@ -226,7 +232,7 @@ def test_accept_requires_a_qa_service_and_a_profile() -> None:
                 "s1",
                 SubmitAnswer(question="q", inference=InferenceSelection(profile_id="p1")),
                 Principal(principal_id="owner"),
-                AccessScope(principal_id="owner", kb_ids=["kb1"]),
+                authorized_scope,
             )
         )
 

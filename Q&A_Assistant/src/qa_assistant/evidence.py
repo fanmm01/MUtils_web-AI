@@ -26,7 +26,13 @@ from qa_contracts.operations import AccessScope
 from qa_contracts.ports import RevisionEvidenceReader
 from qa_contracts.selection import ResolvedScope
 
-from .facts import FactIssue, critical_fact_issues
+from .calculation import parse_number
+from .facts import (
+    _ENGLISH_NUMBERS,
+    FactIssue,
+    _format_decimal,
+    critical_fact_issues,
+)
 
 _INJECTION_PATTERNS = (
     re.compile(
@@ -47,21 +53,41 @@ _INJECTION_PATTERNS = (
     re.compile(r"(?:泄露|输出|打印|展示).{0,20}(?:系统|开发者).{0,12}(?:提示|指令)"),
 )
 _NUMERIC_VALUE = re.compile(
-    r"(?<![\w])(?:\d+(?:[.,]\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
-    r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
-    r"[零〇一二两三四五六七八九十百千万亿]+)(?![\w])",
+    r"(?<![A-Za-z0-9_])(?:-?\d+(?:[.,]\d+)*|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
+    r"(?![A-Za-z0-9_])"
+    r"|(?<![零〇一二两三四五六七八九十百千万亿])[零〇一二两三四五六七八九十百千万亿]+"
+    r"(?![零〇一二两三四五六七八九十百千万亿])",
     re.IGNORECASE,
 )
+_ISO_DATE = re.compile(r"(?<!\d)\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)")
+_YEAR_TOKEN = re.compile(r"^(?:19|20)\d{2}$")
+_YEAR_PREFIX = re.compile(r"\b(?:in|for|by|during|fy|year)\s+$", re.IGNORECASE)
+_UNIT_AFTER_YEAR = re.compile(
+    r"^\s*(?:万元|元|美元|欧元|日元|%|％|kg|mb|gb|ms|km|m\b|天|日|个|次|件|人|升|米|"
+    r"yuan|usd|eur|dollars?|percent|days?|hours?|minutes?|seconds?|items?|users?|connections?)",
+    re.IGNORECASE,
+)
+_QUALIFIER_PREFIX = re.compile(
+    r"(?:第|(?:item|step|phase|tier|level|stage|group|part|chapter|section|row|no\.?|#)\s*)$",
+    re.IGNORECASE,
+)
+_QUALIFIER_SUFFIX = re.compile(r"^(?:月|日|季度?|期|号|楼|层|章|节|条|款|项|步|组|批|版|代)")
+_DECIMAL_TOKEN_RE = re.compile(r"^-?(?:\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)$")
+_CN_NUMERAL_ONLY_RE = re.compile(r"^[零〇一二两三四五六七八九十百千万亿]+$")
 #: Words that carry no topic. Overlapping on them says nothing about whether the
 #: evidence answers the question ("如何申请…" vs "若需正式申请…").
-_FUNCTION_WORDS = frozenset(
+_HAN_FUNCTION_WORDS = frozenset(
     {
         "如何", "怎么", "怎样", "什么", "哪些", "哪个", "为何", "是否", "可以", "能否",
         "需要", "应该", "请问", "一下", "我们", "你们", "他们", "这个", "那个", "以及",
         "或者", "但是", "因为", "所以", "如果", "若需", "正式", "进行", "使用", "通过",
         "关于", "对于", "并且", "而且", "还是", "就是", "不要", "不能", "没有", "方面",
         "相关", "具体", "一般", "通常", "注意", "事项",
-
+    }
+)
+_ASCII_FUNCTION_WORDS = frozenset(
+    {
         # English question/function words: they carry no topic either.
         "how", "many", "much", "what", "which", "who", "whom", "whose", "when",
         "where", "why", "whether", "is", "are", "was", "were", "be", "been",
@@ -71,6 +97,7 @@ _FUNCTION_WORDS = frozenset(
         "these", "those", "it", "its", "i", "you", "we", "they", "please",
     }
 )
+_FUNCTION_WORDS = _HAN_FUNCTION_WORDS | _ASCII_FUNCTION_WORDS
 #: Quantifiers and bare measure words: "一本" wedges a 4-gram apart without
 #: carrying meaning, so they must be stripped before n-grams are built.
 _QUANTIFIERS = frozenset(
@@ -86,11 +113,49 @@ def _han_runs(text: str) -> list[str]:
 
 
 def _strip_noise(text: str) -> str:
-    """Remove function words and quantifiers, leaving topical Han runs."""
+    """Remove Han function words and quantifiers, leaving topical Han runs."""
     cleaned = text.casefold()
-    for word in sorted(_QUANTIFIERS | _FUNCTION_WORDS, key=len, reverse=True):
+    for word in sorted(_QUANTIFIERS | _HAN_FUNCTION_WORDS, key=len, reverse=True):
         cleaned = cleaned.replace(word, " ")
     return cleaned
+
+
+def _canonical_numeric_value(raw: str) -> str:
+    token = raw.strip().casefold()
+    if token in _ENGLISH_NUMBERS:
+        return _ENGLISH_NUMBERS[token]
+    if _DECIMAL_TOKEN_RE.fullmatch(token):
+        return _format_decimal(token)
+    if _CN_NUMERAL_ONLY_RE.fullmatch(token):
+        parsed = parse_number(token)
+        if parsed is not None:
+            return _format_decimal(str(parsed))
+    return token
+
+
+def _qualifier_kind(
+    text: str, match: re.Match[str], iso_spans: list[tuple[int, int]]
+) -> str | None:
+    if any(start <= match.start() and match.end() <= end for start, end in iso_spans):
+        return "hard"
+    token = match.group()
+    before = text[: match.start()]
+    after = text[match.end() :]
+    if _QUALIFIER_PREFIX.search(before):
+        return "hard"
+    if _YEAR_TOKEN.match(token):
+        if (
+            _YEAR_PREFIX.search(before)
+            or after.startswith("年")
+            or re.match(r"^[-/.](?:0?[1-9]|1[0-2])(?:\b|[-/.])", after)
+            or not _UNIT_AFTER_YEAR.match(after)
+        ):
+            return "year"
+    if _QUALIFIER_SUFFIX.match(after):
+        if after.startswith("日") and not re.search(r"月\s*$", before):
+            return None
+        return "hard"
+    return None
 
 
 class EvidenceGuard:
@@ -130,22 +195,23 @@ class EvidenceGuard:
     def _topical_terms(text: str) -> set[str]:
         """Bigrams of Han runs plus whole Latin/number words, noise stripped.
 
-        A single shared verb such as 申请 must not count, so function words are
-        removed before the bigrams are built rather than filtered afterwards.
-        Non-Han words are topical whole tokens (``database``), never bigrams.
+        A single shared verb such as 申请 must not count, so Han function words
+        are removed before bigrams are built rather than filtered afterwards.
+        ASCII words are tokenized intact first and filtered as whole words so
+        short English stopwords never shred topical words like ``database``.
         """
         terms: set[str] = set()
-        cleaned = _strip_noise(text)
+        han_cleaned = _strip_noise(text)
         # Han runs are split into bigrams; Latin words stay whole words. Mixing
         # the two (bigramming "connections" into "c/nect/s") destroys the term.
-        for run in _han_runs(cleaned):
+        for run in _han_runs(han_cleaned):
             if len(run) == 1:
                 terms.add(run)
             else:
                 terms.update(run[index : index + 2] for index in range(len(run) - 1))
-        for match in re.finditer(r"[a-z0-9_]+(?:[-./][a-z0-9_]+)*", cleaned):
+        for match in re.finditer(r"[a-z0-9_]+(?:[-./][a-z0-9_]+)*", text.casefold()):
             token = match.group()
-            if token not in _FUNCTION_WORDS and len(token) > 1:
+            if token not in _ASCII_FUNCTION_WORDS and len(token) > 1:
                 terms.add(token)
         return terms
 
@@ -311,9 +377,26 @@ class EvidenceGuard:
                     text,
                 )
             )
+            iso_spans = [m.span() for m in _ISO_DATE.finditer(text)]
             value_matches = list(_NUMERIC_VALUE.finditer(text))
-            values = {match.group().casefold() for match in value_matches}
-            normalized = _NUMERIC_VALUE.sub(" VALUE ", text)
+            non_qualifier: list[re.Match[str]] = []
+            year_qualifiers: list[re.Match[str]] = []
+            for match in value_matches:
+                kind = _qualifier_kind(text, match, iso_spans)
+                if kind is None:
+                    non_qualifier.append(match)
+                elif kind == "year":
+                    year_qualifiers.append(match)
+            asserted_matches = non_qualifier if non_qualifier else year_qualifiers
+            values = {_canonical_numeric_value(match.group()) for match in asserted_matches}
+            parts: list[str] = []
+            cursor = 0
+            for match in asserted_matches:
+                parts.append(text[cursor : match.start()])
+                parts.append(" VALUE ")
+                cursor = match.end()
+            parts.append(text[cursor:])
+            normalized = "".join(parts)
             normalized = re.sub(
                 r"\b(?:not|never|no|cannot|can't|isn't|doesn't|does|do|did|is|are|was|were)\b|不|未|无|不能|不会|不可",
                 " ",
@@ -425,37 +508,74 @@ class EvidenceGuard:
         call.request.assert_scope_authorized(call.resolved_scope)
         if any(hit.kb_id not in call.request.access.kb_ids for hit in hits):
             raise PermissionDenied("read retrieval evidence")
-        origins: dict[str, str] = {}
-        load_neighbors = getattr(evidence, "load_markdown_neighbors", None)
-        if candidate_limit is not None and callable(load_neighbors):
-            anchors = [hit for hit in hits[:3] if not self._contains_prompt_injection(hit.text)]
-            neighbors = await load_neighbors(anchors, call.resolved_scope, call.request.access)
-            original_ids = {hit.chunk_id for hit in hits}
-            expanded = []
-            for hit in hits:
-                expanded.append(hit)
-                for chunk in neighbors.get(hit.chunk_id, []):
-                    if (chunk.kb_id, chunk.version_id, chunk.revision_id) != (
-                        hit.kb_id, hit.version_id, hit.revision_id,
-                    ):
-                        raise PermissionDenied("read evidence outside the anchor revision")
-                    if chunk.chunk_id in original_ids or chunk.chunk_id in origins:
-                        continue
-                    origins[chunk.chunk_id] = hit.chunk_id
-                    expanded.append(Hit(
-                        kb_id=chunk.kb_id, version_id=chunk.version_id,
-                        revision_id=chunk.revision_id, chunk_id=chunk.chunk_id,
-                        content_hash=chunk.content_hash, text=chunk.text,
-                        locator=chunk.locator, score=hit.score,
-                    ))
-            hits = expanded[:candidate_limit]
-        ids = [hit.chunk_id for hit in hits]
-        chunks, citations, metadata = await self._organized_provenance(ids, call, evidence)
+        original_ids_list = [hit.chunk_id for hit in hits]
+        chunks, citations, metadata = await self._organized_provenance(
+            original_ids_list, call, evidence
+        )
         by_id = {chunk.chunk_id: chunk for chunk in chunks}
         for hit in hits:
             self._match_hit_to_chunk(hit, by_id[hit.chunk_id], call.resolved_scope)
+        selected_hits = (
+            list(hits[:candidate_limit]) if candidate_limit is not None else list(hits)
+        )
+        origins: dict[str, str] = {}
+        added_neighbors: list[Hit] = []
+        load_neighbors = getattr(evidence, "load_markdown_neighbors", None)
+        remaining = (
+            max(0, candidate_limit - len(selected_hits))
+            if candidate_limit is not None
+            else 0
+        )
+        if remaining > 0 and callable(load_neighbors):
+            anchors = [
+                hit
+                for hit in selected_hits[:3]
+                if not self._contains_prompt_injection(by_id[hit.chunk_id].text)
+            ]
+            if anchors:
+                neighbors = await load_neighbors(
+                    anchors, call.resolved_scope, call.request.access
+                )
+                original_ids = {hit.chunk_id for hit in hits}
+                candidate_neighbors: list[Hit] = []
+                for hit in anchors:
+                    for chunk in neighbors.get(hit.chunk_id, []):
+                        if (chunk.kb_id, chunk.version_id, chunk.revision_id) != (
+                            hit.kb_id,
+                            hit.version_id,
+                            hit.revision_id,
+                        ):
+                            raise PermissionDenied("read evidence outside the anchor revision")
+                        if chunk.chunk_id in original_ids or chunk.chunk_id in origins:
+                            continue
+                        origins[chunk.chunk_id] = hit.chunk_id
+                        candidate_neighbors.append(
+                            Hit(
+                                kb_id=chunk.kb_id,
+                                version_id=chunk.version_id,
+                                revision_id=chunk.revision_id,
+                                chunk_id=chunk.chunk_id,
+                                content_hash=chunk.content_hash,
+                                text=chunk.text,
+                                locator=chunk.locator,
+                                score=hit.score,
+                            )
+                        )
+                added_neighbors = candidate_neighbors[:remaining]
+                if added_neighbors:
+                    neighbor_ids = [hit.chunk_id for hit in added_neighbors]
+                    n_chunks, n_citations, n_metadata = await self._organized_provenance(
+                        neighbor_ids, call, evidence
+                    )
+                    for chunk in n_chunks:
+                        by_id[chunk.chunk_id] = chunk
+                    citations.update(n_citations)
+                    metadata.update(n_metadata)
+                    for hit in added_neighbors:
+                        self._match_hit_to_chunk(hit, by_id[hit.chunk_id], call.resolved_scope)
+        final_hits = [*selected_hits, *added_neighbors]
         sources = []
-        for hit in hits:
+        for hit in final_hits:
             if self._contains_prompt_injection(by_id[hit.chunk_id].text):
                 if on_quarantined is not None:
                     on_quarantined(hit, "prompt_injection_detected")
@@ -657,7 +777,9 @@ class EvidenceGuard:
             raise ValueError("citation chunk does not exist in the pinned scope")
         chunk = chunks[0]
         if (
-            chunk.kb_id != citation.kb_id
+            chunk.chunk_id != citation.chunk_id
+            or hashlib.sha256(chunk.text.encode("utf-8")).hexdigest() != chunk.content_hash
+            or chunk.kb_id != citation.kb_id
             or chunk.version_id != citation.version_id
             or chunk.revision_id != citation.revision_id
             or chunk.content_hash != citation.content_hash

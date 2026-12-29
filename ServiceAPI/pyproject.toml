@@ -4,6 +4,7 @@ version = "0.0.0"
 description = "FastAPI application, sessions, jobs, feedback and model management"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "docloc",
     "qa-contracts",
     "qa-assistant",
     "qa-kb-management",
@@ -24,6 +25,7 @@ build-backend = "hatchling.build"
 packages = ["src/qa_service"]
 
 [tool.uv.sources]
+docloc = { workspace = true }
 qa-contracts = { workspace = true }
 qa-assistant = { workspace = true }
 qa-kb-management = { workspace = true }

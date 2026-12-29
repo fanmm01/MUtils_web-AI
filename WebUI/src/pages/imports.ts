@@ -538,8 +538,11 @@ function previewView(
     const list = h("div", { class: "conflict-choices" });
     for (const conflict of conflictDetails) {
       const current = choices.get(conflict.relative_path);
-      const group = h("fieldset", { class: "conflict-choice", "data-path": conflict.relative_path });
-      const legend = h("legend", {}, h("code", {}, conflict.relative_path));
+      const group = h(
+        "fieldset",
+        { class: "conflict-choice", "data-path": conflict.relative_path },
+        h("legend", {}, h("code", {}, conflict.relative_path)),
+      );
       for (const strategy of Object.keys(STRATEGY_LABEL) as ConflictStrategy[]) {
         const radio = h("input", {
           type: "radio",
@@ -558,7 +561,7 @@ function previewView(
         });
         group.append(h("label", {}, radio, ` ${STRATEGY_LABEL[strategy]}`));
       }
-      list.append(legend, group);
+      list.append(group);
     }
     choiceSlot.append(list);
   };
@@ -574,6 +577,12 @@ function previewView(
     const current = await attempt(status, "读取当前活动版本", () =>
       ctx.client.getKB(kb.kb_id, { signal: ctx.signal }),
     );
+    if (ctx.signal.aborted) return;
+    if (generation !== resolveGeneration) {
+      resolve.disabled = false;
+      update();
+      return;
+    }
     if (!current.ok) {
       resolve.disabled = false;
       update();

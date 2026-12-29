@@ -329,18 +329,33 @@ export function createClient(options: ClientOptions): Client {
   if (!doFetch) throw new Error("no fetch implementation is available");
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
   const configuredBase = new URL(baseUrl);
+  if (configuredBase.protocol !== "http:" && configuredBase.protocol !== "https:") {
+    throw new Error("API base URL must use http or https");
+  }
   if (configuredBase.username || configuredBase.password || configuredBase.search || configuredBase.hash) {
     throw new Error("API base URL must not contain credentials, a query or a fragment");
   }
+  const basePrefix = configuredBase.pathname.replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? 30_000;
 
   function apiUrl(path: string): URL {
     if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\")) {
       throw new Error("API path must start with one forward slash");
     }
+    const rawPathname = (path.split(/[?#]/, 1)[0] ?? "").replace(/[\t\r\n]/g, "");
+    if (rawPathname.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
+      throw new Error("API path must not contain dot segments");
+    }
     const url = new URL(baseUrl + path);
-    if (url.origin !== configuredBase.origin) {
+    if (url.protocol !== configuredBase.protocol || url.origin !== configuredBase.origin) {
       throw new Error("API path must stay on the configured origin");
+    }
+    if (
+      basePrefix !== "" &&
+      url.pathname !== basePrefix &&
+      !url.pathname.startsWith(`${basePrefix}/`)
+    ) {
+      throw new Error("API path must stay within the configured base path");
     }
     return url;
   }
@@ -594,7 +609,16 @@ export function createClient(options: ClientOptions): Client {
         options: o,
       }),
     search: (body, o) => op("post", "/v1/search", { body, options: o }),
-    ask: (body, o) => op("post", "/v1/ask", { body, options: o }),
+    ask: (body, o) => {
+      const waitSeconds = typeof body.wait_seconds === "number" && Number.isFinite(body.wait_seconds)
+        ? Math.max(0, body.wait_seconds)
+        : 30;
+      const askTimeoutMs = Math.max(timeoutMs, (waitSeconds + 5) * 1000);
+      return op("post", "/v1/ask", {
+        body,
+        options: { ...o, timeoutMs: o?.timeoutMs ?? askTimeoutMs },
+      });
+    },
     createSession: (body, o) => op("post", "/v1/sessions", { body, options: o }),
     getHistory: (sessionId, o) =>
       op("get", "/v1/sessions/{session_id}/history", { path: { session_id: sessionId }, options: o }),
@@ -615,11 +639,11 @@ export function createClient(options: ClientOptions): Client {
       }),
     getCitationDocumentUrl: (answerId, citationId) =>
       apiUrl(
-        `/v1/answers/${encodeURIComponent(answerId)}/citations/${encodeURIComponent(citationId)}/document`,
+        `/v1/answers/${encodePathSegment("answer_id", answerId)}/citations/${encodePathSegment("citation_id", citationId)}/document`,
       ).toString() + "#citation",
     getCitationMarkdownUrl: (answerId, citationId) =>
       apiUrl(
-        `/v1/answers/${encodeURIComponent(answerId)}/citations/${encodeURIComponent(citationId)}/document`,
+        `/v1/answers/${encodePathSegment("answer_id", answerId)}/citations/${encodePathSegment("citation_id", citationId)}/document`,
       ).toString() + "?format=markdown",
     getDocumentPreview: (documentId, revisionId, o) =>
       op("get", "/v1/documents/{document_id}/preview", {
@@ -632,7 +656,7 @@ export function createClient(options: ClientOptions): Client {
         path: { document_id: documentId }, query, options: o,
       }),
     getDocumentReadingUrl: (documentId, revisionId) => {
-      const url = apiUrl(`/v1/documents/${encodeURIComponent(documentId)}/read`);
+      const url = apiUrl(`/v1/documents/${encodePathSegment("document_id", documentId)}/read`);
       url.searchParams.set("revision_id", revisionId);
       return url.toString() + "#document-start";
     },
@@ -722,12 +746,18 @@ export function createClient(options: ClientOptions): Client {
   };
 }
 
+function encodePathSegment(name: string, value: string | undefined): string {
+  if (value === undefined) throw new Error(`missing path parameter ${name}`);
+  if (typeof value !== "string" || value.length === 0 || value === "." || value === "..") {
+    throw new Error(`invalid path parameter ${name}`);
+  }
+  return encodeURIComponent(value);
+}
+
 function fillPath(template: string, params: Record<string, string> = {}): string {
-  return template.replace(/\{([^}]+)\}/g, (_match, name: string) => {
-    const value = params[name];
-    if (value === undefined) throw new Error(`missing path parameter ${name}`);
-    return encodeURIComponent(value);
-  });
+  return template.replace(/\{([^}]+)\}/g, (_match, name: string) =>
+    encodePathSegment(name, params[name]),
+  );
 }
 
 function requireIdempotencyKey(options: RequestOptions | undefined): void {

@@ -52,17 +52,24 @@ const clickLabel = (scope: ParentNode, label: string) => {
 test("resume that returns the same job re-renders it once", async () => {
   const fake = createFakeApi();
   const jobId = unresolvedInstall(fake);
-  vi.spyOn(fake.client, "resumeJob").mockResolvedValue({
-    job_id: jobId, kind: "model_install", state: "running", progress: 0.5, revision: 2,
-    created_at: "2026-11-09T00:00:00Z",
-  } as never);
-  const card = watchJob(fake.client, jobId, { title: "安装", signal: new AbortController().signal, pollMs: 20 });
+  const controller = new AbortController();
+  vi.spyOn(fake.client, "resumeJob").mockImplementation(async () => {
+    const updated = {
+      job_id: jobId, kind: "model_install", state: "running", progress: 0.5, revision: 2,
+      created_at: "2026-11-09T00:00:00Z",
+    };
+    const record = fake.state.jobs.get(jobId);
+    if (record) record.job = updated as never;
+    return updated as never;
+  });
+  const card = watchJob(fake.client, jobId, { title: "安装", signal: controller.signal, pollMs: 20 });
   document.body.append(card.element);
   await vi.waitFor(() => expect(card.element.dataset.state).toBe("outcome_unknown"));
   clickLabel(card.element, "继续安装任务");
   await vi.waitFor(() => expect(card.element.textContent).toContain("已请求继续安装"));
   expect(card.element.dataset.state).toBe("running");
   expect(card.element.querySelectorAll("article.job")).toHaveLength(0);
+  controller.abort();
 });
 
 test("a failed resume is reported and the button can be used again", async () => {

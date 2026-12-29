@@ -57,6 +57,19 @@ wheels = [
 ]
 
 [[package]]
+name = "beautifulsoup4"
+version = "4.15.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "soupsieve" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/43/65/318323f98dbee45d42dff61d8f047181bc6f2268a9068cfad035a46be5af/beautifulsoup4-4.15.0.tar.gz", hash = "sha256:288e3ca7d54b06f2ac191970bc275c1939cb46d450b255bf6718b04aa37ab4f7", size = 632571, upload-time = "2026-06-07T16:44:20.453Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/88/c6/92fcd42f1ba33e1184263f25bfabf3d27c383410470f169e4b8163bf9c17/beautifulsoup4-4.15.0-py3-none-any.whl", hash = "sha256:d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9", size = 109924, upload-time = "2026-06-07T16:44:21.566Z" },
+]
+
+[[package]]
 name = "certifi"
 version = "2026.10.23"
 source = { registry = "https://pypi.org/simple" }
@@ -258,49 +271,39 @@ wheels = [
 
 [[package]]
 name = "docloc"
-version = "0.1.1"
+version = "0.3.0"
 source = { editable = "packages/docloc" }
-
-[package.optional-dependencies]
-all = [
+dependencies = [
+    { name = "beautifulsoup4" },
+    { name = "olefile" },
     { name = "openpyxl" },
     { name = "pypdf" },
     { name = "python-docx" },
+    { name = "python-pptx" },
+    { name = "xlrd" },
 ]
+
+[package.optional-dependencies]
 dev = [
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "twine" },
 ]
-docx = [
-    { name = "python-docx" },
-]
-office = [
-    { name = "openpyxl" },
-    { name = "python-docx" },
-]
-pdf = [
-    { name = "pypdf" },
-]
-xlsx = [
-    { name = "openpyxl" },
-]
 
 [package.metadata]
 requires-dist = [
+    { name = "beautifulsoup4", specifier = ">=4.12,<5" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11,<2" },
-    { name = "openpyxl", marker = "extra == 'all'", specifier = ">=3.1,<4" },
-    { name = "openpyxl", marker = "extra == 'office'", specifier = ">=3.1,<4" },
-    { name = "openpyxl", marker = "extra == 'xlsx'", specifier = ">=3.1,<4" },
-    { name = "pypdf", marker = "extra == 'all'", specifier = ">=4.2,<7" },
-    { name = "pypdf", marker = "extra == 'pdf'", specifier = ">=4.2,<7" },
+    { name = "olefile", specifier = ">=0.47,<1" },
+    { name = "openpyxl", specifier = ">=3.1,<4" },
+    { name = "pypdf", specifier = ">=4.2,<7" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.2,<9" },
-    { name = "python-docx", marker = "extra == 'all'", specifier = ">=1.1,<2" },
-    { name = "python-docx", marker = "extra == 'docx'", specifier = ">=1.1,<2" },
-    { name = "python-docx", marker = "extra == 'office'", specifier = ">=1.1,<2" },
+    { name = "python-docx", specifier = ">=1.1,<2" },
+    { name = "python-pptx", specifier = ">=1.0,<2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5,<1" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=6.1,<7" },
+    { name = "xlrd", specifier = ">=2.0,<3" },
 ]
 provides-extras = ["docx", "xlsx", "pdf", "office", "all", "dev"]
 
@@ -699,6 +702,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d5/0b/73d2bd5be85d3178a862e8354e2d6441b4040fadf1e7d999e01b0bdfa5c6/numpy-2.5.5-cp312-cp312-win32.whl", hash = "sha256:263b2aa236d752b18f90c5107137d24b2e3856d7db37725609f0ab5bcdb58881", size = 6146378, upload-time = "2026-11-15T21:30:28.328Z" },
     { url = "https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl", hash = "sha256:919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30", size = 12580189, upload-time = "2026-11-15T21:30:30.025Z" },
     { url = "https://files.pythonhosted.org/packages/c2/5e/09ae9d0d02fbfe6b160043349bbe73e6bbbbfb2565bb46146dd943687271/numpy-2.5.5-cp312-cp312-win_arm64.whl", hash = "sha256:f6622e32cb46c60bee3b2c7dd7f5c22bdc86fcb8630336b4822ec81c3986111a", size = 10535386, upload-time = "2026-11-15T21:30:32.112Z" },
+]
+
+[[package]]
+name = "olefile"
+version = "0.47"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/1b/077b508e3e500e1629d366249c3ccb32f95e50258b231705c09e3c7a4366/olefile-0.47.zip", hash = "sha256:599383381a0bf3dfbd932ca0ca6515acd174ed48870cbf7fee123d698c192c1c", size = 112240, upload-time = "2023-12-01T16:22:53.025Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/17/d3/b64c356a907242d719fc668b71befd73324e47ab46c8ebbbede252c154b2/olefile-0.47-py2.py3-none-any.whl", hash = "sha256:543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f", size = 114565, upload-time = "2023-12-01T16:22:51.518Z" },
 ]
 
 [[package]]
@@ -1120,28 +1132,20 @@ name = "qa-kb-management"
 version = "0.0.0"
 source = { editable = "KBManagement" }
 dependencies = [
-    { name = "docloc", extra = ["pdf"] },
-    { name = "openpyxl" },
+    { name = "docloc" },
     { name = "pypdfium2" },
-    { name = "python-docx" },
-    { name = "python-pptx" },
     { name = "pyyaml" },
     { name = "qa-contracts" },
     { name = "trafilatura" },
-    { name = "xlrd" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "docloc", extras = ["pdf"], editable = "packages/docloc" },
-    { name = "openpyxl", specifier = ">=3.1,<4" },
+    { name = "docloc", editable = "packages/docloc" },
     { name = "pypdfium2", specifier = ">=5,<6" },
-    { name = "python-docx", specifier = ">=1.1,<2" },
-    { name = "python-pptx", specifier = ">=1.0,<2" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "qa-contracts", editable = "Contracts" },
     { name = "trafilatura", specifier = ">=2.4,<3" },
-    { name = "xlrd", specifier = ">=2.0,<3" },
 ]
 
 [[package]]
@@ -1164,6 +1168,7 @@ name = "qa-service"
 version = "0.0.0"
 source = { editable = "ServiceAPI" }
 dependencies = [
+    { name = "docloc" },
     { name = "fastapi" },
     { name = "qa-assistant" },
     { name = "qa-contracts" },
@@ -1174,6 +1179,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "docloc", editable = "packages/docloc" },
     { name = "fastapi", specifier = ">=0.111,<1" },
     { name = "qa-assistant", editable = "Q&A_Assistant" },
     { name = "qa-contracts", editable = "Contracts" },
@@ -1390,6 +1396,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/58/15/8b3609fd3830ef7b27b655beb4b4e9c62313a4e8da8c676e142cc210d58e/shellingham-1.5.4.tar.gz", hash = "sha256:8dbca0739d487e5bd35ab3ca4b36e11c4078f3a234bfce294b0a0291363404de", size = 10310, upload-time = "2023-10-24T04:13:40.426Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl", hash = "sha256:7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686", size = 9755, upload-time = "2023-10-24T04:13:38.866Z" },
+]
+
+[[package]]
+name = "soupsieve"
+version = "4.1.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/57/81/cca525e61310a48ce0e1e52e91e6decd9dbdf3c2c349ff650a97fb401378/soupsieve-4.1.6.tar.gz", hash = "sha256:7bf8e1f92ffd3fffa5ed6e6bea5522ffebb7ea54e1d50e53552f3f5973bd6290", size = 206795, upload-time = "2026-12-19T16:47:36.533Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/68/61/738a07f9d9db838bb0b81d3c99f3e0c812cbff141863174fcd6d5dea5517/soupsieve-4.1.6-py3-none-any.whl", hash = "sha256:85558f511c7d71e6695637939f3ff5997d54100abeca44df0d02903fe9368808", size = 66010, upload-time = "2026-12-19T16:47:35.489Z" },
 ]
 
 [[package]]

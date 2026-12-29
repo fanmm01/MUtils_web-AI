@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import uuid
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import TypeAdapter
@@ -62,7 +63,9 @@ from qa_contracts.models import (
     ModelRef,
     ModelRole,
     ModelVerification,
+    Presence,
     ProfileSummary,
+    RuntimeKind,
     RuntimeStatus,
     UsageSummary,
 )
@@ -90,8 +93,26 @@ def _parse(value: str | None, default: Any) -> Any:
 def _iso(value: object) -> str | None:
     if value is None:
         return None
-    isoformat = getattr(value, "isoformat", None)
-    return isoformat() if isoformat else str(value)
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            raise ValueError("timestamp string must not be empty")
+        if raw.endswith(("Z", "z")):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+    else:
+        isoformat = getattr(value, "isoformat", None)
+        if isoformat is None:
+            raise TypeError(f"unsupported timestamp value: {type(value).__name__}")
+        raw = str(isoformat()).strip()
+        if raw.endswith(("Z", "z")):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _kb(row: Any) -> KnowledgeBase:
@@ -786,6 +807,8 @@ class SQLiteQARepository:
         return _qa(row)
 
     async def list(self, kb_id: ID, limit: int = 50, cursor: str | None = None) -> Page[QAPair]:
+        if limit < 1:
+            raise ValueError("limit must be positive")
         rows = await self._store.fetchall(
             "SELECT * FROM qa_pairs WHERE kb_id = ? AND deleted = 0 AND qa_id > ?"
             " ORDER BY qa_id LIMIT ?",
@@ -1058,19 +1081,34 @@ class SQLiteJobRepository:
             return _job(fresh) if fresh else None
 
     async def renew_lease(self, job_id: ID, worker_id: ID, lease_until: object) -> bool:
+        now = _iso(utc_now())
+        new_lease = _iso(lease_until)
         async with self._store.transaction():
+            row = await self._store.fetchone(
+                "SELECT lease_until FROM jobs"
+                " WHERE job_id = ? AND worker_id = ? AND state IN (?, ?)",
+                (
+                    job_id,
+                    worker_id,
+                    JobState.RUNNING.value,
+                    JobState.CANCEL_REQUESTED.value,
+                ),
+            )
+            if row is None or row["lease_until"] is None:
+                return False
+            current_lease = _iso(row["lease_until"])
+            if current_lease is None or now is None or current_lease <= now:
+                return False
             return bool(
                 await self._store.execute(
                     "UPDATE jobs SET lease_until = ?"
-                    " WHERE job_id = ? AND worker_id = ? AND state IN (?, ?)"
-                    " AND lease_until > ?",
+                    " WHERE job_id = ? AND worker_id = ? AND state IN (?, ?)",
                     (
-                        _iso(lease_until),
+                        new_lease,
                         job_id,
                         worker_id,
                         JobState.RUNNING.value,
                         JobState.CANCEL_REQUESTED.value,
-                        _iso(utc_now()),
                     ),
                 )
             )
@@ -1124,6 +1162,8 @@ class SQLiteJobRepository:
             if previous["worker_id"] is not None and worker_id is None:
                 raise Conflict("active worker lease", "worker identity is required")
             if worker_id is not None:
+                current_lease = _iso(previous["lease_until"])
+                now = _iso(utc_now())
                 if (
                     previous["worker_id"] != worker_id
                     or previous["state"]
@@ -1131,8 +1171,9 @@ class SQLiteJobRepository:
                         JobState.RUNNING.value,
                         JobState.CANCEL_REQUESTED.value,
                     )
-                    or previous["lease_until"] is None
-                    or previous["lease_until"] <= _iso(utc_now())
+                    or current_lease is None
+                    or now is None
+                    or current_lease <= now
                 ):
                     raise Conflict("active worker lease", "lease lost or expired")
                 if (
@@ -1185,12 +1226,19 @@ class SQLiteJobRepository:
         CANCEL_REQUESTED job whose lease expired becomes CANCELLED: the worker
         is gone, and it is no longer honest to say a stop is still pending.
         """
+        cutoff = _iso(now)
         async with self._store.transaction():
-            rows = await self._store.fetchall(
-                "SELECT * FROM jobs WHERE state IN (?, ?) AND lease_until IS NOT NULL"
-                " AND lease_until < ?",
-                (JobState.RUNNING.value, JobState.CANCEL_REQUESTED.value, _iso(now)),
+            candidates = await self._store.fetchall(
+                "SELECT * FROM jobs WHERE state IN (?, ?) AND lease_until IS NOT NULL",
+                (JobState.RUNNING.value, JobState.CANCEL_REQUESTED.value),
             )
+            rows = [
+                row
+                for row in candidates
+                if cutoff is not None
+                and (lease := _iso(row["lease_until"])) is not None
+                and lease < cutoff
+            ]
             recovered: list[Job] = []
             for row in rows:
                 if row["kind"] == JobKind.MODEL_INSTALL.value:
@@ -1372,7 +1420,23 @@ class SQLiteModelRepository:
         )
         return Page(items=values, next_cursor=next_cursor)
 
-    async def save_model(self, model: ModelRef) -> None:
+    async def _is_remote_target(self, model: ModelRef, remote: bool | None) -> bool:
+        if remote is not None:
+            return remote
+        runtime_row = await self._store.fetchone(
+            "SELECT kind FROM runtime_statuses WHERE target_id = ?",
+            (model.runtime_target_id,),
+        )
+        if runtime_row is not None:
+            return runtime_row["kind"] == RuntimeKind.OPENAI_COMPATIBLE.value
+        if model.installed == Presence.PRESENT or model.downloaded == Presence.PRESENT:
+            return False
+        target = model.runtime_target_id.casefold()
+        return not target.startswith(
+            ("ollama", "lm-studio", "lm_studio", "llama-cpp", "llama_cpp", "local")
+        )
+
+    async def save_model(self, model: ModelRef, *, remote: bool | None = None) -> None:
         """Persist an observation, keeping verification tied to the same bytes.
 
         A fresh discovery builds a ``ModelRef`` with no roles, so writing it
@@ -1389,20 +1453,28 @@ class SQLiteModelRepository:
             locally_adapted_roles = []
             if row is not None:
                 previous = ModelRef.model_validate_json(row["model_ref"])
-                if (
-                    model.identity_status == "resolved"
-                    and previous.identity_status == "resolved"
-                    and previous.digest == model.digest
-                    and previous.runtime_target_id == model.runtime_target_id
-                ) or (
-                    model.runtime_target_id == previous.runtime_target_id
-                    and model.deployment_revision is not None
-                    and model.deployment_revision == previous.deployment_revision
-                ):
-                    verified_roles = list(previous.verified_roles)
+                if previous.runtime_target_id == model.runtime_target_id:
                     # Local adapters do not depend on model bytes at all, so
                     # they survive any rediscovery of the same tag.
                     locally_adapted_roles = list(previous.locally_adapted_roles)
+                    same_resolved = (
+                        model.identity_status == "resolved"
+                        and previous.identity_status == "resolved"
+                        and previous.digest == model.digest
+                    )
+                    same_remote = (
+                        previous.identity_status == "unresolved"
+                        and model.identity_status == "unresolved"
+                        and previous.digest is None
+                        and model.digest is None
+                        and model.deployment_revision == previous.deployment_revision
+                        and (
+                            model.deployment_revision is not None
+                            or await self._is_remote_target(model, remote)
+                        )
+                    )
+                    if same_resolved or same_remote:
+                        verified_roles = list(previous.verified_roles)
             stored = model.model_copy(
                 update={
                     "verified_roles": verified_roles,
@@ -1421,7 +1493,7 @@ class SQLiteModelRepository:
                     stored.runtime_target_id,
                     stored.exact_tag,
                     stored.model_dump_json(),
-                    utc_now().isoformat(),
+                    _iso(utc_now()),
                 ),
             )
 
@@ -1438,7 +1510,7 @@ class SQLiteModelRepository:
                         "DELETE FROM model_refs WHERE model_id = ?", (row["model_id"],)
                     )
             for model in models:
-                await self.save_model(model)
+                await self.save_model(model, remote=True)
 
     async def get_profile(self, profile_id: ID, revision: ID | None) -> InferenceProfile:
         if revision is None:
@@ -1533,19 +1605,26 @@ class SQLiteModelRepository:
                 raise Conflict(
                     f"profile revision {expected_revision}", f"profile revision {actual}"
                 )
-            if actual is not None and profile.revision == actual:
-                raise Conflict("a new immutable profile revision", "revision was reused")
-            await self._store.execute(
-                "INSERT INTO inference_profiles"
-                " (profile_id, revision, disabled, profile, created_at)"
-                " VALUES (?, ?, 0, ?, ?)",
-                (
-                    profile.profile_id,
-                    profile.revision,
-                    profile.model_dump_json(),
-                    profile.created_at.isoformat(),
-                ),
+            existing = await self._store.fetchone(
+                "SELECT 1 FROM inference_profiles WHERE profile_id = ? AND revision = ?",
+                (profile.profile_id, profile.revision),
             )
+            if existing is not None:
+                raise Conflict("a new immutable profile revision", "revision was reused")
+            try:
+                await self._store.execute(
+                    "INSERT INTO inference_profiles"
+                    " (profile_id, revision, disabled, profile, created_at)"
+                    " VALUES (?, ?, 0, ?, ?)",
+                    (
+                        profile.profile_id,
+                        profile.revision,
+                        profile.model_dump_json(),
+                        _iso(profile.created_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise Conflict("a new immutable profile revision", "revision was reused") from exc
         return profile
 
     async def disable_profile(self, profile_id: ID, expected_revision: ID) -> InferenceProfile:
@@ -1557,13 +1636,18 @@ class SQLiteModelRepository:
         """
         async with self._store.transaction():
             row = await self._store.fetchone(
-                "SELECT profile FROM inference_profiles WHERE profile_id = ?"
-                " AND revision = ? AND disabled = 0",
-                (profile_id, expected_revision),
+                "SELECT revision, profile FROM inference_profiles WHERE profile_id = ?"
+                " AND disabled = 0 ORDER BY created_at DESC, revision DESC LIMIT 1",
+                (profile_id,),
             )
             if row is None:
                 raise Conflict(
                     f"profile revision {expected_revision}", "profile changed or missing"
+                )
+            if row["revision"] != expected_revision:
+                raise Conflict(
+                    f"profile revision {expected_revision}",
+                    f"profile revision {row['revision']}",
                 )
             await self._store.execute(
                 "UPDATE inference_profiles SET disabled = 1 WHERE profile_id = ?",
@@ -2298,12 +2382,26 @@ class SQLiteConversationRepository:
         return self._answer(row)
 
     async def find_idempotent(
-        self, principal_id: ID, operation: str, key: str
+        self,
+        principal_id: ID,
+        operation: str,
+        key: str,
+        session_id: str | None = None,
     ) -> Answer | None:
-        row = await self._store.fetchone(
-            "SELECT * FROM answers WHERE principal_id = ? AND idempotency_key = ?",
-            (principal_id, key),
-        )
+        if operation != "answer":
+            return None
+        if session_id is not None:
+            row = await self._store.fetchone(
+                "SELECT * FROM answers WHERE principal_id = ? AND session_id = ?"
+                " AND idempotency_key = ?",
+                (principal_id, session_id, key),
+            )
+        else:
+            row = await self._store.fetchone(
+                "SELECT * FROM answers WHERE principal_id = ? AND idempotency_key = ?"
+                " ORDER BY rowid ASC LIMIT 1",
+                (principal_id, key),
+            )
         return self._answer(row) if row is not None else None
 
     async def request_hash_for(self, answer_id: ID) -> str | None:
@@ -2882,13 +2980,15 @@ class SQLiteFeedbackRepository:
         return {"total": sum(sources.values()), "sources": sources, "refusal_reasons": reasons}
 
     async def list_issues(self, query: object) -> Page[object]:
+        limit = int(getattr(query, "limit", 50))
+        if limit < 1:
+            raise ValueError("limit must be positive")
         clauses, params = self._issue_filters(query)
         cursor = getattr(query, "cursor", None)
         if cursor is not None:
             clauses.append("issue_id > ?")
             params.append(cursor)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        limit = int(getattr(query, "limit", 50))
         rows = await self._store.fetchall(
             f"SELECT * FROM issues{where} ORDER BY issue_id LIMIT ?",
             (*params, limit + 1),

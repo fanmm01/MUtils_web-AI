@@ -112,15 +112,16 @@ async def chat_completions(
             "A user question of 1 to 12000 characters is required", "invalid_messages", 400,
         )
 
-    if body.model == "kb:auto":
-        selection = AutoSelection(mode="auto")
-    elif body.model.startswith("kb:") and body.model[3:] in scope.kb_ids:
-        selection = ExplicitSelection(mode="explicit", targets=[KBTarget(kb_id=body.model[3:])])
-    else:
-        return _error("The requested knowledge base model was not found", "model_not_found", 404)
-
     try:
         services = await services_for(container)
+        if body.model == "kb:auto":
+            selection = AutoSelection(mode="auto")
+        elif body.model.startswith("kb:") and body.model[3:] in scope.kb_ids:
+            selection = ExplicitSelection(mode="explicit", targets=[KBTarget(kb_id=body.model[3:])])
+        else:
+            return _error(
+                "The requested knowledge base model was not found", "model_not_found", 404
+            )
         if isinstance(selection, ExplicitSelection):
             kb = await services.knowledge.get(selection.targets[0].kb_id)
             if kb.active_version_id is None:

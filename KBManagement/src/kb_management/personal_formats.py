@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import re
 from dataclasses import dataclass
+from datetime import date, datetime
 
 import yaml
 
-from docloc.parsers.text import TextParser as DoclocTextParser
+from docloc.parsers.text import parse_line_blocks
 from qa_contracts.knowledge import Locator, ParsedBlock, ParsedDocument
 
 CODE_LANGUAGES = {
@@ -21,15 +20,16 @@ CODE_LANGUAGES = {
 
 _BACKTICK = chr(96)
 _FENCE = re.compile(r"^ {0,3}(~{3,}|" + _BACKTICK + r"{3,})(.*)$")
+_INLINE_CODE_RE = re.compile(r"(" + _BACKTICK + r"+[^" + _BACKTICK + r"]*" + _BACKTICK + r"+)")
 _WIKI = re.compile(r"!?\[\[([^\]\n|]+)(?:\|([^\]\n]+))?\]\]")
 
 
 def split_frontmatter(text: str) -> tuple[dict, int, list[str]]:
     lines = text.split("\n")
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0].rstrip() != "---":
         return {}, 0, lines
     for index, line in enumerate(lines[1:256], start=1):
-        if line.strip() not in {"---", "..."}:
+        if line.rstrip() not in {"---", "..."}:
             continue
         header = "\n".join(lines[1:index])
         if len(header) > 16384:
@@ -57,8 +57,7 @@ def _normalize_links(lines: list[str]) -> list[str]:
                 fence = None
             result.append(line)
         elif fence is None:
-            inline_code = r"(" + _BACKTICK + r"+[^" + _BACKTICK + r"]*" + _BACKTICK + r"+)"
-            parts = re.split(inline_code, line)
+            parts = _INLINE_CODE_RE.split(line)
             result.append("".join(
                 part if part.startswith(_BACKTICK) else _WIKI.sub(
                     lambda match: match.group(2) or match.group(1), part
@@ -85,9 +84,11 @@ def markdown_document(text: str) -> ParsedDocument:
     fetched = metadata.get("fetched_at")
     if isinstance(fetched, str):
         kept["fetched_at"] = fetched
+    elif isinstance(fetched, datetime | date):
+        kept["fetched_at"] = fetched.isoformat()
     body = _normalize_links(lines[offset:])
     reading = "\n".join([*[""] * offset, *body])
-    blocks = DoclocTextParser._line_blocks(reading, is_markdown=True)
+    blocks = parse_line_blocks(reading, is_markdown=True)
     return ParsedDocument(
         blocks=[
             ParsedBlock(
@@ -102,40 +103,6 @@ def markdown_document(text: str) -> ParsedDocument:
         ],
         reading_text=reading, reading_format="markdown", metadata=kept,
     )
-
-
-def csv_document(text: str) -> ParsedDocument:
-    lines = text.splitlines()
-    parsed = csv.reader(io.StringIO(text, newline=""), strict=True)
-    blocks = []
-    header = next(parsed, None)
-    if header is None or not any(header):
-        return ParsedDocument()
-    start = parsed.line_num + 1
-    count = 0
-    heading = " | ".join(header)[:360]
-
-    def block(end: int) -> ParsedBlock:
-        return ParsedBlock(
-            text="\n".join(lines[start - 1:end]),
-            locator=Locator(kind="text_lines", start_line=start, end_line=end, heading=heading),
-            heading=heading,
-        )
-
-    for _row in parsed:
-        count += 1
-        if count == 8:
-            blocks.append(block(parsed.line_num))
-            count = 0
-            start = parsed.line_num + 1
-    if count:
-        blocks.append(block(parsed.line_num))
-    if not blocks:
-        blocks.append(ParsedBlock(
-            text="\n".join(lines[:parsed.line_num]),
-            locator=Locator(kind="text_lines", start_line=1, end_line=parsed.line_num),
-        ))
-    return ParsedDocument(blocks=blocks, reading_text=text, reading_format="text")
 
 
 def code_document(text: str, kind: str) -> ParsedDocument:
@@ -158,37 +125,6 @@ def code_document(text: str, kind: str) -> ParsedDocument:
     return ParsedDocument(
         blocks=blocks, reading_text=f"{fence}{CODE_LANGUAGES[kind]}\n{text}\n{fence}\n",
         reading_format="markdown",
-    )
-
-
-def pptx_document(data: bytes) -> ParsedDocument:
-    from pptx import Presentation
-
-    presentation = Presentation(io.BytesIO(data))
-    blocks = []
-    reading = []
-    for number, slide in enumerate(presentation.slides, 1):
-        title_shape = slide.shapes.title
-        title = " ".join(title_shape.text.split()) if title_shape is not None else ""
-        heading = f"幻灯片 {number}" + (f" · {title}" if title else "")
-        texts = [shape.text.strip() for shape in slide.shapes if shape.has_text_frame]
-        for shape in slide.shapes:
-            if shape.has_table:
-                texts.extend(
-                    " | ".join(cell.text for cell in row.cells) for row in shape.table.rows
-                )
-        if slide.has_notes_slide and (notes := slide.notes_slide.notes_text_frame) is not None:
-            if notes.text.strip():
-                texts.append("备注\n" + notes.text.strip())
-        body = "\n\n".join(text for text in texts if text)
-        if body:
-            reading.append(f"## {heading}\n\n{body}")
-            blocks.append(ParsedBlock(
-                text=body, heading=heading,
-                locator=Locator(kind="slide_page", page=number, heading=heading),
-            ))
-    return ParsedDocument(
-        blocks=blocks, reading_text="\n\n".join(reading), reading_format="markdown",
     )
 
 

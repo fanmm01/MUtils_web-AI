@@ -350,6 +350,10 @@ async def test_sourced_but_unresponsive_number_cannot_stream():
          "- MIDI 编号：C4 = 60，中央 C，每八度差 12", "72（60 + 12）"),
         ("设备配额减少一个标准批次后，还有多少米？",
          "设备配额为 36 米。每减少一个标准批次，需要减去 4 米。", "32米（36 − 4）"),
+        ("设备配额扩大百分之三十再减半是多少？",
+         "设备配额为 36 米。", "23.4米（36 × (1 + 30%) ÷ 2）"),
+        ("设备配额增加一个标准批次再减一米是多少？",
+         "设备配额为 36 米。每增加一个标准批次，增加 4 米。", "39米（36 + 4 − 1）"),
     ],
 )
 @pytest.mark.asyncio
@@ -373,10 +377,10 @@ async def test_integers_are_derived_from_cited_source(question, text, expected):
         ("设备配额增加一个标准批次后是多少米？",
          "设备配额为 36 米。每增加一个标准批次，增加 4 米。"
          "每增加一个标准批次，增加 6 米。", "conflicting_evidence"),
-        ("设备配额扩大百分之三十再减半是多少？",
+        ("设备配额的平方根是多少？",
          "设备配额为 36 米。", "unsupported_calculation"),
-        ("设备配额增加一个标准批次再减一米是多少？",
-         "设备配额为 36 米。每增加一个标准批次，增加 4 米。", "unsupported_calculation"),
+        ("设备配额除以 0 是多少？",
+         "设备配额为 36 米。", "unsupported_calculation"),
     ],
 )
 @pytest.mark.asyncio
@@ -575,3 +579,191 @@ async def test_matching_faq_excerpt_skips_generator_and_emits_verified_sequence(
     selected = [source for source in final.source_evidence if source.selected]
     assert len(selected) == 1
     assert selected[0].selection_reason == "verbatim_answer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunk3_text", "expected_event", "expected_value"),
+    [
+        (
+            "| 设施名称 | 额定容量（升） |\n| --- | --- |\n| C号水箱 | 100 |",
+            "answer.completed",
+            "300升（80 + 120 + 100）",
+        ),
+        (
+            "| 设施名称 | 额定容量（升） |\n| --- | --- |\n| A号水箱 | 999 |",
+            "answer.refused",
+            "conflicting_evidence",
+        ),
+    ],
+)
+async def test_u_p1_04_calculation_runs_before_context_budget_truncation(
+    chunk3_text, expected_event, expected_value
+):
+    """3-chunk calculation and conflict detection must not lose chunk 3 to budget truncation."""
+
+    class _ThreeChunkReader:
+        def __init__(self, chunks):
+            self._chunks = {c.chunk_id: c for c in chunks}
+            self._revisions = {
+                c.revision_id: Revision(
+                    revision_id=c.revision_id,
+                    document_id=f"doc-{c.revision_id}",
+                    normalized_text=c.text,
+                )
+                for c in chunks
+            }
+
+        async def load_chunks(self, ids, scope, access):
+            return [self._chunks[i] for i in ids if i in self._chunks]
+
+        async def load_revision(self, revision_id, scope, access):
+            return self._revisions[revision_id]
+
+        async def load_citation_metadata(self, revision_id, scope, access):
+            rev = self._revisions[revision_id]
+            return CitationMetadata(
+                revision_id=revision_id,
+                revision_digest=rev.digest(),
+                kb_name="水箱手册",
+                document_title=f"手册-{revision_id}",
+            )
+
+    class _RejectChunk3Counter:
+        async def count(self, request, binding):
+            # Inflate token count whenever chunk 3's marker text appears in the prompt
+            if "C号水箱" in request.prompt or "999" in request.prompt:
+                return 999_999
+            return len(request.prompt)
+
+    chunks_spec = [
+        ("t1", "| 设施名称 | 额定容量（升） |\n| --- | --- |\n| A号水箱 | 80 |", "表1"),
+        ("t2", "| 设施名称 | 额定容量（升） |\n| --- | --- |\n| B号水箱 | 120 |", "表2"),
+        ("t3", chunk3_text, "表3"),
+    ]
+    chunks, hits = [], []
+    for idx, (cid, text, heading) in enumerate(chunks_spec):
+        rev_id = f"r{idx + 1}"
+        loc = Locator(
+            kind=LocatorKind.MARKDOWN_LINES,
+            heading=heading,
+            start_line=1,
+            end_line=max(1, len(text.splitlines())),
+        )
+        content_hash = hashlib.sha256(text.encode()).hexdigest()
+        chunk = Chunk(
+            chunk_id=cid,
+            kb_id="kb",
+            version_id="v1",
+            revision_id=rev_id,
+            content_hash=content_hash,
+            text=text,
+            ordinal=idx,
+            locator=loc,
+        )
+        chunks.append(chunk)
+        hits.append(
+            Hit(
+                chunk_id=cid,
+                kb_id="kb",
+                version_id="v1",
+                revision_id=rev_id,
+                content_hash=content_hash,
+                text=text,
+                locator=loc,
+                score=1.0 - idx * 0.05,
+            )
+        )
+
+    reader = _ThreeChunkReader(chunks)
+    identity = ModelIdentity(
+        model_id="small",
+        exact_tag="small:1",
+        digest="sha256:" + "a" * 64,
+        identity_status="resolved",
+        runtime_target_id="local",
+    )
+    binding = InferenceBinding(
+        binding_id="binding",
+        policy=InferencePolicy.LOCAL_ONLY,
+        roles=[
+            RoleBinding(
+                role=role,
+                identity=identity,
+                policy=InferencePolicy.LOCAL_ONLY,
+                runtime_target_id="local",
+            )
+            for role in (ModelRole.GENERATOR, ModelRole.SUPPORT_CHECKER, ModelRole.TOKEN_COUNTER)
+        ],
+    )
+    access = AccessScope(
+        principal_id="operator", kb_ids=["kb"], allowed_policies=[InferencePolicy.LOCAL_ONLY]
+    )
+    selection = EffectiveSelection(
+        selection=ExplicitSelection(targets=[KBTarget(kb_id="kb", version_id="v1")]),
+        source="request",
+    )
+    inference = EffectiveInference(
+        selection=InferenceSelection(), profile_revision="profile1", source="request"
+    )
+    scope = ResolvedScope(scope_id="scope", targets=[PinnedKBTarget(kb_id="kb", version_id="v1")])
+    request = PinnedRequestContext(
+        session_id="session",
+        answer_id="answer",
+        principal_id="operator",
+        scope_revision=1,
+        inference_revision=1,
+        effective_selection=selection,
+        effective_inference=inference,
+        access=access,
+    )
+    context = PinnedAnswerContext(
+        session_id="session",
+        answer_id="answer",
+        principal_id="operator",
+        scope_revision=1,
+        inference_revision=1,
+        effective_inference=inference,
+        access=access,
+        resolved_scope=scope,
+        current_segment_id="segment",
+    )
+    generation = GenerationRequest(
+        generation_id="gen-1",
+        answer_id="answer",
+        session_id="session",
+        scope_revision=1,
+        inference_revision=1,
+        binding_id="binding",
+        question="各水箱的额定容量总和是多少升？",
+        prompt="pending",
+    )
+    call = PinnedAnswerCall(
+        generation=generation,
+        context=context,
+        request=request,
+        resolved_scope=scope,
+        binding=binding,
+    )
+    generator = ScriptedGenerator({})
+    service = QAService(
+        router=object(),
+        retriever=object(),
+        context_builder=ContextBuilder(token_counter=_RejectChunk3Counter()),
+        evidence_guard=EvidenceGuard(snapshots=reader, support_checker=ConfiguredSupportChecker()),
+        evidence_reader=reader,
+        generator=generator,
+        organized_answers=True,
+        context_tokens=16000,
+        call_runner=ModelCallRunner(generator),
+    )
+    events = [event async for event in service._answer_call(call, selected_hits=tuple(hits))]
+    validate_answer_event_sequence_v2(events, require_terminal=True)
+    assert events[-1].event == expected_event
+    assert generator.calls == []
+    if expected_event == "answer.completed":
+        assert events[-1].data.answer.text.strip() == expected_value
+        assert {c.chunk_id for c in events[-1].data.answer.citations} == {"t1", "t2", "t3"}
+    else:
+        assert events[-1].data.reason == expected_value
+        assert not any(e.event in {"answer.delta", "citation.ready"} for e in events)

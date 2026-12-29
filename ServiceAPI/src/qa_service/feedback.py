@@ -7,9 +7,10 @@ import json
 import uuid
 
 from qa_contracts.answers import Answer, AnswerTerminal
-from qa_contracts.base import utc_now
+from qa_contracts.base import Page, utc_now
 from qa_contracts.errors import Conflict, NotFound, PermissionDenied, ValidationFailed
 from qa_contracts.operations import (
+    AccessScope,
     Feedback,
     FeedbackInput,
     FeedbackSource,
@@ -91,18 +92,103 @@ class FeedbackService:
         if not isinstance(principal, Principal) or not principal.is_admin:
             raise PermissionDenied("manage issues")
 
-    async def list(self, query: IssueQuery, principal: Principal):
-        """Return one issue page; the route owns the frozen response shape."""
-        self._require_operator(principal)
-        return await self._repository.list_issues(query)
+    async def _issue_authorized(
+        self, issue: Issue, principal: Principal, access: AccessScope
+    ) -> bool:
+        if not isinstance(access, AccessScope):
+            return False
+        if self._conversations is None:
+            return False
+        try:
+            await self._conversations.get_answer(issue.answer_id, principal, access)
+        except PermissionDenied:
+            return False
+        except NotFound:
+            # Orphaned/synthetic issues without a backing answer row carry no
+            # KB scope; require KB management privilege.
+            return bool(access.can_manage_kb)
+        return True
 
-    async def issue_stats(self, query: IssueQuery, principal: Principal) -> dict:
+    async def list(
+        self,
+        query: IssueQuery,
+        principal: Principal,
+        access: object | None = None,
+    ):
+        """Return one authorized issue page; the route owns the frozen response shape."""
         self._require_operator(principal)
-        return await self._repository.issue_stats(query)
+        if access is None:
+            return await self._repository.list_issues(query)
+        if not isinstance(access, AccessScope):
+            raise PermissionDenied("manage issues")
+        limit = int(getattr(query, "limit", 50))
+        batch_limit = min(200, max(limit * 2, 50))
+        cursor = getattr(query, "cursor", None)
+        authorized: list[Issue] = []
+        while len(authorized) <= limit:
+            page = await self._repository.list_issues(
+                query.model_copy(update={"limit": batch_limit, "cursor": cursor})
+            )
+            for issue in page.items:
+                if await self._issue_authorized(issue, principal, access):
+                    authorized.append(issue)
+                    if len(authorized) > limit:
+                        break
+            if len(authorized) > limit or not page.next_cursor:
+                break
+            cursor = page.next_cursor
+        items = authorized[:limit]
+        next_cursor = items[-1].issue_id if len(authorized) > limit else None
+        return Page(items=items, next_cursor=next_cursor)
 
-    async def get(self, issue_id: str, principal: Principal) -> Issue:
+    async def issue_stats(
+        self,
+        query: IssueQuery,
+        principal: Principal,
+        access: object | None = None,
+    ) -> dict:
         self._require_operator(principal)
-        return await self._repository.get_issue(issue_id)
+        if access is None:
+            return await self._repository.issue_stats(query)
+        if not isinstance(access, AccessScope):
+            raise PermissionDenied("manage issues")
+        sources: dict[str, int] = {}
+        reasons: dict[str, int] = {}
+        cursor: str | None = None
+        while True:
+            page = await self._repository.list_issues(
+                query.model_copy(update={"limit": 200, "cursor": cursor})
+            )
+            for issue in page.items:
+                if not await self._issue_authorized(issue, principal, access):
+                    continue
+                src = issue.source.value
+                sources[src] = sources.get(src, 0) + 1
+                if issue.source == FeedbackSource.REFUSED_ANSWER and issue.reason:
+                    reasons[issue.reason] = reasons.get(issue.reason, 0) + 1
+            if not page.next_cursor:
+                break
+            cursor = page.next_cursor
+        return {
+            "total": sum(sources.values()),
+            "sources": sources,
+            "refusal_reasons": reasons,
+        }
+
+    async def get(
+        self,
+        issue_id: str,
+        principal: Principal,
+        access: object | None = None,
+    ) -> Issue:
+        self._require_operator(principal)
+        issue = await self._repository.get_issue(issue_id)
+        if access is not None:
+            if not isinstance(access, AccessScope) or not await self._issue_authorized(
+                issue, principal, access
+            ):
+                raise PermissionDenied("read issue")
+        return issue
 
     async def resolve(
         self,
@@ -113,6 +199,11 @@ class FeedbackService:
     ) -> Issue:
         self._require_operator(principal)
         issue = await self._repository.get_issue(issue_id)
+        if access is not None:
+            if not isinstance(access, AccessScope) or not await self._issue_authorized(
+                issue, principal, access
+            ):
+                raise PermissionDenied("manage issues")
         if request.expected_revision is not None and (request.expected_revision != issue.revision):
             raise Conflict(
                 f"issue revision {request.expected_revision}",
@@ -348,6 +439,13 @@ class FeedbackService:
     ):
         self._require_operator(principal)
         issue = await self._repository.get_issue(issue_id)
+        if self._conversations is None:
+            raise NotFound("conversation service")
+        if access is not None and not isinstance(access, AccessScope):
+            raise PermissionDenied("manage issues")
+        # Authorize against the backing answer BEFORE checking expected_issue_revision
+        # so a revoked KB cannot probe the exact issue revision via 409 CONFLICT.
+        answer = await self._conversations.get_answer(issue.answer_id, principal, access)
         if request.expected_issue_revision is not None and (
             request.expected_issue_revision != issue.revision
         ):
@@ -355,15 +453,13 @@ class FeedbackService:
                 f"issue revision {request.expected_issue_revision}",
                 f"issue revision {issue.revision}",
             )
-        if self._conversations is None:
-            raise NotFound("conversation service")
         request_hash = self._retest_request_hash(issue, request)
         if idempotency_key:
             # A retried request must return the answer the first attempt
             # recorded, not create a second orphan answer. A changed body under
             # the same key is a conflict.
             replay = await self._idempotency_replay(
-                principal, issue_id, idempotency_key, request_hash
+                principal, issue_id, idempotency_key, request_hash, access
             )
             if replay is not None:
                 return replay
@@ -371,7 +467,6 @@ class FeedbackService:
             raise Conflict("an issue open for verification", "a verified supplement")
         from qa_contracts.answers import SubmitAnswer
 
-        answer = await self._conversations.get_answer(issue.answer_id, principal, access)
         retested = await self._conversations.accept(
             answer.session_id,
             SubmitAnswer(
@@ -443,6 +538,7 @@ class FeedbackService:
         issue_id: str,
         key: str,
         request_hash: str,
+        access: object | None = None,
     ):
         lookup = getattr(self._repository, "find_retest", None)
         if lookup is None:
@@ -460,7 +556,7 @@ class FeedbackService:
             raise NotFound("conversation service")
         # The retest answer belongs to the operator's own issue; reading it
         # again re-applies the current grant instead of trusting the stored id.
-        return await self._conversations.get_answer(answer_id, principal)
+        return await self._conversations.get_answer(answer_id, principal, access)
 
     async def _record_retest_key(
         self,

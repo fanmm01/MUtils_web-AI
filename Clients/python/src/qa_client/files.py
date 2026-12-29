@@ -10,7 +10,7 @@ import hashlib
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from .client import Client
+from .client import Client, _seg
 
 
 def collect_upload(
@@ -63,6 +63,7 @@ def upload_directory(
     """
     if not source_id:
         raise ValueError("source_id is required")
+    safe_kb_id = _seg(kb_id, "kb_id") if kb_id is not None else None
     relative_paths = selection.get("relative_paths") if selection else None
     if relative_paths is not None and (
         isinstance(relative_paths, (str, bytes)) or not isinstance(relative_paths, list)
@@ -80,6 +81,7 @@ def upload_directory(
     batch_id = batch.get("batch_id") if isinstance(batch, dict) else None
     if not isinstance(batch_id, str) or not batch_id:
         raise RuntimeError("upload batch was not accepted")
+    safe_batch_id = _seg(batch_id, "batch_id")
     for item in manifest:
         path = root / str(item["relative_path"])
         if path.is_symlink() or not path.resolve(strict=True).is_relative_to(root):
@@ -89,21 +91,21 @@ def upload_directory(
             raise ValueError("upload file changed after the manifest was collected")
         client._request(
             "PUT",
-            f"/v1/uploads/{batch_id}/files",
+            f"/v1/uploads/{safe_batch_id}/files",
             params={"relative_path": item["relative_path"]},
             content=data,
         )
-    manifest_response = client._post(f"/v1/uploads/{batch_id}/complete")
-    if kb_id is None:
+    manifest_response = client._post(f"/v1/uploads/{safe_batch_id}/complete")
+    if safe_kb_id is None:
         return manifest_response
     preview_request = {
         "kb_id": kb_id,
         "source_id": source_id,
         "selection": dict(selection or {}),
     }
-    preview = client._post(f"/v1/kbs/{kb_id}/imports/preview", json=preview_request)
+    preview = client._post(f"/v1/kbs/{safe_kb_id}/imports/preview", json=preview_request)
     applied = client._post(
-        f"/v1/kbs/{kb_id}/imports",
+        f"/v1/kbs/{safe_kb_id}/imports",
         json={**preview_request, "expected_preview_hash": preview["preview_hash"]},
     )
     return {**preview, "job_id": applied.get("job_id"), "manifest": manifest_response}

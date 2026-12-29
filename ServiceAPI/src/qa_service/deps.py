@@ -110,8 +110,8 @@ async def _known_kb_ids(container: Container) -> list[str]:
 ScopeDep = Annotated[AccessScope, Depends(scaffold_scope)]
 
 
-def require_kb_access(access: AccessScope, kb_id: str) -> None:
-    """Reject a management operation on a KB outside the server grant.
+def require_kb_read(access: AccessScope, kb_id: str) -> None:
+    """Reject a read operation on a KB outside the server grant.
 
     The caller runs this after the scaffold/DB gate (so scaffold answers 501)
     and after the existence check (so a ghost id is 404). Only then does an
@@ -120,7 +120,32 @@ def require_kb_access(access: AccessScope, kb_id: str) -> None:
     from qa_contracts.errors import PermissionDenied
 
     if not isinstance(access, AccessScope) or kb_id not in access.kb_ids:
+        raise PermissionDenied("read knowledge base")
+
+
+def require_kb_admin(access: AccessScope) -> None:
+    """Reject a KB-level management action when the scope lacks ``can_manage_kb``."""
+    from qa_contracts.errors import PermissionDenied
+
+    if not isinstance(access, AccessScope) or not access.can_manage_kb:
         raise PermissionDenied("manage knowledge base")
+
+
+def require_kb_manage(access: AccessScope, kb_id: str) -> None:
+    """Reject a write/management operation unless the scope can manage this KB."""
+    from qa_contracts.errors import PermissionDenied
+
+    if (
+        not isinstance(access, AccessScope)
+        or not access.can_manage_kb
+        or kb_id not in access.kb_ids
+    ):
+        raise PermissionDenied("manage knowledge base")
+
+
+def require_kb_access(access: AccessScope, kb_id: str) -> None:
+    """Backwards-compatible alias for read access to a granted KB."""
+    require_kb_read(access, kb_id)
 
 
 async def ensure_kb(container: Container, kb_id: str) -> object:

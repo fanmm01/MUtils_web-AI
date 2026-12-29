@@ -321,13 +321,40 @@ def service_env(args: argparse.Namespace) -> dict[str, str]:
         say("[env] scaffold mode: business routes answer 501; no migration is needed")
 
     if mode == "operational":
-        raw_target = getattr(args, "chunk_target", None) or env.get("QA_CHUNK_TARGET_TOKENS")
-        raw_overlap = getattr(args, "chunk_overlap", None) or env.get("QA_CHUNK_OVERLAP_TOKENS")
-        target = _positive_int(raw_target or DEFAULT_CHUNK_TARGET_TOKENS, "chunk target tokens")
-        overlap = int(raw_overlap) if raw_overlap else DEFAULT_CHUNK_OVERLAP_TOKENS
+        arg_target = getattr(args, "chunk_target", None)
+        env_target = env.get("QA_CHUNK_TARGET_TOKENS")
+        raw_target = (
+            arg_target
+            if arg_target is not None
+            else (env_target if env_target not in (None, "") else None)
+        )
+        arg_overlap = getattr(args, "chunk_overlap", None)
+        env_overlap = env.get("QA_CHUNK_OVERLAP_TOKENS")
+        raw_overlap = (
+            arg_overlap
+            if arg_overlap is not None
+            else (env_overlap if env_overlap not in (None, "") else None)
+        )
+        target = _positive_int(
+            raw_target if raw_target is not None else DEFAULT_CHUNK_TARGET_TOKENS,
+            "chunk target tokens",
+        )
+        if raw_overlap is not None:
+            try:
+                overlap = int(str(raw_overlap))
+            except (TypeError, ValueError) as error:
+                raise SystemExit(
+                    f"chunk overlap tokens must be an integer, got {raw_overlap!r}"
+                ) from error
+        else:
+            overlap = DEFAULT_CHUNK_OVERLAP_TOKENS
         if overlap < 0 or overlap >= target:
             raise SystemExit(f"chunk overlap must be 0 <= overlap < target, got {overlap}/{target}")
-        source = "configured" if (raw_target and raw_overlap) else "launcher default"
+        source = (
+            "configured"
+            if (raw_target is not None and raw_overlap is not None)
+            else "launcher default"
+        )
         env["QA_CHUNK_TARGET_TOKENS"] = str(target)
         env["QA_CHUNK_OVERLAP_TOKENS"] = str(overlap)
         say(f"[env] chunk profile {target}/{overlap} ({source})")

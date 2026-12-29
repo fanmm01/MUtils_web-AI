@@ -18,8 +18,18 @@ export function autoMount(script: HTMLScriptElement): WidgetHandle | null {
   if (existing) return existing;
   const data = script.dataset;
   if (!data.apiBase || data.autoMount === "false") return null;
+  const apiBase = data.apiBase.trim();
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(apiBase);
+  } catch {
+    throw new Error("QAWidget: data-api-base must be a valid http or https URL");
+  }
+  if (parsedBase.protocol !== "http:" && parsedBase.protocol !== "https:") {
+    throw new Error("QAWidget: data-api-base must use http or https");
+  }
 
-  const options: WidgetOptions = { apiBase: data.apiBase, openOnMount: data.open === "true" };
+  const options: WidgetOptions = { apiBase, openOnMount: data.open === "true" };
   if (data.title) options.title = data.title;
   if (data.position === "bottom-left" || data.position === "bottom-right") {
     options.position = data.position;

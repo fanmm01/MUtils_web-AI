@@ -98,7 +98,9 @@ export function parseHash(hash: string): { route: RouteId; kbId: string | null }
   const raw = hash.replace(/^#\/?/, "");
   const [path = "", query = ""] = raw.split("?", 2);
   const kb = new URLSearchParams(query).get("kb");
-  return { route: isRouteId(path) ? path : "knowledge", kbId: kb ? kb : null };
+  const validKb =
+    kb && kb !== "." && kb !== ".." && !kb.includes("/") && !kb.includes("\\") ? kb : null;
+  return { route: isRouteId(path) ? path : "knowledge", kbId: validKb };
 }
 
 export function formatHash(route: RouteId, kbId: string | null): string {

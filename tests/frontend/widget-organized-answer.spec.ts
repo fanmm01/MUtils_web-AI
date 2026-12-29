@@ -388,7 +388,7 @@ test("controller jumps to the matching original and fetches candidate details wi
     '.qa-citations li[data-citation-id="citation_2"] [data-control="citation"]',
   )!;
   candidate.click();
-  await vi.waitFor(() => expect(getCitation).toHaveBeenCalledWith("answer_1", "immutable_chunk_2", expect.anything()));
+  await vi.waitFor(() => expect(getCitation).toHaveBeenCalledWith("answer_1", "citation_2", expect.anything()));
   await vi.waitFor(() => expect(shadow.textContent).toContain("候选详情"));
 });
 

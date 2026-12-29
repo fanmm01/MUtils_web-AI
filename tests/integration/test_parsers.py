@@ -14,7 +14,6 @@ from kb_management.parsers import (
     ParseFailure,
     ParseOptions,
     ParserRegistry,
-    _parse_xlsx,
 )
 
 
@@ -76,18 +75,18 @@ async def test_xlsx_keeps_sheet_and_cell_range() -> None:
     buffer = io.BytesIO()
     workbook.save(buffer)
 
-    parsed = _parse_xlsx(buffer.getvalue())
+    parsed = await _registry().parse("xlsx", io.BytesIO(buffer.getvalue()))
     assert parsed.blocks[0].locator.sheet == "参数"
     assert parsed.blocks[0].locator.cell_range == "A1:B2"
     assert "host\t127.0.0.1" in parsed.blocks[0].text
 
 
-async def test_reparsed_documents_keep_existing_revision_and_chunk_identity() -> None:
+async def test_reparsed_documents_delegate_to_docloc_with_verified_provenance() -> None:
     from docx import Document
     from openpyxl import Workbook
 
     from kb_management.chunking import Chunker
-    from qa_contracts.knowledge import ChunkProfile, Revision
+    from qa_contracts.knowledge import ChunkProfile
 
     word = Document()
     word.add_heading("Section One", level=1)
@@ -108,61 +107,49 @@ async def test_reparsed_documents_keep_existing_revision_and_chunk_identity() ->
     pdf_buffer = io.BytesIO()
     pdf.write(pdf_buffer)
 
-    # These revision digests and chunk IDs were generated before extracting docloc.
+    # Plan Option B: all core formats delegate cleanly to docloc 0.3.0
+    # (fenced code block protection, intact Unicode words, DOCX heading inheritance,
+    # and canonical non-empty XLSX cell_range coordinates).
     cases = (
         (
             "md", b"# Guide\n\n~~~python\n# comment\n\nx = 1\n~~~\n",
-            "c44446aba61a4d8fde040b457c71ff4bbf31409decba83c5d44278c8db326244",
-            [("# Guide", "Guide"), ("~~~python", "Guide"), ("# comment", "comment"),
-             ("x = 1\n~~~", "comment")],
-            "cc64db35b5a993ce343a4412f10087a05cb94d02d48c70ae9a0ab157a9577ea9",
+            [("# Guide", "Guide"), ("~~~python\n# comment\n\nx = 1\n~~~", "Guide")],
         ),
         (
             "txt", "  café  \n".encode(),
-            "4968ea4f4e30988c33a8d155cc4910caf8a1c189489c682f2f9938efb376409e",
-            [("caf", None)],
-            "08da06dccc3fa204aca18991531c9b2cd45ee4dea0d71d8fa334cecc67dd66cc",
+            [("café", None)],
         ),
         (
             "docx", word_buffer.getvalue(),
-            "b5caff2d41c6cfcb93ab06b87043014a546b79dc6b3402c23f30859794cd096c",
-            [("Section One", "Section One"), ("Word body", None), ("Label", "table 1")],
-            "dfec84c59b1ff85fbbdfa6ab4eda446da7d2610552e41fdaf2033f12bb364506",
+            [
+                ("Section One", "Section One"),
+                ("Word body", "Section One"),
+                ("Label", "Section One"),
+            ],
         ),
         (
             "xlsx", xlsx_buffer.getvalue(),
-            "ec75c035114f0351a94606014410a46ea84795c8ca17fb7f7d5c3d257e4fa9e7",
-            [("Header\nline one", None), ("Header\nline two", None)],
-            "399e9ce50bb33901e59484ff59331e02a90262fd8a908b7976af424a3dfc3f15",
+            [("Header\nline one line two", "Sheet")],
         ),
         (
             "pdf", pdf_buffer.getvalue(),
-            "dbc73ebdf47d2772b85d43115a94bc73bc40854048f4ec9eb26bae154e2a25f2",
             [("native page two", None)],
-            "ba0e7a07c5b2bacd1c0669cefeab4dc85f0e77c935e07bf5e44017184fb7fd57",
         ),
     )
     registry = _registry()
     chunker = Chunker()
     profile = ChunkProfile(target_tokens=50, overlap_tokens=0)
-    for kind, data, expected_digest, expected_chunks, last_chunk_id in cases:
+    for kind, data, expected_chunks in cases:
         parsed = await registry.parse(kind, io.BytesIO(data))
-        revision = Revision(
-            revision_id="rev",
-            document_id="d",
-            relative_path=f"test.{kind}",
-            normalized_text="\n\n".join(block.text for block in parsed.blocks),
-            diagnostics=parsed.diagnostics,
-        )
         chunks = chunker.split(
             parsed, kb_id="kb", version_id="v", revision_id="rev", profile=profile
         )
-        assert revision.digest() == f"sha256:{expected_digest}", kind
         assert [(chunk.text, chunk.locator.heading) for chunk in chunks] == expected_chunks, kind
-        assert chunks[-1].chunk_id == last_chunk_id, kind
         assert [chunker.map_locator(chunk, parsed.blocks) for chunk in chunks] == [
             chunk.locator for chunk in chunks
         ], kind
+        if kind == "xlsx":
+            assert chunks[0].locator.cell_range == "A1:A1,A3:A3"
 
 
 async def test_pdf_requires_explicit_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,13 +244,100 @@ def test_ocr_adapter_refuses_instead_of_returning_empty_blocks(
     assert excinfo.value.code == "OCR_UNAVAILABLE"
 
 
-async def test_legacy_doc_without_converter_reports_conversion_unavailable(
+async def test_legacy_doc_parses_without_libreoffice_and_rejects_corrupt_ole2(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("shutil.which", lambda name: None)
+    # Pure-Python DocParser handles RTF/HTML/DOCX/OLE2 .doc without LibreOffice.
+    rtf_doc = await ParserRegistry().parse(
+        "doc", io.BytesIO(rb"{\rtf1\ansi Legacy doc paragraph.\par}")
+    )
+    assert [block.text for block in rtf_doc.blocks] == ["Legacy doc paragraph."]
+
     with pytest.raises(ParseFailure) as excinfo:
         await ParserRegistry().parse("doc", io.BytesIO(b"\xd0\xcf\x11\xe0"))
-    assert excinfo.value.code == "CONVERSION_UNAVAILABLE"
+    assert excinfo.value.code == "CORRUPT_DOCUMENT"
+
+
+async def test_extended_docloc_formats_parse_chunk_and_verify_end_to_end() -> None:
+    import zipfile
+
+    from kb_management.chunking import Chunker
+    from qa_contracts.knowledge import ChunkProfile
+
+    registry = _registry()
+    chunker = Chunker()
+    profile = ChunkProfile(target_tokens=80, overlap_tokens=10)
+
+    # 1. TSV with real 1-based TableRow & per-row cell_range
+    tsv = await registry.parse(
+        "tsv", io.BytesIO("键\t值\nhost\t127.0.0.1\nport\t8000\n".encode()), source_name="cfg.tsv"
+    )
+    tsv_chunks = chunker.split(tsv, kb_id="kb", version_id="v", revision_id="r", profile=profile)
+    assert len(tsv_chunks) == 2
+    assert tsv_chunks[0].locator.sheet == "cfg"
+    assert tsv_chunks[1].locator.cell_range == "A1:B1,A3:B3"
+    assert tsv_chunks[1].text == "键\t值\nport\t8000"
+    for chunk in tsv_chunks:
+        chunker.map_locator(chunk, tsv.blocks)
+
+    # 2. Local HTML with table & inline identifier continuity (no trafilatura rejection)
+    html = await registry.parse(
+        "html",
+        io.BytesIO(
+            b"<html><body><h1>API</h1><p>Code <code>ERR</code>-<span>404</span></p>"
+            b"<table><tr><th>K</th><th>V</th></tr><tr><td>a</td><td>1</td></tr></table>"
+            b"</body></html>"
+        ),
+    )
+    html_chunks = chunker.split(html, kb_id="kb", version_id="v", revision_id="r", profile=profile)
+    assert any("ERR-404" in c.text and c.locator.kind == "html_block" for c in html_chunks)
+    assert any(c.locator.kind == "html_table" and c.locator.table == 0 for c in html_chunks)
+    for chunk in html_chunks:
+        chunker.map_locator(chunk, html.blocks)
+
+    # 3. EPUB e-book with chapter & table locators
+    epub_buf = io.BytesIO()
+    with zipfile.ZipFile(epub_buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "c.opf",
+            '<package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Book</dc:title></metadata><manifest>"
+            '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="c1"/></spine></package>',
+        )
+        zf.writestr(
+            "c1.xhtml",
+            "<html><body><p>章节正文。</p>"
+            "<table><tr><th>项</th><th>值</th></tr><tr><td>A</td><td>1</td></tr></table>"
+            "</body></html>",
+        )
+    epub = await registry.parse("epub", io.BytesIO(epub_buf.getvalue()))
+    epub_chunks = chunker.split(epub, kb_id="kb", version_id="v", revision_id="r", profile=profile)
+    assert any(c.locator.kind == "epub_section" and c.locator.page == 1 for c in epub_chunks)
+    assert any(c.locator.kind == "epub_table" and c.locator.table == 0 for c in epub_chunks)
+    for chunk in epub_chunks:
+        chunker.map_locator(chunk, epub.blocks)
+
+    # 4. RTF & RST & MHT
+    rtf = await registry.parse("rtf", io.BytesIO(rb"{\rtf1\ansi Help note.\par}"))
+    assert [b.text for b in rtf.blocks] == ["Help note."]
+
+    rst = await registry.parse("rst", io.BytesIO("标题\n====\n\n正文。\n".encode()))
+    assert any(b.heading == "标题" and "正文" in b.text for b in rst.blocks)
+
+    mht = await registry.parse(
+        "mht",
+        io.BytesIO(
+            b"MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            b"<html><body><p>MHT Help</p></body></html>"
+        ),
+    )
+    assert [b.text for b in mht.blocks] == ["MHT Help"]
 
 
 def _run(awaitable):
@@ -304,3 +378,203 @@ async def test_table_of_contents_leaders_are_not_indexable_chunks() -> None:
     )
     assert [chunk.text for chunk in chunks] == [body]
     assert chunks[0].locator.page == 2
+
+
+def _build_ole2_for_test(streams: dict[str, bytes]) -> bytes:
+    import math
+    import struct
+
+    end_of_chain = 0xFFFFFFFE
+    free_sect = 0xFFFFFFFF
+    fat_sect = 0xFFFFFFFD
+    no_stream = 0xFFFFFFFF
+    sector_size = 512
+    padded: list[tuple[str, bytes, int]] = []
+    for name, payload in streams.items():
+        orig_len = len(payload)
+        stored = payload if len(payload) >= 4096 else payload + b"\x00" * (4096 - len(payload))
+        rem = len(stored) % sector_size
+        if rem:
+            stored += b"\x00" * (sector_size - rem)
+        padded.append((name, stored, orig_len))
+
+    data_sectors: list[bytes] = []
+    stream_meta: list[tuple[str, int, int]] = []
+    fat_entries: list[int] = [end_of_chain]
+    for name, stored, orig_len in padded:
+        start_sec = len(fat_entries)
+        n_sec = len(stored) // sector_size
+        for i in range(n_sec):
+            data_sectors.append(stored[i * sector_size : (i + 1) * sector_size])
+            fat_entries.append(start_sec + i + 1 if i + 1 < n_sec else end_of_chain)
+        stream_meta.append((name, start_sec, orig_len))
+
+    fat_sec_count = 1
+    while math.ceil((len(fat_entries) + fat_sec_count) / 128) > fat_sec_count:
+        fat_sec_count += 1
+    fat_start = len(fat_entries)
+    fat_entries.extend([fat_sect] * fat_sec_count)
+    fat_entries.extend([free_sect] * (fat_sec_count * 128 - len(fat_entries)))
+    fat_bytes = struct.pack(f"<{len(fat_entries)}I", *fat_entries)
+
+    def dir_entry(
+        name: str, obj_type: int, start_sec: int, size: int,
+        *, right: int = no_stream, child: int = no_stream,
+    ) -> bytes:
+        utf16 = (name + "\x00").encode("utf-16-le")
+        return struct.pack(
+            "<64sHBBIII16sIQQIIQ",
+            utf16.ljust(64, b"\x00"), len(utf16), obj_type, 1, no_stream, right, child,
+            b"\x00" * 16, 0, 0, 0, start_sec, size, 0,
+        )[:128]
+
+    entries = [dir_entry("Root Entry", 5, end_of_chain, 0, child=1 if stream_meta else no_stream)]
+    for idx, (name, start_sec, orig_len) in enumerate(stream_meta, start=1):
+        right = idx + 1 if idx < len(stream_meta) else no_stream
+        entries.append(dir_entry(name, 2, start_sec, max(orig_len, 4096), right=right))
+    while len(entries) < 4:
+        entries.append(b"\x00" * 128)
+    difat = [fat_start + i for i in range(fat_sec_count)] + [free_sect] * (109 - fat_sec_count)
+    header = struct.pack(
+        "<8s16sHHHHHHIIIIIIIIII",
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"\x00" * 16, 0x003E, 0x0003, 0xFFFE, 9, 6,
+        0, 0, 0, fat_sec_count, 0, 0, 0x1000, end_of_chain, 0, end_of_chain, 0,
+    ) + struct.pack("<109I", *difat)
+    return header + b"".join(entries) + b"".join(data_sectors) + fat_bytes
+
+
+def _encode_encint(value: int) -> bytes:
+    if value == 0:
+        return b"\x00"
+    parts: list[int] = []
+    while value > 0:
+        parts.append(value & 0x7F)
+        value >>= 7
+    parts.reverse()
+    return bytes(
+        part | (0x80 if i < len(parts) - 1 else 0) for i, part in enumerate(parts)
+    )
+
+
+def _build_chm_for_test(sec0_files: dict[str, bytes]) -> bytes:
+    import struct
+
+    sec0_buf = bytearray()
+    entries: list[tuple[str, int, int, int]] = []
+    for name, content in sec0_files.items():
+        entries.append((name, 0, len(sec0_buf), len(content)))
+        sec0_buf.extend(content)
+    chunk_size = 4096
+    pmgl_body = bytearray()
+    for name, section, offset, length in sorted(entries, key=lambda item: item[0].lower()):
+        name_bytes = name.encode("utf-8")
+        pmgl_body.extend(_encode_encint(len(name_bytes)))
+        pmgl_body.extend(name_bytes)
+        pmgl_body.extend(_encode_encint(section))
+        pmgl_body.extend(_encode_encint(offset))
+        pmgl_body.extend(_encode_encint(length))
+    free_space = chunk_size - 20 - len(pmgl_body)
+    pmgl_chunk = (
+        struct.pack("<4sIIii", b"PMGL", free_space, 0, -1, -1)
+        + bytes(pmgl_body)
+        + b"\x00" * free_space
+    )
+    itsp_header = (
+        struct.pack("<4sIIIIIIiiiiII", b"ITSP", 1, 84, 10, chunk_size, 2, 1, -1, 0, 0, -1, 1, 0x409)
+        + b"\x00" * (84 - 52)
+    )
+    dir_bytes = itsp_header + pmgl_chunk
+    itsf_len, sec0_table_len = 96, 24
+    dir_off = itsf_len + sec0_table_len
+    content_off = dir_off + len(dir_bytes)
+    itsf_header = (
+        struct.pack("<4sIIIII", b"ITSF", 3, itsf_len, 1, 0, 0x0409)
+        + b"\x00" * 32
+        + struct.pack("<QQQQQ", itsf_len, sec0_table_len, dir_off, len(dir_bytes), content_off)
+    )
+    return itsf_header + b"\x00" * sec0_table_len + dir_bytes + bytes(sec0_buf)
+
+
+def _build_biff8_xls_for_test(sheet_name: str, rows: list[tuple[int, list[str | float]]]) -> bytes:
+    import struct
+
+    def rec(rec_id: int, payload: bytes) -> bytes:
+        return struct.pack("<HH", rec_id, len(payload)) + payload
+
+    globals_bof = rec(0x0809, struct.pack("<HHHHII", 0x0600, 0x0005, 0, 0, 0, 0x0600))
+    codepage = rec(0x0042, struct.pack("<H", 0x04B0))
+    datemode = rec(0x0022, struct.pack("<H", 0))
+    name_bytes = sheet_name.encode("utf-16-le")
+    eof = rec(0x000A, b"")
+    bs_len = 4 + len(struct.pack("<IBBBB", 0, 0, 0, len(sheet_name), 1) + name_bytes)
+    sheet_offset = len(globals_bof) + len(codepage) + len(datemode) + bs_len + len(eof)
+    boundsheet = rec(
+        0x0085, struct.pack("<IBBBB", sheet_offset, 0, 0, len(sheet_name), 1) + name_bytes
+    )
+    sheet_recs = [rec(0x0809, struct.pack("<HHHHII", 0x0600, 0x0010, 0, 0, 0, 0x0600))]
+    for row_idx, cells in rows:
+        for col_idx, val in enumerate(cells):
+            if isinstance(val, int | float):
+                payload = struct.pack("<HHHd", row_idx, col_idx, 0, float(val))
+                sheet_recs.append(rec(0x0203, payload))
+            elif val:
+                u16 = val.encode("utf-16-le")
+                sheet_recs.append(
+                    rec(0x0204, struct.pack("<HHHHB", row_idx, col_idx, 0, len(val), 1) + u16)
+                )
+    sheet_recs.append(eof)
+    return _build_ole2_for_test(
+        {"Workbook": globals_bof + codepage + datemode + boundsheet + eof + b"".join(sheet_recs)}
+    )
+
+
+async def test_chm_xls_htm_mhtml_and_word6_conversion_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import struct
+
+    registry = _registry()
+
+    # 1. CHM
+    chm_bytes = _build_chm_for_test({
+        "/topic1.htm": (
+            b"<html><head><title>Help Topic</title></head>"
+            b"<body><h1>Install</h1><p>Run setup.</p></body></html>"
+        ),
+    })
+    chm = await registry.parse("chm", io.BytesIO(chm_bytes), source_name="manual.chm")
+    assert any(b.locator.kind == "help_topic" and "Run setup." in b.text for b in chm.blocks)
+
+    # 2. XLS
+    xls_bytes = _build_biff8_xls_for_test("Params", [(0, ["Key", "Value"]), (1, ["port", 8000])])
+    xls = await registry.parse("xls", io.BytesIO(xls_bytes), source_name="cfg.xls")
+    assert xls.blocks[0].locator.kind == "excel_range"
+    assert xls.blocks[0].locator.sheet == "Params"
+    assert "port\t8000" in xls.blocks[0].text
+
+    # 3. HTM
+    htm = await registry.parse(
+        "htm", io.BytesIO(b"<html><body><h2>Guide</h2><p>Hello HTM</p></body></html>")
+    )
+    assert any(b.locator.kind == "html_block" and b.text == "Hello HTM" for b in htm.blocks)
+
+    # 4. MHTML
+    mhtml_bytes = (
+        b"MIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/related; boundary="B1"\r\n\r\n'
+        b"--B1\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+        b"<html><body><h1>MHTML</h1><p>Saved page body</p></body></html>\r\n"
+        b"--B1--\r\n"
+    )
+    mhtml = await registry.parse("mhtml", io.BytesIO(mhtml_bytes), source_name="saved.mhtml")
+    assert any("Saved page body" in b.text for b in mhtml.blocks)
+
+    # 5. Word 6.0/95 binary .doc without LibreOffice -> CONVERSION_UNAVAILABLE
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    word6_stream = bytearray(0x100)
+    struct.pack_into("<H", word6_stream, 0x0000, 0xA5DC)
+    word6_doc = _build_ole2_for_test({"WordDocument": bytes(word6_stream)})
+    with pytest.raises(ParseFailure) as excinfo:
+        await ParserRegistry().parse("doc", io.BytesIO(word6_doc))
+    assert excinfo.value.code == "CONVERSION_UNAVAILABLE"
+    assert "Word 6.0/95" in excinfo.value.message

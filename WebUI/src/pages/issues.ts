@@ -13,6 +13,7 @@ import {
   isConflict,
   note,
   pageIntro,
+  safeHttpUrl,
   section,
   toolbar,
   type StatusArea,
@@ -183,17 +184,21 @@ async function allCatalogItems(
   label: string,
 ): Promise<Array<{ kb_id: string; name: string }>> {
   const items: Array<{ kb_id: string; name: string }> = [];
+  const seen = new Set<string>();
   let cursor: string | undefined;
   for (;;) {
+    if (ctx.signal.aborted) break;
     const outcome = await attempt(status, label, () =>
       ctx.client.getKnowledgeCatalog({
         signal: ctx.signal,
         ...(cursor ? { query: { cursor } } : {}),
       }));
-    if (!outcome.ok) break;
+    if (!outcome.ok || ctx.signal.aborted) break;
     for (const item of outcome.value.items ?? []) items.push({ kb_id: item.kb_id, name: item.name });
-    cursor = outcome.value.next_cursor ?? undefined;
-    if (!cursor) break;
+    const next = outcome.value.next_cursor ?? undefined;
+    if (!next || seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
   }
   return items;
 }
@@ -344,16 +349,20 @@ async function issueWorkspace(
       ]),
     );
     if (answer.citations?.length) {
-      answerSlot.append(h("ul", { "aria-label": "复测引用" }, ...answer.citations.map((citation) =>
-        h("li", {},
+      answerSlot.append(h("ul", { "aria-label": "复测引用" }, ...answer.citations.map((citation) => {
+        const href = safeHttpUrl(ctx.client.getCitationDocumentUrl(answer.answer_id, citation.citation_id));
+        return h("li", {},
           h("blockquote", {}, citation.quote),
-          h("a", {
-            href: ctx.client.getCitationDocumentUrl(answer.answer_id, citation.citation_id),
-            target: "_blank",
-            rel: "noopener noreferrer",
-          }, "打开复测引用原文"),
+          href
+            ? h("a", {
+                href,
+                target: "_blank",
+                rel: "noopener noreferrer",
+              }, "打开复测引用原文")
+            : note("引用原文链接不可用"),
           h("p", {}, `${citation.kb_id} · ${citation.version_id} · ${citation.revision_id}`),
-        ))));
+        );
+      })));
     }
     if (hasSupplementEvidence()) {
       if (issue.status !== "resolved") {
@@ -491,7 +500,8 @@ async function issueWorkspace(
     }
     retestAnswerId = outcome.value.handle?.answer_id ?? outcome.value.answer?.answer_id ?? null;
     if (!retestAnswerId) {
-      workspaceStatus.done("服务端没有返回复测回答 ID。", answerSlot);
+      workflowStatus.done("服务端没有返回复测回答 ID。");
+      answerSlot.replaceChildren(note("服务端没有返回复测回答 ID。"));
       retestPending = false;
       updateWorkflowButtons();
       return;
@@ -582,33 +592,48 @@ async function streamRetest(
   status: StatusArea,
 ): Promise<Awaited<ReturnType<typeof ctx.client.getAnswer>> | null> {
   let final: Awaited<ReturnType<typeof ctx.client.getAnswer>> | null = null;
-  const outcome = await attempt(status, "接收复测事件", () => subscribeAnswer(ctx.client, answerId, {
-    signal: ctx.signal,
-    reconnect: true,
-    // A stream that keeps ending without a terminal event must give up and let
-    // the getAnswer fallback below run; otherwise the retest button stays
-    // disabled forever (the operator sees a spinner that never resolves).
-    maxRetries: 3,
-    onEvent: (event) => {
-      if (!("answer_id" in event) || event.answer_id !== answerId) return;
-      const answerEvent = event as AnswerEventV2;
-      if (answerEvent.event === "answer.delta") {
-        const prior = slot.dataset.text ?? "";
-        slot.dataset.text = prior + answerEvent.data.text;
-        slot.replaceChildren(h("p", {}, slot.dataset.text));
-      } else if (answerEvent.event === "answer.refused") {
-        slot.replaceChildren(note(`复测拒答：${answerEvent.data.reason}`));
-      } else if (answerEvent.event === "answer.failed") {
-        slot.replaceChildren(note(`复测失败：${answerEvent.data.reason}`));
-      } else if (answerEvent.event === "answer.cancelled") {
-        slot.replaceChildren(note("复测已取消。"));
-      } else if (answerEvent.event === "answer.completed") {
-        final = answerEvent.data.answer;
-      }
-    },
-    onError: (error) => status.fail("复测事件流", describeError(error)),
-  }));
-  if (!outcome.ok) return null;
+  let sawError = false;
+  status.pending("接收复测事件：请求中…");
+  try {
+    await subscribeAnswer(ctx.client, answerId, {
+      signal: ctx.signal,
+      reconnect: true,
+      // A stream that keeps ending without a terminal event must give up and let
+      // the getAnswer fallback below run; otherwise the retest button stays
+      // disabled forever (the operator sees a spinner that never resolves).
+      maxRetries: 3,
+      onEvent: (event) => {
+        if (!("answer_id" in event) || event.answer_id !== answerId) return;
+        const answerEvent = event as AnswerEventV2;
+        if (answerEvent.event === "answer.delta") {
+          sawError = false;
+          const prior = slot.dataset.text ?? "";
+          slot.dataset.text = prior + answerEvent.data.text;
+          slot.replaceChildren(h("p", {}, slot.dataset.text));
+        } else if (answerEvent.event === "answer.refused") {
+          sawError = false;
+          slot.replaceChildren(note(`复测拒答：${answerEvent.data.reason}`));
+        } else if (answerEvent.event === "answer.failed") {
+          sawError = false;
+          slot.replaceChildren(note(`复测失败：${answerEvent.data.reason}`));
+        } else if (answerEvent.event === "answer.cancelled") {
+          sawError = false;
+          slot.replaceChildren(note("复测已取消。"));
+        } else if (answerEvent.event === "answer.completed") {
+          sawError = false;
+          final = answerEvent.data.answer;
+        }
+      },
+      onError: (error) => {
+        sawError = true;
+        status.fail("复测事件流", describeError(error));
+      },
+    });
+  } catch (error) {
+    status.fail("接收复测事件", describeError(error));
+    return null;
+  }
+  if (!sawError) status.clear();
   if (final) return final;
   return ctx.client.getAnswer(answerId, { signal: ctx.signal }).catch(() => null);
 }

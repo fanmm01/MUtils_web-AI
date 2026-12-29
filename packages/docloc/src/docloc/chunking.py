@@ -10,6 +10,9 @@ from dataclasses import replace
 
 from docloc.errors import ProvenanceError
 from docloc.models import (
+    ATX_HEADING_RE,
+    MAX_HEADING_CHARS,
+    TABLE_LOCATOR_KINDS,
     Chunk,
     ChunkOptions,
     Locator,
@@ -22,10 +25,7 @@ from docloc.parsers.xlsx import col_letter, format_row_ranges
 
 _HAN = re.compile(r"[\u3400-\u9fff]")
 _ASCII_TOKENS = re.compile(r"[A-Za-z0-9_]+(?:[-./][A-Za-z0-9_]+)*|[^\w\s]")
-_ATX_HEADING = re.compile(r"^#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
-_MAX_HEADING_CHARS = 256
 _LINE_KINDS = frozenset({LocatorKind.TEXT_LINES, LocatorKind.MARKDOWN_LINES})
-_TABLE_KINDS = frozenset({LocatorKind.WORD_TABLE, LocatorKind.EXCEL_RANGE})
 
 
 def _is_word_character(char: str) -> bool:
@@ -108,14 +108,25 @@ def _table_rows(block: ParsedBlock) -> tuple[tuple[TableRow, ...], bool]:
         return block.rows, True
     synthetic: list[TableRow] = []
     for line in block.text.splitlines():
-        stripped = line.strip()
+        stripped = line.rstrip()
         if not stripped:
             continue
         synthetic.append(TableRow(row_number=len(synthetic) + 1, cells=tuple(stripped.split("\t"))))
     return tuple(synthetic), False
 
 
+def _validate_excel_row_numbers(rows: tuple[TableRow, ...]) -> None:
+    prev = 0
+    for row in rows:
+        if row.row_number <= prev:
+            raise ProvenanceError(
+                "EXCEL_RANGE table rows must have strictly increasing row_number values"
+            )
+        prev = row.row_number
+
+
 def _excel_cell_range(rows: tuple[TableRow, ...], data_rows: list[TableRow]) -> str:
+    _validate_excel_row_numbers(rows)
     width = max(1, max(len(row.cells) for row in rows))
     return format_row_ranges([rows[0], *data_rows], col_letter(width - 1))
 
@@ -133,7 +144,8 @@ def _make_chunk(
     document_id: str | None,
 ) -> Chunk:
     digest = _content_hash(text)
-    identity = hashlib.sha256(f"{document_id or ''}\0{ordinal}\0{digest}".encode()).hexdigest()
+    doc_key = "\x00none" if document_id is None else f"\x01{document_id}"
+    identity = hashlib.sha256(f"{doc_key}\0{ordinal}\0{digest}".encode()).hexdigest()
     return Chunk(
         chunk_id=identity,
         ordinal=ordinal,
@@ -161,7 +173,7 @@ class Chunker:
         chunks: list[Chunk] = []
 
         for block_index, block in enumerate(document.blocks):
-            if block.locator.kind in _TABLE_KINDS:
+            if block.locator.kind in TABLE_LOCATOR_KINDS:
                 chunks.extend(
                     self.split_table(
                         block,
@@ -234,6 +246,8 @@ class Chunker:
                 groups.append(current)
 
         use_excel_range = has_real_rows and block.locator.kind == LocatorKind.EXCEL_RANGE
+        if use_excel_range:
+            _validate_excel_row_numbers(rows)
         chunks: list[Chunk] = []
         for offset, group in enumerate(groups):
             text = "\n".join([header_text, *(row.text for row in group)])
@@ -256,6 +270,8 @@ def verify_locator(chunk: Chunk, document: ParsedDocument) -> Locator:
     """Prove that ``chunk`` truthfully maps back to its source block in ``document``."""
     if not 0 <= chunk.block_index < len(document.blocks):
         raise ProvenanceError(f"chunk block_index {chunk.block_index} is out of range")
+    if not chunk.text or not chunk.text.strip():
+        raise ProvenanceError("chunk text must not be empty or whitespace-only")
     if _content_hash(chunk.text) != chunk.content_hash:
         raise ProvenanceError("chunk content_hash does not match chunk text")
 
@@ -263,7 +279,7 @@ def verify_locator(chunk: Chunk, document: ParsedDocument) -> Locator:
     if chunk.locator.kind != block.locator.kind:
         raise ProvenanceError("chunk locator kind does not match its source block")
 
-    if block.locator.kind in _TABLE_KINDS:
+    if block.locator.kind in TABLE_LOCATOR_KINDS:
         _verify_table_chunk(chunk, block)
         return chunk.locator
 
@@ -272,11 +288,17 @@ def verify_locator(chunk: Chunk, document: ParsedDocument) -> Locator:
 
 
 def _verify_text_chunk(chunk: Chunk, block: ParsedBlock) -> None:
-    if (
-        chunk.locator.page != block.locator.page
-        or chunk.locator.paragraph != block.locator.paragraph
-        or chunk.locator.heading != block.locator.heading
-    ):
+    if block.locator.kind in _LINE_KINDS:
+        expected_meta = replace(
+            block.locator, start_line=None, end_line=None, char_start=None, char_end=None
+        )
+        actual_meta = replace(
+            chunk.locator, start_line=None, end_line=None, char_start=None, char_end=None
+        )
+    else:
+        expected_meta = replace(block.locator, char_start=None, char_end=None)
+        actual_meta = replace(chunk.locator, char_start=None, char_end=None)
+    if actual_meta != expected_meta:
         raise ProvenanceError("chunk locator metadata does not match its source block")
 
     c_start = chunk.locator.char_start
@@ -298,7 +320,10 @@ def _verify_text_chunk(chunk: Chunk, block: ParsedBlock) -> None:
     base_line = block.locator.start_line or 1
     for span_start, span_end in spans:
         expected_start = base_line + block.text.count("\n", 0, span_start)
-        expected_end = base_line + block.text.count("\n", 0, span_end)
+        adjusted_end = (
+            span_end - 1 if span_end > span_start and block.text[span_end - 1] == "\n" else span_end
+        )
+        expected_end = base_line + block.text.count("\n", 0, adjusted_end)
         if (chunk.locator.start_line, chunk.locator.end_line) == (expected_start, expected_end):
             return
     raise ProvenanceError("chunk line numbers do not match its source block")
@@ -339,6 +364,7 @@ def _verify_table_chunk(chunk: Chunk, block: ParsedBlock) -> None:
         raise ProvenanceError("table chunk rows do not appear consecutively in source table")
 
     if use_excel_range:
+        _validate_excel_row_numbers(rows)
         valid_ranges = {
             _excel_cell_range(rows, data_rows[start : start + size]) for start in matched_starts
         }
@@ -349,24 +375,25 @@ def _verify_table_chunk(chunk: Chunk, block: ParsedBlock) -> None:
 
 
 def _heading_text(line: str) -> str | None:
-    match = _ATX_HEADING.fullmatch(line.strip())
+    match = ATX_HEADING_RE.fullmatch(line.strip())
     return match.group(1).strip() if match else None
 
 
 def build_search_passages(chunks: list[Chunk]) -> list[Chunk]:
     """Omit standalone Markdown heading chunks whose next chunk carries that heading."""
-    by_key = {(chunk.document_id, chunk.ordinal): chunk for chunk in chunks}
     passages: list[Chunk] = []
-    for chunk in chunks:
+    for index, chunk in enumerate(chunks):
         heading = (
             _heading_text(chunk.text)
             if chunk.locator.kind == LocatorKind.MARKDOWN_LINES
             else None
         )
-        if heading and heading == chunk.locator.heading and len(heading) <= _MAX_HEADING_CHARS:
-            following = by_key.get((chunk.document_id, chunk.ordinal + 1))
+        if heading and heading == chunk.locator.heading and len(heading) <= MAX_HEADING_CHARS:
+            following = chunks[index + 1] if index + 1 < len(chunks) else None
             if (
                 following is not None
+                and following.document_id == chunk.document_id
+                and following.ordinal == chunk.ordinal + 1
                 and following.locator.kind == LocatorKind.MARKDOWN_LINES
                 and following.locator.heading == heading
                 and _heading_text(following.text.split("\n", 1)[0]) is None

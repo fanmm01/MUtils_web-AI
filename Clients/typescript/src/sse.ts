@@ -30,12 +30,19 @@ export interface SSECallbacks {
 const DEFAULT_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 30_000;
 
+function encodePathSegment(name: string, value: string): string {
+  if (typeof value !== "string" || value.length === 0 || value === "." || value === "..") {
+    throw new Error(`invalid path parameter ${name}`);
+  }
+  return encodeURIComponent(value);
+}
+
 export async function subscribeAnswer(
   client: Client,
   answerId: string,
   callbacks: SSECallbacks,
 ): Promise<void> {
-  return subscribe(client, `/v1/answers/${encodeURIComponent(answerId)}/events`, callbacks);
+  return subscribe(client, `/v1/answers/${encodePathSegment("answer_id", answerId)}/events`, callbacks);
 }
 
 export async function subscribeJob(
@@ -43,7 +50,7 @@ export async function subscribeJob(
   jobId: string,
   callbacks: SSECallbacks,
 ): Promise<void> {
-  return subscribe(client, `/v1/jobs/${encodeURIComponent(jobId)}/events`, callbacks);
+  return subscribe(client, `/v1/jobs/${encodePathSegment("job_id", jobId)}/events`, callbacks);
 }
 
 async function subscribe(client: Client, path: string, callbacks: SSECallbacks): Promise<void> {
@@ -70,10 +77,8 @@ async function subscribe(client: Client, path: string, callbacks: SSECallbacks):
       }
       if (terminal) return;
       // A clean EOF without a terminal event is a failed stream, not a success:
-      // resetting the counter here made a server that always ends early retry
-      // forever, so the caller could never learn the stream is broken.
-      attempt += 1;
-      if (attempt > maxRetries) return;
+      // fall through to the single post-try/catch retry counter below so
+      // maxRetries retries are attempted without resetting the counter.
     } catch (error) {
       if (callbacks.signal?.aborted) return;
       callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
@@ -84,7 +89,7 @@ async function subscribe(client: Client, path: string, callbacks: SSECallbacks):
     if (!reconnect || callbacks.signal?.aborted) return;
     attempt += 1;
     if (attempt > maxRetries) return;
-    await delay(Math.min(DEFAULT_RETRY_MS * 2 ** attempt, MAX_RETRY_MS), callbacks.signal);
+    await delay(Math.min(DEFAULT_RETRY_MS * 2 ** (attempt - 1), MAX_RETRY_MS), callbacks.signal);
   }
 }
 
@@ -185,15 +190,16 @@ function isTerminal(event: SSEEvent): boolean {
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }

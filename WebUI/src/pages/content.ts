@@ -6,8 +6,8 @@
  * server's ChangeReceipt says, and the page repeats exactly that.
  */
 
-import type { ChangeReceipt, Document, DocumentDetail, KnowledgeBase, Locator, QAPair } from "@qa/client";
-import { createPreviewController, type PreviewData } from "@qa/widget";
+import type { ChangeReceipt, Document, DocumentDetail, KnowledgeBase, QAPair } from "@qa/client";
+import { createPreviewController, describeLocator, type PreviewData } from "@qa/widget";
 import { confirmStrip, dataTable, facts, formatTime, idText, row } from "../components/data.js";
 import { watchJob } from "../components/jobs.js";
 import { kbContext, pageLink, type KBContext } from "../components/kb-context.js";
@@ -22,6 +22,7 @@ import {
   isConflict,
   note,
   pageIntro,
+  safeHttpUrl,
   section,
   toolbar,
   type StatusArea,
@@ -49,10 +50,10 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
   const table = dataTable("文档列表", ["标题", "状态", "更新时间", "操作"]);
   const detail = h("div", { class: "detail" });
   const preview = createPreviewController();
-  ctx.onDispose(() => preview.destroy());
   const previewHost = h("div", { class: "document-preview-host" }, preview.element);
   const drawer = h("dialog", { class: "chunk-drawer", "aria-label": "预览切片" });
   let cursor: string | null = null;
+  let listGeneration = 0;
   const more = button("加载更多", () => void load(false));
   more.hidden = true;
 
@@ -69,22 +70,31 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
   };
 
   async function load(reset: boolean): Promise<void> {
+    if (!reset && more.disabled) return;
+    const generation = ++listGeneration;
+    more.disabled = true;
     if (reset) {
       cursor = null;
+      more.hidden = true;
       table.setMessage("正在加载…");
     }
     const query = reset || !cursor ? { limit: PAGE_SIZE } : { limit: PAGE_SIZE, cursor };
-    const outcome = await attempt(status, "加载文档", () => ctx.client.listDocuments(kb.kb_id, query, { signal: ctx.signal }));
-    if (!outcome.ok) {
-      if (reset) table.setMessage(`加载失败：${describeError(outcome.error).title}`, "error");
-      return;
+    try {
+      const outcome = await attempt(status, "加载文档", () => ctx.client.listDocuments(kb.kb_id, query, { signal: ctx.signal }));
+      if (ctx.signal.aborted || generation !== listGeneration) return;
+      if (!outcome.ok) {
+        if (reset) table.setMessage(`加载失败：${describeError(outcome.error).title}`, "error");
+        return;
+      }
+      // QA pairs are stored as documents too; they are listed in their own section.
+      const docs = (outcome.value.items ?? []).filter((doc) => doc.content_kind !== "qa_pair");
+      if (reset) table.setRows(docs.map(docRow), "这个知识库还没有文档。可以在“导入”页导入，或在下方新建。");
+      else table.appendRows(docs.map(docRow));
+      cursor = outcome.value.next_cursor ?? null;
+      more.hidden = !cursor;
+    } finally {
+      if (generation === listGeneration) more.disabled = false;
     }
-    // QA pairs are stored as documents too; they are listed in their own section.
-    const docs = (outcome.value.items ?? []).filter((doc) => doc.content_kind !== "qa_pair");
-    if (reset) table.setRows(docs.map(docRow), "这个知识库还没有文档。可以在“导入”页导入，或在下方新建。");
-    else table.appendRows(docs.map(docRow));
-    cursor = outcome.value.next_cursor ?? null;
-    more.hidden = !cursor;
   }
 
   const createStatus = createStatusArea();
@@ -134,6 +144,18 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
       : null;
     if (target) preview.hide(target);
   });
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape" && !preview.element.hidden) {
+      event.stopPropagation();
+      preview.hide(undefined, { immediate: true });
+    }
+  };
+  table.element.addEventListener("keydown", onKeydown);
+  document.addEventListener("keydown", onKeydown);
+  ctx.onDispose(() => {
+    document.removeEventListener("keydown", onKeydown);
+    preview.destroy();
+  });
   return section(
     "文档",
     toolbar(button("刷新文档", () => void load(true))),
@@ -147,17 +169,6 @@ function documentsSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): 
     form,
   );
 }
-function describeChunkLocator(locator: Locator): string {
-  if (locator.page != null) return "第 " + locator.page + " 页";
-  if (locator.start_line != null) {
-    return "第 " + locator.start_line +
-      (locator.end_line !== locator.start_line ? "–" + (locator.end_line ?? locator.start_line) : "") + " 行";
-  }
-  if (locator.sheet) return locator.sheet + (locator.cell_range ? " · " + locator.cell_range : "");
-  if (locator.paragraph != null) return "第 " + (locator.paragraph + 1) + " 段";
-  return locator.heading ?? locator.kind;
-}
-
 function showChunks(ctx: PageContext, doc: Document, drawer: HTMLDialogElement): void {
   const status = createStatusArea();
   const chunks = h("ol", {});
@@ -180,7 +191,7 @@ function showChunks(ctx: PageContext, doc: Document, drawer: HTMLDialogElement):
     if (!result.ok || !status.element.isConnected) return;
     if (!result.value.items?.length && cursor === 0) status.done("此修订没有切片。");
     for (const chunk of result.value.items ?? []) {
-      chunks.append(h("li", {}, note(describeChunkLocator(chunk.locator)), h("pre", {}, chunk.text)));
+      chunks.append(h("li", {}, note(describeLocator(chunk.locator)), h("pre", {}, chunk.text)));
     }
     cursor = Number(result.value.next_cursor ?? 0);
     more.hidden = !cursor;
@@ -194,7 +205,19 @@ export async function loadDocument(ctx: PageContext, documentId: string): Promis
 }
 
 function documentLink(ctx: PageContext, doc: Document): HTMLElement {
-  const href = ctx.client.getDocumentReadingUrl(doc.document_id, doc.latest_revision_id);
+  const href = safeHttpUrl(ctx.client.getDocumentReadingUrl(doc.document_id, doc.latest_revision_id));
+  if (!href) {
+    return h(
+      "span",
+      {
+        "data-control": "document-preview",
+        "data-document-id": doc.document_id,
+        "data-revision-id": doc.latest_revision_id,
+        "aria-label": `阅读文档 ${doc.title}`,
+      },
+      doc.title,
+    );
+  }
   return h(
     "a",
     {
@@ -223,6 +246,8 @@ async function loadDocumentPreview(
   return preview.context as PreviewData;
 }
 
+const openDocumentGeneration = new WeakMap<HTMLElement, number>();
+
 async function openDocument(
   ctx: PageContext,
   kb: KnowledgeBase,
@@ -231,9 +256,12 @@ async function openDocument(
   slot: HTMLElement,
   onChanged: () => void,
 ): Promise<void> {
+  const generation = (openDocumentGeneration.get(slot) ?? 0) + 1;
+  openDocumentGeneration.set(slot, generation);
   const status = createStatusArea();
   slot.replaceChildren(status.element);
   const outcome = await attempt(status, "读取文档", () => loadDocument(ctx, documentId));
+  if (ctx.signal.aborted || openDocumentGeneration.get(slot) !== generation) return;
   if (!outcome.ok) return;
   slot.replaceChildren(documentEditor(ctx, kb, kbc, outcome.value, slot, onChanged));
   slot.querySelector<HTMLElement>("h3")?.focus();
@@ -416,6 +444,7 @@ function qaSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): HTMLEle
   const table = dataTable("问答对列表", ["问题", "答案", "更新时间", "操作"]);
   const detail = h("div", { class: "detail" });
   let cursor: string | null = null;
+  let listGeneration = 0;
   const more = button("加载更多", () => void load(false));
   more.hidden = true;
 
@@ -431,21 +460,30 @@ function qaSection(ctx: PageContext, kb: KnowledgeBase, kbc: KBContext): HTMLEle
   };
 
   async function load(reset: boolean): Promise<void> {
+    if (!reset && more.disabled) return;
+    const generation = ++listGeneration;
+    more.disabled = true;
     if (reset) {
       cursor = null;
+      more.hidden = true;
       table.setMessage("正在加载…");
     }
     const query = reset || !cursor ? { limit: PAGE_SIZE } : { limit: PAGE_SIZE, cursor };
-    const outcome = await attempt(status, "加载问答对", () => ctx.client.listQA(kb.kb_id, query, { signal: ctx.signal }));
-    if (!outcome.ok) {
-      if (reset) table.setMessage(`加载失败：${describeError(outcome.error).title}`, "error");
-      return;
+    try {
+      const outcome = await attempt(status, "加载问答对", () => ctx.client.listQA(kb.kb_id, query, { signal: ctx.signal }));
+      if (ctx.signal.aborted || generation !== listGeneration) return;
+      if (!outcome.ok) {
+        if (reset) table.setMessage(`加载失败：${describeError(outcome.error).title}`, "error");
+        return;
+      }
+      const rows = (outcome.value.items ?? []).map(qaRow);
+      if (reset) table.setRows(rows, "这个知识库还没有问答对。可以在下方直接录入。");
+      else table.appendRows(rows);
+      cursor = outcome.value.next_cursor ?? null;
+      more.hidden = !cursor;
+    } finally {
+      if (generation === listGeneration) more.disabled = false;
     }
-    const rows = (outcome.value.items ?? []).map(qaRow);
-    if (reset) table.setRows(rows, "这个知识库还没有问答对。可以在下方直接录入。");
-    else table.appendRows(rows);
-    cursor = outcome.value.next_cursor ?? null;
-    more.hidden = !cursor;
   }
 
   const createStatus = createStatusArea();

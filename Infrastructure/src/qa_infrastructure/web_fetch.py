@@ -29,6 +29,33 @@ def canonical_url(raw: str) -> httpx.URL:
     return url
 
 
+def _is_public_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    if (
+        not address.is_global
+        or address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_unspecified
+        or address.is_multicast
+        or address.is_reserved
+        or getattr(address, "is_site_local", False)
+        or getattr(address, "scope_id", None) is not None
+    ):
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None and not _is_public_address(mapped):
+        return False
+    sixtofour = getattr(address, "sixtofour", None)
+    if sixtofour is not None and not _is_public_address(sixtofour):
+        return False
+    teredo = getattr(address, "teredo", None)
+    if teredo is not None and any(not _is_public_address(peer) for peer in teredo):
+        return False
+    return True
+
+
 async def _public_addresses(url: httpx.URL) -> list[str]:
     port = url.port or (443 if url.scheme == "https" else 80)
     try:
@@ -38,10 +65,13 @@ async def _public_addresses(url: httpx.URL) -> list[str]:
     except OSError as exc:
         raise ProviderUnavailable("web address could not be resolved") from exc
     ips = list(dict.fromkeys(row[4][0] for row in addresses))
-    parsed = [ipaddress.ip_address(address) for address in ips]
-    if not parsed or any(
-        not address.is_global or address.is_multicast or address.is_reserved for address in parsed
-    ):
+    try:
+        parsed = [ipaddress.ip_address(address) for address in ips]
+    except ValueError as exc:
+        raise ValidationFailed([
+            ErrorDetail(field="url", reason="web import can only reach public addresses"),
+        ]) from exc
+    if not parsed or any(not _is_public_address(address) for address in parsed):
         raise ValidationFailed([
             ErrorDetail(field="url", reason="web import can only reach public addresses"),
         ])

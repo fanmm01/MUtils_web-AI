@@ -53,6 +53,9 @@ from qa_contracts.retrieval_text import (
 )
 
 READING_FILE = "reading.json"
+#: Sentinel digest when a conflicted path was dropped from ``baseline.files``
+#: (for example after ``removed + keep_manual``) and later re-appears on disk.
+ABSENT_SOURCE_BASELINE_DIGEST = "absent"
 
 
 class ChunkSplitterPort(Protocol):
@@ -79,7 +82,7 @@ class CitationMetadataWriterPort(Protocol):
 
 class ParserPort(Protocol):
     async def parse(
-        self, kind: str, stream: object, options: object = ...
+        self, kind: str, stream: object, options: object = ..., *, source_name: str = ...
     ) -> ParsedDocument: ...
 
 
@@ -284,7 +287,7 @@ class IndexBuilder:
             return outcome
 
         if from_source and base and not (
-            change.added or change.modified or change.removed
+            change.added or change.modified or change.removed or decided
         ) and not await self._source_has_manual_edits(request, change, decided):
             base_snapshot = await self._snapshots.get(base)
             if not await self._files.verify(base_snapshot.kb_id, base_snapshot.version_id):
@@ -313,6 +316,7 @@ class IndexBuilder:
                 await self._index_source_base(
                     request, handle, version_id, base, base_chunks, chunks,
                     document_revisions, citation_labels, outcome, change, keep_paths,
+                    reading_entries=reading_entries,
                 )
             else:
                 await self._index_repository(
@@ -321,7 +325,20 @@ class IndexBuilder:
                     reading_entries=reading_entries,
                 )
             fork_records: list[tuple[str, Revision]] = []
-            for path in sorted(change.added + change.modified) if from_source else []:
+            reimport_unchanged = (
+                {
+                    path
+                    for path in change.unchanged
+                    if path in decided and path not in keep_paths
+                }
+                if from_source
+                else set()
+            )
+            for path in (
+                sorted(set(change.added + change.modified) | reimport_unchanged)
+                if from_source
+                else []
+            ):
                 if await self._cancelled(request):
                     await self._files.discard(handle)
                     outcome.cancelled = True
@@ -373,7 +390,14 @@ class IndexBuilder:
                 outcome.parsed_paths.append(path)
                 await self._files.write_revision(handle, revision)
 
+            diverged_paths = (
+                await self._resolutions.divergences(request.source_id)
+                if from_source and request.source_id is not None and self._resolutions is not None
+                else {}
+            )
             for path in change.unchanged if from_source else []:
+                if path in keep_paths or path in reimport_unchanged:
+                    continue
                 if await self._cancelled(request):
                     await self._files.discard(handle)
                     outcome.cancelled = True
@@ -394,7 +418,14 @@ class IndexBuilder:
                     base_chunks.get(revision.revision_id), version_id
                 )
                 if reused is None:
-                    parsed = await self._reparse(request, path, outcome)
+                    divergence = diverged_paths.get(path)
+                    if (
+                        divergence is not None
+                        and divergence.get("manual_revision_id") == revision.revision_id
+                    ):
+                        parsed = _stored_document(revision)
+                    else:
+                        parsed = await self._reparse(request, path, outcome)
                     if parsed is None:
                         continue
                     reused = self._splitter.split(
@@ -424,6 +455,12 @@ class IndexBuilder:
                 chunks.extend(reused)
 
             for path in change.removed if from_source else []:
+                if path in keep_paths:
+                    continue
+                if path in fork_paths:
+                    fork_records.append(
+                        (path, await self._fork_revision(request, path))
+                    )
                 document = await self._content.find_by_path(request.source_id, path)
                 if document is not None:
                     document_revisions.pop(document.document_id, None)
@@ -434,8 +471,9 @@ class IndexBuilder:
                     outcome.cancelled = True
                     outcome.reason = "cancelled before building a snapshot"
                     return outcome
+                fork_parsed = _stored_document(fork)
                 fork_chunks = self._splitter.split(
-                    _stored_document(fork),
+                    fork_parsed,
                     kb_id=request.kb_id,
                     version_id=version_id,
                     revision_id=fork.revision_id,
@@ -451,6 +489,7 @@ class IndexBuilder:
                     continue
                 chunks.extend(fork_chunks)
                 document_revisions[fork.document_id] = fork.revision_id
+                _record_reading(reading_entries, fork, fork_parsed, fork_chunks)
                 await self._citation_label(
                     request.kb_id,
                     base,
@@ -704,7 +743,9 @@ class IndexBuilder:
             committed = await self._commit(
                 snapshot,
                 request,
-                change.removed if change is not None else [],
+                [path for path in change.removed if path not in keep_paths]
+                if change is not None
+                else [],
                 indexed_files,
                 pending_revisions,
                 expected_revisions,
@@ -756,30 +797,44 @@ class IndexBuilder:
         decided: dict[str, ConflictDecision] | None = None,
     ) -> bool:
         decided = decided or {}
-        if request.source_id is None or not await self._sources.has_baseline(request.source_id):
+        if request.source_id is None:
             return False
-        active_manifest = await self._sources.get_active_manifest(request.source_id)
-        if active_manifest is None:
-            return False
-        imported = {entry.relative_path for entry in active_manifest.files}
-        revisions = await self._sources.get_baseline_revisions(request.source_id)
         divergences = (
             await self._resolutions.divergences(request.source_id)
             if self._resolutions is not None
+            else {}
+        )
+        if not await self._sources.has_baseline(request.source_id) and not divergences:
+            return False
+        active_manifest = await self._sources.get_active_manifest(request.source_id)
+        if active_manifest is None and not divergences:
+            return False
+        imported = (
+            {entry.relative_path for entry in active_manifest.files}
+            if active_manifest is not None
+            else set()
+        )
+        revisions = await self._sources.get_baseline_revisions(request.source_id)
+        active_version = await self._sources.active_baseline_version(request.source_id)
+        active_revisions = (
+            await self._sources.get_baseline_revisions(request.source_id, active_version)
+            if active_version is not None
             else {}
         )
         incoming = {
             entry.relative_path: entry.digest
             for entry in (request.manifest.files if request.manifest else [])
         }
-        for path in (change.unchanged + change.modified + change.removed):
-            if path not in imported:
-                continue
+        paths = set(change.added + change.unchanged + change.modified + change.removed)
+        for path in sorted(paths):
             if path in decided:
                 # The operator supplied an explicit decision for this path; its
                 # revision bindings are re-verified in ``_commit`` instead.
                 continue
+            in_baseline = path in imported
             document = await self._content.find_by_path(request.source_id, path)
+            if not in_baseline and (document is None or document.deleted):
+                continue
             divergence = divergences.get(path)
             if (
                 document is not None
@@ -791,8 +846,13 @@ class IndexBuilder:
                 # An acknowledged keep_manual divergence: the manual revision is
                 # intentional for exactly these source bytes, not a new edit.
                 continue
-            if document is None or document.deleted or (
-                revisions.get(path) != document.latest_revision_id
+            if in_baseline and (document is None or document.deleted):
+                return True
+            if (
+                document is not None
+                and not document.deleted
+                and revisions.get(path) != document.latest_revision_id
+                and active_revisions.get(path) != document.latest_revision_id
                 and not await self._sources.is_import_revision(
                     request.source_id, path, document.latest_revision_id
                 )
@@ -868,17 +928,31 @@ class IndexBuilder:
                     title=f"manual copy {fork.document_id}",
                 )
             for revision in pending_revisions:
+                expected = expected_revisions[revision.document_id]
                 document = await self._content.find_by_path(
                     revision.source_id, revision.relative_path
                 )
+                if expected is None:
+                    if document is not None:
+                        raise Conflict(
+                            f"new source document at {revision.relative_path}",
+                            f"existing document {document.document_id}",
+                        )
+                elif document is None or document.document_id != revision.document_id:
+                    raise Conflict(
+                        f"source document {revision.document_id} at {revision.relative_path}",
+                        "document changed before commit",
+                    )
                 await self._content.append_revision(
                     revision.document_id,
                     revision,
-                    None if document is None else document.latest_revision_id,
+                    expected,
                     kb_id=request.kb_id,
                     title=(revision.relative_path or revision.document_id).rsplit("/", 1)[-1],
                 )
             for path in removed:
+                if path in keep_paths:
+                    continue
                 document = await self._content.find_by_path(request.source_id, path)
                 if document is not None:
                     expected = request.manifest.selection.removed_revisions.get(path)
@@ -889,17 +963,40 @@ class IndexBuilder:
                     request.manifest, indexed_files, previous, request.mode,
                     acknowledged_paths=keep_paths,
                 )
+                written_source_paths = {
+                    revision.relative_path
+                    for revision in pending_revisions
+                    if revision.relative_path is not None
+                }
+                resolved_away = (
+                    (decided.keys() - keep_paths)
+                    | written_source_paths
+                    | set(removed)
+                )
+                revision_overrides: dict[str, str] = {}
+                if self._resolutions is not None:
+                    existing_divergences = await self._resolutions.divergences(request.source_id)
+                    if existing_divergences:
+                        prior_revisions = await self._sources.get_baseline_revisions(
+                            request.source_id
+                        )
+                        for path in existing_divergences:
+                            if path in resolved_away:
+                                continue
+                            if path in prior_revisions:
+                                revision_overrides[path] = prior_revisions[path]
+                for path in keep_paths:
+                    if isinstance(decided[path], KeepManual):
+                        revision_overrides[path] = decided[path].source_baseline_revision_id
                 await self._sources.save_manifest(
                     request.source_id,
                     snapshot.version_id,
                     baseline,
-                    revision_overrides={
-                        path: decided[path].source_baseline_revision_id
-                        for path in keep_paths
-                        if isinstance(decided[path], KeepManual)
-                    },
+                    revision_overrides=revision_overrides,
                 )
-                await self._record_decisions(request, decided, keep_paths)
+                await self._record_decisions(
+                    request, decided, keep_paths, cleared_paths=resolved_away
+                )
             for source in await self._sources.list(request.kb_id):
                 if source.source_id == request.source_id:
                     continue
@@ -929,6 +1026,12 @@ class IndexBuilder:
             if previous is not None else {}
         )
         revisions = await self._sources.get_baseline_revisions(request.source_id)
+        active_version = await self._sources.active_baseline_version(request.source_id)
+        active_revisions = (
+            await self._sources.get_baseline_revisions(request.source_id, active_version)
+            if active_version is not None
+            else {}
+        )
         for decision in request.decisions:
             document = await self._content.find_by_path(
                 request.source_id, decision.relative_path
@@ -939,12 +1042,18 @@ class IndexBuilder:
                     "the document was removed or replaced",
                 )
             latest = await self._content.latest_revision(document.document_id)
+            baseline_revision = (
+                revisions.get(decision.relative_path)
+                or active_revisions.get(decision.relative_path)
+            )
+            baseline_digest = imported.get(
+                decision.relative_path, ABSENT_SOURCE_BASELINE_DIGEST
+            )
             if (
                 document.document_id != decision.document_id
                 or latest.revision_id != decision.manual_revision_id
-                or revisions.get(decision.relative_path)
-                != decision.source_baseline_revision_id
-                or imported.get(decision.relative_path) != decision.source_baseline_digest
+                or baseline_revision != decision.source_baseline_revision_id
+                or baseline_digest != decision.source_baseline_digest
                 or incoming.get(decision.relative_path) != decision.incoming_source_digest
             ):
                 raise Conflict(
@@ -957,9 +1066,11 @@ class IndexBuilder:
         request: BuildRequest,
         decided: dict[str, ConflictDecision],
         keep_paths: set[str],
+        *,
+        cleared_paths: set[str] | None = None,
     ) -> None:
         """Persist the durable effect of each decision (not just its revision)."""
-        if not decided:
+        if not decided and not cleared_paths:
             return
         assert request.source_id is not None
         for path in keep_paths:
@@ -978,9 +1089,13 @@ class IndexBuilder:
                     source_digest=decision.incoming_source_digest,
                     manual_revision_id=document_detail.revision_id,
                 )
-        # use_source and fork_document both restore source ownership of the path.
+        # use_source, fork_document, and clean source imports restore source
+        # ownership of the path and clear any stale divergence.
         if self._resolutions is not None:
-            for path in decided.keys() - keep_paths:
+            to_clear = (decided.keys() - keep_paths) | (
+                (cleared_paths or set()) - keep_paths
+            )
+            for path in sorted(to_clear):
                 await self._resolutions.clear_divergence(request.source_id, path)
 
     async def _fork_revision(self, request: BuildRequest, path: str) -> Revision:
@@ -1019,12 +1134,15 @@ class IndexBuilder:
         outcome: BuildOutcome,
         change: ChangeSet,
         keep_paths: set[str] | None = None,
+        *,
+        reading_entries: dict[str, dict[str, object]] | None = None,
     ) -> None:
         """Carry forward KB content outside the source delta being rebuilt.
 
         ``keep_manual`` paths stay owned by their manual revision and are carried
         forward untouched even though the source path is in the change set.
         """
+        reading_entries = reading_entries if reading_entries is not None else {}
         keep_paths = keep_paths or set()
         replaced_paths = set(change.added + change.modified + change.removed + change.unchanged)
         for document in await self._content.list_active_documents(request.kb_id):
@@ -1042,13 +1160,15 @@ class IndexBuilder:
                 continue
             reused = _rebased_chunks(base_chunks.get(revision.revision_id), version_id)
             if reused is None:
+                parsed = _stored_document(revision)
                 reused = self._splitter.split(
-                    _stored_document(revision),
+                    parsed,
                     kb_id=request.kb_id,
                     version_id=version_id,
                     revision_id=revision.revision_id,
                     profile=self.chunk_profile,
                 )
+                _record_reading(reading_entries, revision, parsed, reused)
                 outcome.parsed_paths.append(document.document_id)
             if not reused:
                 outcome.diagnostics.append(
@@ -1301,7 +1421,7 @@ class IndexBuilder:
     async def _reparse(
         self, request: BuildRequest, path: str, outcome: BuildOutcome
     ) -> ParsedDocument | None:
-        from .parsers import ParseFailure, detect_kind
+        from .parsers import ParseFailure, ParseOptions, detect_kind
 
         kind = detect_kind(path)
         if kind is None:
@@ -1320,8 +1440,14 @@ class IndexBuilder:
             )
             return None
         try:
-            with Path(local).open("rb") as stream:
-                data = stream.read()
+            file_path = Path(local)
+            default_options = getattr(self._parser, "_default_options", None) or getattr(
+                self._parser, "default_options", None
+            )
+            max_bytes = getattr(default_options, "max_bytes", None)
+            if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+                max_bytes = ParseOptions().max_bytes
+            expected = None
             if request.manifest is not None:
                 expected = next(
                     (entry for entry in request.manifest.files if entry.relative_path == path),
@@ -1329,6 +1455,26 @@ class IndexBuilder:
                 )
                 if expected is None:
                     raise Conflict("manifest file", "file was not in the confirmed scan")
+            actual_size = file_path.stat().st_size
+            if expected is not None and actual_size != expected.size:
+                raise Conflict(
+                    "confirmed file bytes", "file changed after import confirmation"
+                )
+            if actual_size > max_bytes:
+                raise ParseFailure(
+                    "FILE_TOO_LARGE",
+                    f"file exceeds maximum size of {max_bytes} bytes",
+                )
+            read_limit = min(max_bytes, expected.size) if expected is not None else max_bytes
+            buf = bytearray()
+            with file_path.open("rb") as stream:
+                while len(buf) <= read_limit:
+                    chunk = stream.read(min(1024 * 1024, read_limit + 1 - len(buf)))
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+            data = bytes(buf)
+            if expected is not None:
                 if (
                     len(data) != expected.size
                     or hashlib.sha256(data).hexdigest() != expected.digest
@@ -1336,7 +1482,12 @@ class IndexBuilder:
                     raise Conflict(
                         "confirmed file bytes", "file changed after import confirmation"
                     )
-            return await self._parser.parse(kind, io.BytesIO(data))
+            if len(data) > max_bytes:
+                raise ParseFailure(
+                    "FILE_TOO_LARGE",
+                    f"file exceeds maximum size of {max_bytes} bytes",
+                )
+            return await self._parser.parse(kind, io.BytesIO(data), source_name=path)
         except ParseFailure as failure:
             outcome.diagnostics.append(
                 JobFileDiagnostic(
@@ -1518,15 +1669,17 @@ def _stored_document(revision: Revision) -> ParsedDocument:
         from .personal_formats import markdown_document
 
         return markdown_document(revision.normalized_text)
+    text = revision.normalized_text
+    end_line = max(1, len(text.splitlines()))
     return ParsedDocument(
         blocks=[
             ParsedBlock(
-                text=revision.normalized_text,
-                locator=Locator(kind="text_lines", start_line=1, end_line=1),
+                text=text,
+                locator=Locator(kind="text_lines", start_line=1, end_line=end_line),
                 heading=revision.relative_path or revision.document_id,
             )
         ]
-        if revision.normalized_text.strip()
+        if text.strip()
         else [],
         diagnostics=list(revision.diagnostics),
     )
