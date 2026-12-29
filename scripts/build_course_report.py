@@ -805,7 +805,7 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
     p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_sub.paragraph_format.space_before = Pt(0)
     p_sub.paragraph_format.space_after = Pt(5.5)
-    r_s = p_sub.add_run("《开源社区实践作业》任务三技术报告  |  作者：范亦胥 / 陈嘉民 / 姜炳丞  |  github.com/fanmm01/MUtils_web-AI")
+    r_s = p_sub.add_run("《开源社区实践作业》任务三技术报告  |  作者：范亦胥 / 陈嘉民 / 姜炳丞  |  github.com/fanmm01/grounded-kb-qa")
     set_run_font(r_s, size_pt=9.2, east_asia="宋体", ascii_font="Times New Roman", color=RGB_MUTED)
     add_p_bottom_border(p_sub, HEX_BLUE, sz="10")
 
@@ -832,7 +832,7 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
     r_ab1 = p_abs.add_run("摘要：")
     set_run_font(r_ab1, size_pt=12.0, east_asia="黑体", bold=True, color=RGB_NAVY)
     r_ab2 = p_abs.add_run(
-        "很多开源项目与研发团队积累了大量格式不一的文档，用户逐篇翻找效率很低；如果直接让大模型来答，遇到私有文档又容易凭空编造、无法核实出处。围绕课程任务三，本文从零设计并实现了一套可嵌入任意网站的知识库问答小助手（MUtils_web&AI），并将其成功集成到开源平台 Agent Insight 0.9.0 中。项目先后经历了第一代逐字摘录方案、第二代有据整理初版与最终优化版本三轮演进，重点解决了本地小模型容易误拒或过度保守、Markdown 标题与代码块切开后漏召、多轮追问丢失指代、多步数值与跨表计算易出错以及用户反馈难以落回知识库等问题。实测表明，最终版本在 29 道检索测试题中全部命中前三（乐理题 MRR@3 从 0.426 提升至 0.944）；在 36 道端到端问答测试中，本地 qwen3:8b 与云端 deepseek-v4.1-flash 均做到 25 道可答题全对、11 道库外或冲突题全部规范拒答、52 处正式引用 100% 精确定位到原文。全栈自动化回归通过 1,578 项 Python 测试与 541 项前端测试，无一失败。"
+        "很多开源项目与研发团队积累了大量格式不一的文档，用户逐篇翻找效率很低；如果直接让大模型来答，遇到私有文档又容易凭空编造、无法核实出处。围绕课程任务三，本文从零设计并实现了一套可嵌入任意网站的知识库问答小助手（grounded-kb-qa，原名 MUtils_web&AI），并将其成功集成到开源平台 Agent Insight 0.9.0 中。项目先后经历了第一代逐字摘录方案、第二代有据整理初版与最终优化版本三轮演进，重点解决了本地小模型容易误拒或过度保守、Markdown 标题与代码块切开后漏召、多轮追问丢失指代、多步数值与跨表计算易出错以及用户反馈难以落回知识库等问题。实测表明，最终版本在 29 道检索测试题中全部命中前三（乐理题 MRR@3 从 0.426 提升至 0.944）；在 36 道端到端问答测试中，本地 qwen3:8b 与云端 deepseek-v4.1-flash 均做到 25 道可答题全对、11 道库外或冲突题全部规范拒答、52 处正式引用 100% 精确定位到原文。全栈自动化回归通过 1,578 项 Python 测试与 541 项前端测试，无一失败。"
     )
     set_run_font(r_ab2, size_pt=12.0, east_asia="宋体", color=RGB_TEXT)
 
@@ -891,7 +891,7 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
         ],
     )
 
-    add_figure(doc, fig1, "图 1  MUtils_web&AI 四层单向依赖架构与流式问答事件顺序", width_cm=13.8)
+    add_figure(doc, fig1, "图 1  grounded-kb-qa 四层单向依赖架构与流式问答事件顺序", width_cm=13.8)
 
     add_body_p(
         doc,
@@ -1141,7 +1141,7 @@ def build_report(fig1: Path, fig2: Path, fig3: Path, fig4: Path, fig5: Path | No
     p_ref.paragraph_format.line_spacing = Pt(15.0)
     r_ref1 = p_ref.add_run("开源仓库与复现入口：")
     set_run_font(r_ref1, size_pt=10.0, east_asia="黑体", bold=True, color=RGB_NAVY)
-    r_ref2 = p_ref.add_run("主工程 https://github.com/fanmm01/MUtils_web-AI  |  开源宿主 Agent Insight https://gitcode.com/openJiuwen/agent-insight")
+    r_ref2 = p_ref.add_run("主工程 https://github.com/fanmm01/grounded-kb-qa（原 MUtils_web-AI，GitHub 自动重定向）  |  开源宿主 Agent Insight https://gitcode.com/openJiuwen/agent-insight")
     set_run_font(r_ref2, size_pt=9.5, east_asia="宋体", ascii_font="Times New Roman", color=RGB_MUTED)
 
     if out_path is not None:

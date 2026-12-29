@@ -1,4 +1,4 @@
-# MUtils_web&AI — 面向开源知识库的可嵌入有据问答小助手
+# grounded-kb-qa — 面向开源知识库的可嵌入有据问答小助手
 
 <p align="center">
   <strong>中文</strong> · <a href="README.en.md">English</a>
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Tests-1895_Py_+_588_TS_Passing-2E7D32" alt="Tests Passing" />
 </p>
 
-**MUtils_web&AI** 是一套从零构建、契约优先、可嵌入任意网站的多格式知识库有据问答系统，已完成与开源可观测平台 [Agent Insight 0.9.0](https://gitcode.com/openJiuwen/agent-insight) 的真实宿主集成。系统围绕“**有据可依、精确溯源、诚实拒答、持续闭环**”设计，即便在本地 8B 乃至 2.7 GB 超小端侧模型上，也能稳定输出零幻觉引用、可逐句核验固定版本原文的流式回答。
+**grounded-kb-qa** 是一套从零构建、契约优先、可嵌入任意网站的多格式知识库有据问答系统，已完成与开源可观测平台 [Agent Insight 0.9.0](https://gitcode.com/openJiuwen/agent-insight) 的真实宿主集成。系统围绕“**有据可依、精确溯源、诚实拒答、持续闭环**”设计，即便在本地 8B 乃至 2.7 GB 超小端侧模型上，也能稳定输出零幻觉引用、可逐句核验固定版本原文的流式回答。
 
 ---
 
@@ -139,8 +139,8 @@ node integrations/agent-insight/verify.mjs
 普通 `git clone` 即可，随后运行 `python scripts/run.py setup` 时会自动检测并初始化 `packages/docloc` 子仓库，无需额外手工步骤：
 
 ```bash
-git clone https://github.com/fanmm01/MUtils_web-AI.git
-cd MUtils_web-AI
+git clone https://github.com/fanmm01/grounded-kb-qa.git
+cd grounded-kb-qa
 
 # 自动初始化缺失子仓库（packages/docloc）+ 安装全仓 Python 包与前端依赖
 python scripts/run.py setup
@@ -317,6 +317,6 @@ npm run test:e2e                      # 真实 Edge + 临时 qa-api/qa-worker（
 - **安全边界**：当前部署默认面向单用户本机回环或可控内网环境（`POST /v1/widget/tickets` 签发结果尚未用于请求级身份校验）。对接公网多租户私有知识库前，请在反向代理或网关层前置 OAuth / RBAC 知识库级鉴权与限流。
 - **团队分工**：范亦胥（选题、架构与实验迭代）、陈嘉民（Agent Insight 宿主集成与测试）、姜炳丞（演示文稿与答辩材料）；代码实现由小组成员协作并与 LLM 共同完成。
 - **相关仓库**：
-  - 主工程：[github.com/fanmm01/MUtils_web-AI](https://github.com/fanmm01/MUtils_web-AI)
+  - 主工程：[github.com/fanmm01/grounded-kb-qa](https://github.com/fanmm01/grounded-kb-qa)（原名 `MUtils_web-AI`）
   - 独立文档解析定位库 `docloc`：[GitHub](https://github.com/fanmm01/docloc) · [Gitee](https://gitee.com/fan-yixu/docloc) · [PyPI](https://pypi.org/project/docloc/)
   - 集成宿主平台：[openJiuwen / Agent Insight](https://gitcode.com/openJiuwen/agent-insight)

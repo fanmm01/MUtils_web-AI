@@ -634,7 +634,7 @@ def _ensure_submodules() -> int:
     if not (ROOT / ".git").exists():
         fail(
             f"missing {marker} and no .git metadata found; "
-            "clone with `git clone --recurse-submodules https://github.com/fanmm01/MUtils_web-AI.git`."
+            "clone with `git clone --recurse-submodules https://github.com/fanmm01/grounded-kb-qa.git`."
         )
         return 1
     git = shutil.which("git")
