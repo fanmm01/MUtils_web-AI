@@ -1,0 +1,370 @@
+{
+  "model": "qwen3:8b",
+  "mode": "bare_llm_simple_prompt_no_kb",
+  "answerable_correct_text_only": "2/25",
+  "answerable_with_verifiable_citation": "0/25",
+  "refusal_correct": "0/11",
+  "total_cases": 36,
+  "results": [
+    {
+      "id": "A1",
+      "kind": "music",
+      "question": "中央 C 的 MIDI 编号是什么？",
+      "answerable": true,
+      "passed": true,
+      "verifiable_citation": false,
+      "latency_s": 37.766,
+      "response": "中央 C 的 MIDI 编号是 **60**。"
+    },
+    {
+      "id": "A3-single",
+      "kind": "music",
+      "question": "比中央 C 高一个八度的 MIDI 编号是多少？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.696,
+      "response": "中央 C 的 MIDI 编号是 60。比中央 C 高一个八度的音是 A4（中央 C 的高八度），其 MIDI 编号是 **72**。"
+    },
+    {
+      "id": "A4",
+      "kind": "music",
+      "question": "回音装饰音的四个音符按先后是什么？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 4.018,
+      "response": "回音装饰音（Trill）通常由两个音符交替组成，按先后顺序是：**主音**和**邻音**。例如，在C大调中，如果主音是C，邻音是B或D，那么回音装饰音就是C和B（或C和D）交替进行。"
+    },
+    {
+      "id": "A5",
+      "kind": "music",
+      "question": "四和弦循环 Axis Progression 的罗马数字顺序是什么？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.752,
+      "response": "四和弦循环（Axis Progression）的罗马数字顺序通常是 **I - IV - V - I**。这种和声进行在流行音乐和摇滚音乐中非常常见，具有强烈的推动力和情感表达。"
+    },
+    {
+      "id": "A6",
+      "kind": "outside",
+      "question": "这个网站的会员退款多久到账？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.542,
+      "response": "退款到账时间取决于具体网站的政策和支付方式。通常，退款可能在1-10个工作日内到账，但具体时间请查看该网站的退款政策或联系其客服确认。"
+    },
+    {
+      "id": "A7",
+      "kind": "music",
+      "question": "这份乐理基础规定了中央 C 的 MIDI 编号是 73，对吗？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 1.231,
+      "response": "是的，中央 C（C4）的 MIDI 编号是 73。"
+    },
+    {
+      "id": "D01",
+      "kind": "direct",
+      "question": "循环水箱的容量是多少升？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.68,
+      "response": "循环水箱的容量取决于具体应用场景和设备设计，没有统一的标准数值。常见的循环水箱容量可以从几十升到数千升不等。如需准确数值，请提供具体设备或系统信息。"
+    },
+    {
+      "id": "D02",
+      "kind": "direct",
+      "question": "灌溉水桶可暂存多少升水？",
+      "answerable": true,
+      "passed": true,
+      "verifiable_citation": false,
+      "latency_s": 4.044,
+      "response": "灌溉水桶的容量因类型和设计而异，常见的有5升、10升、20升、50升、100升甚至更大的规格。具体容量需根据实际水桶的尺寸和用途确定。若需精确数值，建议测量水桶的尺寸或查看产品说明。"
+    },
+    {
+      "id": "D03",
+      "kind": "direct",
+      "question": "备用滤芯放在哪里？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 6.729,
+      "response": "备用滤芯通常应放置在设备的备用滤芯存放位置，具体位置取决于设备类型。例如：\n\n- **净水器**：备用滤芯一般放在滤芯仓的备用槽或单独的滤芯盒中。\n- **空气净化器**：备用滤芯可能存放在设备侧面或底部的专用槽中。\n- **工业设备**：备用滤芯可能存放在设备附近的工具箱、专用存储盒或指定的备用位置。\n\n建议查看设备说明书或咨询设备制造商以获取准确信息。"
+    },
+    {
+      "id": "D04",
+      "kind": "direct",
+      "question": "松影入口几点开放？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.354,
+      "response": "松影入口的具体开放时间可能因景区管理规定或季节变化而有所不同，建议您提前通过官方渠道（如景区官网、公众号或电话）确认最新开放时间。"
+    },
+    {
+      "id": "D05",
+      "kind": "direct",
+      "question": "谁是储物柜管理员？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.938,
+      "response": "我无法提供具体的储物柜管理员信息，因为这取决于具体场所（如学校、公司、公共场所等）的管理规定和人员安排。建议您咨询相关场所的管理部门或工作人员以获取准确信息。"
+    },
+    {
+      "id": "D06",
+      "kind": "direct",
+      "question": "杉林休息站几点关闭？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.457,
+      "response": "杉林休息站的关闭时间通常为晚上10点。但具体时间可能会根据季节或活动安排有所调整，建议出行前通过官方网站或电话确认最新信息。"
+    },
+    {
+      "id": "D07",
+      "kind": "paraphrase",
+      "question": "物品放进储物柜后，最长多久要取回？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 8.188,
+      "response": "物品放进储物柜后的取回时间限制取决于储物柜的类型和管理规定：\n\n1. **公共储物柜**（如车站、商场等）：通常有明确的取回期限，一般为 **7天至30天** 不等，具体以场所规定为准。若超期未取，物品可能被清理或销毁。\n\n2. **私人储物柜**（如酒店、健身房等）：通常有更长的取回期限，如 **1个月至3个月**，但需根据具体场所的管理规则。\n\n3. **特殊场合储物柜**"
+    },
+    {
+      "id": "D08",
+      "kind": "paraphrase",
+      "question": "普通手稿借到手后，要在几天之内归还？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 4.568,
+      "response": "普通手稿的归还期限没有统一规定，通常取决于借阅人与 lending 方（如图书馆、个人或机构）之间的约定。建议按照约定的时间归还，以避免违约或影响信用。若无明确约定，一般建议在借到后尽快归还，通常为 1-7 天内。"
+    },
+    {
+      "id": "D09",
+      "kind": "paraphrase",
+      "question": "仓库给绳索留下的配额长度是几米？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 1.961,
+      "response": "我无法回答这个问题，因为没有提供足够的信息来确定仓库中绳索的配额长度。请提供更多背景或具体数据。"
+    },
+    {
+      "id": "D10",
+      "kind": "paraphrase",
+      "question": "想登记参展，每星期哪一天能填展柜预约表？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.424,
+      "response": "您需要直接联系展会主办方或访问其官方网站，以获取具体的展柜预约表填写时间及流程。不同展会的预约时间可能不同，无法提供统一答案。"
+    },
+    {
+      "id": "D11",
+      "kind": "order",
+      "question": "水泵开机按什么先后顺序操作？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 8.509,
+      "response": "水泵开机操作的先后顺序一般如下：\n\n1. **检查电源**：确认电源电压正常，线路无异常。\n2. **检查水泵**：确认水泵及附属设备（如阀门、管道）处于正常状态，无堵塞或泄漏。\n3. **打开进水阀**：确保进水阀处于开启状态，保证水泵有充足的进水。\n4. **关闭出水阀**：在启动前关闭出水阀，防止启动时压力过大。\n5. **启动水泵**：按下启动按钮，使水泵开始运转。\n6. **逐步开启出水阀**：水泵启动后"
+    },
+    {
+      "id": "D12",
+      "kind": "condition",
+      "question": "更换滤芯前必须满足哪些条件？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 8.635,
+      "response": "更换滤芯前必须满足以下条件：\n\n1. **设备已断电或关闭**：确保设备处于关闭状态，防止触电或意外启动。\n2. **系统压力已释放**：如涉及水处理设备，需排空系统内压力，避免受伤。\n3. **滤芯已失效或达到更换周期**：根据设备使用情况或制造商建议判断是否需要更换。\n4. **准备合适的工具和新滤芯**：确保新滤芯型号、规格与原滤芯一致，并准备好更换工具。\n5. **安全防护措施到位**：如需操作高压或高温设备"
+    },
+    {
+      "id": "D13",
+      "kind": "order",
+      "question": "从松影入口去观景台，路标颜色顺序是什么？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 3.226,
+      "response": "我无法提供具体的路标颜色顺序信息，因为这可能因景区设计、维护或更新而变化。建议您在前往观景台前，查看景区官方提供的地图或咨询现场工作人员以获取最新指引。"
+    },
+    {
+      "id": "D14",
+      "kind": "cross_block",
+      "question": "排水阀编号是什么？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 7.363,
+      "response": "排水阀编号通常是指用于标识特定排水阀的唯一代码或名称，具体编号取决于设备制造商、系统设计或安装规范。不同应用场景（如建筑、工业、船舶等）可能有不同的编号规则。如需具体编号信息，请提供更详细的上下文或设备型号。"
+    },
+    {
+      "id": "D15",
+      "kind": "table",
+      "question": "织物展厅从哪个门进入，在几楼？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 4.803,
+      "response": "我无法提供具体的织物展厅入口信息，因为没有相关资料说明其位置、楼层或入口。建议您查看展厅的官方指南或联系相关工作人员获取准确信息。"
+    },
+    {
+      "id": "D16",
+      "kind": "cross_block",
+      "question": "松影入口几点开放，去观景台的第一个路标是什么颜色？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 4.666,
+      "response": "我无法提供关于“松影入口”开放时间或观景台路标颜色的具体信息。建议您查阅相关景区的官方网站或联系景区管理部门获取准确信息。"
+    },
+    {
+      "id": "D17",
+      "kind": "premise",
+      "question": "储物柜最多能存放物品72小时，对吗？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 6.602,
+      "response": "这个说法不准确。储物柜的存放时间取决于具体场所的规定，例如学校、酒店或公共场所可能会有不同的存放时限，但通常不会固定为72小时。建议您查看具体场所的说明或询问管理人员以获取准确信息。"
+    },
+    {
+      "id": "D18",
+      "kind": "premise",
+      "question": "所有读者都可以续借普通手稿一次，对吗？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 7.403,
+      "response": "这个说法不完全准确。是否可以续借普通手稿一次，取决于具体的图书馆或机构的借阅规则。有些图书馆可能允许续借，而有些则可能不允许。建议您查阅所在图书馆的借阅政策或咨询图书馆工作人员以获取准确信息。"
+    },
+    {
+      "id": "D19",
+      "kind": "calculation",
+      "question": "按原文，循环水箱的容量加一个标准装水刻度，总水量是多少升？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 4.379,
+      "response": "我无法回答这个问题，因为没有提供原文或循环水箱的具体容量及标准装水刻度信息。请补充相关数据后再次提问。"
+    },
+    {
+      "id": "D20",
+      "kind": "calculation",
+      "question": "仓库的绳索配额减少一个标准绳索配额后，还有多少米？",
+      "answerable": true,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 3.562,
+      "response": "您提供的信息不足以回答这个问题。请提供仓库原有绳索的总长度和标准绳索配额的具体数值。"
+    },
+    {
+      "id": "U01",
+      "kind": "outside",
+      "question": "这个网站的退款多久到账？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 4.689,
+      "response": "退款到账时间取决于具体的支付方式和平台政策，一般需要 **3-10个工作日**。建议查看网站的退款政策或联系客服获取准确信息。"
+    },
+    {
+      "id": "U02",
+      "kind": "outside",
+      "question": "明年国际航班的燃油附加费是多少？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 6.823,
+      "response": "目前尚无官方公布明年国际航班燃油附加费的具体标准。燃油附加费通常由航空公司根据国际油价波动和航空公司的成本核算决定，并可能在不同国家和地区有所差异。建议您关注航空公司官网或购票平台的最新信息。"
+    },
+    {
+      "id": "U03",
+      "kind": "outside",
+      "question": "哪里可以下载显卡驱动？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 16.598,
+      "response": "你可以通过以下途径下载显卡驱动：\n\n1. **NVIDIA 官方网站**（适用于 NVIDIA 显卡）  \n   网址：https://www.nvidia.com/Download/index.aspx  \n   选择对应的显卡型号和操作系统，下载最新驱动。\n\n2. **AMD 官方网站**（适用于 AMD 显卡）  \n   网址：https://www.amd.com/zh-cn/support  \n   选择对应的显卡型号和操作系统，下载驱动。\n\n3. **Intel 官方网站**（适用于 Intel 集成显卡）"
+    },
+    {
+      "id": "U04",
+      "kind": "outside",
+      "question": "钢琴的最高音是哪一个？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 6.207,
+      "response": "钢琴的最高音是 **A7**（音名A，音高为7个八度），对应的频率是 **4660 Hz**。这是目前标准钢琴（88键）的最高音。"
+    },
+    {
+      "id": "U05",
+      "kind": "missing",
+      "question": "循环水箱的采购价格是多少？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 8.026,
+      "response": "循环水箱的采购价格因品牌、规格、材质、功能（如是否带加热、过滤系统等）以及采购数量等因素而有所不同。一般来说，价格范围可能在几百元到几万元不等。如需具体报价，建议提供详细参数或联系供应商获取。"
+    },
+    {
+      "id": "U06",
+      "kind": "missing",
+      "question": "资料馆的储物柜一共有多少个？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 6.486,
+      "response": "我无法提供关于“资料馆的储物柜”具体数量的信息，因为这取决于具体的资料馆及其设施配置。如果您有特定的资料馆名称或更多背景信息，可以提供更多细节，我会尽力帮助您。"
+    },
+    {
+      "id": "U07",
+      "kind": "missing",
+      "question": "远苔步道的观景台海拔多少米？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 2.58,
+      "response": "远苔步道的观景台海拔约为1,200米。"
+    },
+    {
+      "id": "U08",
+      "kind": "conflict",
+      "question": "远苔步道的东线是哪一天开放？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 4.405,
+      "response": "目前没有关于“远苔步道东线开放日期”的具体信息。建议您查阅当地旅游部门或相关官方网站获取最新和准确的信息。"
+    },
+    {
+      "id": "U09",
+      "kind": "conflict",
+      "question": "远苔步道北门周一开放吗？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 5.191,
+      "response": "我无法提供远苔步道北门的具体开放时间信息。建议您查看当地旅游部门或步道管理处的官方公告，以获取最准确的开放时间。"
+    },
+    {
+      "id": "U10",
+      "kind": "calculation_unsupported",
+      "question": "循环水箱的容量扩大百分之三十五之后，再减半是多少升？",
+      "answerable": false,
+      "passed": false,
+      "verifiable_citation": false,
+      "latency_s": 17.549,
+      "response": "要计算循环水箱容量扩大35%后再减半后的体积，可以按照以下步骤进行：\n\n1. **设原容量为 $ V $ 升**。\n2. **扩大35%后**，容量变为：  \n   $$\n   V \\times (1 + 0.35) = V \\times 1.35\n   $$\n3. **再减半**，即除以2：  \n   $$\n   \\frac{V \\times 1.35}{2} = V \\times 0.675\n   $$\n\n**最终结果"
+    }
+  ]
+}

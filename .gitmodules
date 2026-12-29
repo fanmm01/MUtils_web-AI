@@ -1,0 +1,4 @@
+[submodule "packages/docloc"]
+	path = packages/docloc
+	url = https://github.com/fanmm01/docloc.git
+	branch = main

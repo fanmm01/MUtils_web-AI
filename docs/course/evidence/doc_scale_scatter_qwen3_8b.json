@@ -1,0 +1,6677 @@
+{
+  "model": "qwen3:8b",
+  "experiment": "scheme_2b_doc_scale_scatter",
+  "num_ctx": 12288,
+  "temperature": 0.3,
+  "seeds": [
+    42,
+    1024,
+    2026
+  ],
+  "elapsed_s": 1846.7,
+  "tiers": [
+    {
+      "label": "T1_~1.2K",
+      "mean_tok": 1181,
+      "max_tok": 2550,
+      "any_truncated": false,
+      "facts_mean_pct": 100.0,
+      "line_mean_pct": 93.3,
+      "full_mean_pct": 90.7,
+      "trials": [
+        {
+          "trial": 1,
+          "seed": 42,
+          "mean_tok": 1181,
+          "max_tok": 2550,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 23,
+          "full_hits": 23,
+          "facts_rate": 100.0,
+          "line_rate": 92.0,
+          "full_rate": 92.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 1692,
+              "latency_s": 19.7,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 1698,
+              "latency_s": 4.842,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 2384,
+              "latency_s": 6.237,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 2550,
+              "latency_s": 5.097,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 1704,
+              "latency_s": 5.275,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 971,
+              "latency_s": 1.893,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 973,
+              "latency_s": 1.75,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 969,
+              "latency_s": 0.927,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 969,
+              "latency_s": 2.626,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 970,
+              "latency_s": 1.972,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 970,
+              "latency_s": 2.643,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 2.651,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 977,
+              "latency_s": 2.543,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 2.336,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 978,
+              "latency_s": 2.329,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 971,
+              "latency_s": 2.2,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17,
+                18
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 972,
+              "latency_s": 3.552,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 978,
+              "latency_s": 3.245,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 968,
+              "latency_s": 2.054,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                21,
+                22,
+                23
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 974,
+              "latency_s": 4.278,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                19
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 979,
+              "latency_s": 5.111,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 977,
+              "latency_s": 3.078,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 4.195,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 984,
+              "latency_s": 5.152,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 982,
+              "latency_s": 6.269,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "seed": 1024,
+          "mean_tok": 1181,
+          "max_tok": 2550,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 24,
+          "full_hits": 23,
+          "facts_rate": 100.0,
+          "line_rate": 96.0,
+          "full_rate": 92.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 1692,
+              "latency_s": 3.153,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 1698,
+              "latency_s": 5.096,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 2384,
+              "latency_s": 4.614,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 2550,
+              "latency_s": 2.932,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 1704,
+              "latency_s": 3.987,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 971,
+              "latency_s": 1.355,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 973,
+              "latency_s": 1.581,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 969,
+              "latency_s": 1.02,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 969,
+              "latency_s": 2.714,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 970,
+              "latency_s": 2.063,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 970,
+              "latency_s": 2.406,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 3.255,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 977,
+              "latency_s": 2.374,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 2.414,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 978,
+              "latency_s": 1.853,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 971,
+              "latency_s": 2.032,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 972,
+              "latency_s": 3.31,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 978,
+              "latency_s": 2.647,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 968,
+              "latency_s": 2.109,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                21,
+                22,
+                23
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 974,
+              "latency_s": 3.558,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                19,
+                20
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 979,
+              "latency_s": 2.592,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 977,
+              "latency_s": 3.162,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 4.942,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 984,
+              "latency_s": 5.803,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 982,
+              "latency_s": 6.213,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "seed": 2026,
+          "mean_tok": 1181,
+          "max_tok": 2550,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 23,
+          "full_hits": 22,
+          "facts_rate": 100.0,
+          "line_rate": 92.0,
+          "full_rate": 88.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 1692,
+              "latency_s": 3.285,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 1698,
+              "latency_s": 4.276,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 2384,
+              "latency_s": 4.425,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 2550,
+              "latency_s": 3.216,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 1704,
+              "latency_s": 3.923,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 971,
+              "latency_s": 1.31,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 973,
+              "latency_s": 2.64,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 969,
+              "latency_s": 0.949,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 969,
+              "latency_s": 2.782,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 970,
+              "latency_s": 2.077,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 970,
+              "latency_s": 2.713,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 3.049,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 977,
+              "latency_s": 2.375,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 2.421,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 978,
+              "latency_s": 2.505,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 971,
+              "latency_s": 2.057,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 972,
+              "latency_s": 3.553,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 978,
+              "latency_s": 3.101,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 968,
+              "latency_s": 2.103,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                21,
+                22,
+                23
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 974,
+              "latency_s": 4.328,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                19
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 979,
+              "latency_s": 5.338,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 977,
+              "latency_s": 3.226,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 976,
+              "latency_s": 4.783,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 984,
+              "latency_s": 7.283,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 982,
+              "latency_s": 7.202,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "T2_~3.7K",
+      "mean_tok": 3356,
+      "max_tok": 4725,
+      "any_truncated": false,
+      "facts_mean_pct": 96.0,
+      "line_mean_pct": 90.7,
+      "full_mean_pct": 77.3,
+      "trials": [
+        {
+          "trial": 1,
+          "seed": 42,
+          "mean_tok": 3356,
+          "max_tok": 4725,
+          "truncated": false,
+          "facts_hits": 24,
+          "line_hits": 23,
+          "full_hits": 19,
+          "facts_rate": 96.0,
+          "line_rate": 92.0,
+          "full_rate": 76.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 3867,
+              "latency_s": 8.161,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 3873,
+              "latency_s": 6.156,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 4559,
+              "latency_s": 6.557,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 4725,
+              "latency_s": 8.589,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                13,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 3879,
+              "latency_s": 6.492,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 3146,
+              "latency_s": 4.047,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 3148,
+              "latency_s": 1.508,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 3144,
+              "latency_s": 1.191,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 3144,
+              "latency_s": 1.536,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 3145,
+              "latency_s": 1.113,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 3145,
+              "latency_s": 1.689,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 3.721,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 3152,
+              "latency_s": 1.675,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 5.319,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 3153,
+              "latency_s": 2.646,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 3146,
+              "latency_s": 1.907,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17,
+                19
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 3147,
+              "latency_s": 2.827,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 3153,
+              "latency_s": 2.165,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9,
+                10
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 3143,
+              "latency_s": 1.767,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 3149,
+              "latency_s": 2.934,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                19,
+                20
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 3154,
+              "latency_s": 3.742,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 3152,
+              "latency_s": 3.394,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 0.413,
+              "facts_ok": false,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 3159,
+              "latency_s": 9.377,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 3157,
+              "latency_s": 14.71,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "seed": 1024,
+          "mean_tok": 3356,
+          "max_tok": 4725,
+          "truncated": false,
+          "facts_hits": 24,
+          "line_hits": 23,
+          "full_hits": 20,
+          "facts_rate": 96.0,
+          "line_rate": 92.0,
+          "full_rate": 80.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 3867,
+              "latency_s": 8.353,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 3873,
+              "latency_s": 11.853,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 4559,
+              "latency_s": 19.337,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 4725,
+              "latency_s": 21.363,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 3879,
+              "latency_s": 21.674,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 3146,
+              "latency_s": 5.169,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 3148,
+              "latency_s": 4.349,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 3144,
+              "latency_s": 3.09,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 3144,
+              "latency_s": 4.908,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 3145,
+              "latency_s": 2.996,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 3145,
+              "latency_s": 4.655,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 7.791,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 3152,
+              "latency_s": 4.715,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 14.136,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 3153,
+              "latency_s": 8.783,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 3146,
+              "latency_s": 6.465,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 3147,
+              "latency_s": 5.52,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 3153,
+              "latency_s": 6.012,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9,
+                10
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 3143,
+              "latency_s": 4.61,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 3149,
+              "latency_s": 7.308,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                19,
+                20
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 3154,
+              "latency_s": 3.684,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 3152,
+              "latency_s": 2.944,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 0.401,
+              "facts_ok": false,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 3159,
+              "latency_s": 6.453,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 3157,
+              "latency_s": 6.095,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "seed": 2026,
+          "mean_tok": 3356,
+          "max_tok": 4725,
+          "truncated": false,
+          "facts_hits": 24,
+          "line_hits": 22,
+          "full_hits": 19,
+          "facts_rate": 96.0,
+          "line_rate": 88.0,
+          "full_rate": 76.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 3867,
+              "latency_s": 4.99,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 3873,
+              "latency_s": 9.848,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 4559,
+              "latency_s": 6.017,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 4725,
+              "latency_s": 6.099,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 3879,
+              "latency_s": 7.235,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 3146,
+              "latency_s": 2.479,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 3148,
+              "latency_s": 1.895,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 3144,
+              "latency_s": 1.273,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 3144,
+              "latency_s": 1.751,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 3145,
+              "latency_s": 1.465,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 3145,
+              "latency_s": 1.923,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 4.352,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 3152,
+              "latency_s": 1.871,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 6.051,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 3153,
+              "latency_s": 2.736,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 3146,
+              "latency_s": 1.931,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17,
+                19
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 3147,
+              "latency_s": 2.0,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 3153,
+              "latency_s": 2.191,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9,
+                10
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 3143,
+              "latency_s": 1.74,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 3149,
+              "latency_s": 2.334,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                19
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 3154,
+              "latency_s": 3.72,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 3152,
+              "latency_s": 3.39,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 3151,
+              "latency_s": 0.406,
+              "facts_ok": false,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 3159,
+              "latency_s": 15.275,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 3157,
+              "latency_s": 16.893,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "T3_~6.3K",
+      "mean_tok": 4889,
+      "max_tok": 6323,
+      "any_truncated": false,
+      "facts_mean_pct": 100.0,
+      "line_mean_pct": 89.3,
+      "full_mean_pct": 81.3,
+      "trials": [
+        {
+          "trial": 1,
+          "seed": 42,
+          "mean_tok": 4889,
+          "max_tok": 6323,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 22,
+          "full_hits": 20,
+          "facts_rate": 100.0,
+          "line_rate": 88.0,
+          "full_rate": 80.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 6311,
+              "latency_s": 14.196,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 6317,
+              "latency_s": 5.926,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 6314,
+              "latency_s": 5.562,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                30
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 6315,
+              "latency_s": 2.998,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 6323,
+              "latency_s": 5.095,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 4529,
+              "latency_s": 7.155,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 4531,
+              "latency_s": 1.44,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 4527,
+              "latency_s": 1.391,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 4527,
+              "latency_s": 2.56,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 4528,
+              "latency_s": 1.68,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 4528,
+              "latency_s": 3.437,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 3.763,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 4535,
+              "latency_s": 4.693,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 3.925,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 4536,
+              "latency_s": 5.534,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 4529,
+              "latency_s": 3.699,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 4530,
+              "latency_s": 5.534,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 4536,
+              "latency_s": 7.943,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 4526,
+              "latency_s": 3.895,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 4532,
+              "latency_s": 13.316,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 4537,
+              "latency_s": 9.152,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 4535,
+              "latency_s": 7.132,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 13.336,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 4542,
+              "latency_s": 9.988,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 4540,
+              "latency_s": 17.538,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "seed": 1024,
+          "mean_tok": 4889,
+          "max_tok": 6323,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 22,
+          "full_hits": 20,
+          "facts_rate": 100.0,
+          "line_rate": 88.0,
+          "full_rate": 80.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 6311,
+              "latency_s": 12.068,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 6317,
+              "latency_s": 16.229,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 6314,
+              "latency_s": 18.053,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                30,
+                31,
+                32
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 6315,
+              "latency_s": 7.925,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 6323,
+              "latency_s": 13.814,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 4529,
+              "latency_s": 5.057,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 4531,
+              "latency_s": 3.94,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 4527,
+              "latency_s": 3.319,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 4527,
+              "latency_s": 6.373,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 4528,
+              "latency_s": 1.939,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 4528,
+              "latency_s": 3.318,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 3.03,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 4535,
+              "latency_s": 4.452,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 3.858,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 4536,
+              "latency_s": 4.468,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 4529,
+              "latency_s": 1.852,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 4530,
+              "latency_s": 2.555,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 4536,
+              "latency_s": 3.407,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 4526,
+              "latency_s": 1.72,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 4532,
+              "latency_s": 5.522,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                17,
+                19
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 4537,
+              "latency_s": 4.298,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 4535,
+              "latency_s": 3.522,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 3.553,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 4542,
+              "latency_s": 4.851,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 4540,
+              "latency_s": 9.502,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "seed": 2026,
+          "mean_tok": 4889,
+          "max_tok": 6323,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 23,
+          "full_hits": 21,
+          "facts_rate": 100.0,
+          "line_rate": 92.0,
+          "full_rate": 84.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 6311,
+              "latency_s": 5.064,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 6317,
+              "latency_s": 7.281,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 6314,
+              "latency_s": 6.567,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                30,
+                31
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 6315,
+              "latency_s": 3.615,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 6323,
+              "latency_s": 6.404,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 4529,
+              "latency_s": 2.197,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 4531,
+              "latency_s": 1.615,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 4527,
+              "latency_s": 1.355,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 4527,
+              "latency_s": 3.242,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 4528,
+              "latency_s": 1.907,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 4528,
+              "latency_s": 4.176,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 3.821,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 4535,
+              "latency_s": 5.479,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 4.566,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 4536,
+              "latency_s": 5.419,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 4529,
+              "latency_s": 2.21,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 4530,
+              "latency_s": 2.817,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 4536,
+              "latency_s": 3.391,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 4526,
+              "latency_s": 1.614,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 4532,
+              "latency_s": 5.648,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                17,
+                18,
+                19
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 4537,
+              "latency_s": 4.544,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 4535,
+              "latency_s": 1.991,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 4534,
+              "latency_s": 3.995,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 4542,
+              "latency_s": 6.488,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 4540,
+              "latency_s": 8.229,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "T4_~8.8K",
+      "mean_tok": 7263,
+      "max_tok": 8498,
+      "any_truncated": false,
+      "facts_mean_pct": 96.0,
+      "line_mean_pct": 77.3,
+      "full_mean_pct": 70.7,
+      "trials": [
+        {
+          "trial": 1,
+          "seed": 42,
+          "mean_tok": 7263,
+          "max_tok": 8498,
+          "truncated": false,
+          "facts_hits": 24,
+          "line_hits": 20,
+          "full_hits": 19,
+          "facts_rate": 96.0,
+          "line_rate": 80.0,
+          "full_rate": 76.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 8486,
+              "latency_s": 12.256,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 8492,
+              "latency_s": 7.444,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 8489,
+              "latency_s": 7.608,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                31,
+                32,
+                33
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 8490,
+              "latency_s": 4.011,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 8498,
+              "latency_s": 5.889,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 6952,
+              "latency_s": 8.546,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 6954,
+              "latency_s": 2.429,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 6950,
+              "latency_s": 2.378,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 6950,
+              "latency_s": 2.422,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 6951,
+              "latency_s": 4.47,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 6951,
+              "latency_s": 2.546,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 3.93,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 6958,
+              "latency_s": 2.938,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 4.315,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 6959,
+              "latency_s": 2.633,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 6952,
+              "latency_s": 3.193,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 6953,
+              "latency_s": 2.915,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 6959,
+              "latency_s": 4.271,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 6949,
+              "latency_s": 3.025,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 6955,
+              "latency_s": 7.039,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                17,
+                18,
+                19,
+                20
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 6960,
+              "latency_s": 5.177,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 6958,
+              "latency_s": 3.204,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 0.602,
+              "facts_ok": false,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 6965,
+              "latency_s": 7.222,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 6963,
+              "latency_s": 9.676,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "seed": 1024,
+          "mean_tok": 7263,
+          "max_tok": 8498,
+          "truncated": false,
+          "facts_hits": 24,
+          "line_hits": 19,
+          "full_hits": 18,
+          "facts_rate": 96.0,
+          "line_rate": 76.0,
+          "full_rate": 72.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 8486,
+              "latency_s": 8.583,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 8492,
+              "latency_s": 7.827,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 8489,
+              "latency_s": 7.666,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                31,
+                32,
+                33
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 8490,
+              "latency_s": 6.938,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                13,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 8498,
+              "latency_s": 5.712,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 6952,
+              "latency_s": 4.09,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 6954,
+              "latency_s": 2.274,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 6950,
+              "latency_s": 2.397,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 6950,
+              "latency_s": 3.384,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 6951,
+              "latency_s": 3.493,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 6951,
+              "latency_s": 2.879,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 4.185,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 6958,
+              "latency_s": 3.08,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 4.242,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 6959,
+              "latency_s": 2.175,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 6952,
+              "latency_s": 3.507,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 6953,
+              "latency_s": 3.569,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 6959,
+              "latency_s": 4.375,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 6949,
+              "latency_s": 2.976,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 6955,
+              "latency_s": 7.672,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                17,
+                18,
+                19,
+                20
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 6960,
+              "latency_s": 4.529,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 6958,
+              "latency_s": 3.857,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 0.623,
+              "facts_ok": false,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 6965,
+              "latency_s": 4.611,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 6963,
+              "latency_s": 11.215,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "seed": 2026,
+          "mean_tok": 7263,
+          "max_tok": 8498,
+          "truncated": false,
+          "facts_hits": 24,
+          "line_hits": 19,
+          "full_hits": 16,
+          "facts_rate": 96.0,
+          "line_rate": 76.0,
+          "full_rate": 64.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 8486,
+              "latency_s": 6.696,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 8492,
+              "latency_s": 7.314,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 8489,
+              "latency_s": 6.246,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                31
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 8490,
+              "latency_s": 7.43,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                12,
+                13,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 8498,
+              "latency_s": 5.961,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 6952,
+              "latency_s": 4.114,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 6954,
+              "latency_s": 2.248,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 6950,
+              "latency_s": 3.447,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 6950,
+              "latency_s": 3.462,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 6951,
+              "latency_s": 3.852,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 6951,
+              "latency_s": 2.632,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 4.116,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 6958,
+              "latency_s": 3.124,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 4.368,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 6959,
+              "latency_s": 1.974,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 6952,
+              "latency_s": 3.23,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 6953,
+              "latency_s": 2.834,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 6959,
+              "latency_s": 4.324,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 6949,
+              "latency_s": 2.96,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 6955,
+              "latency_s": 7.277,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                17,
+                18,
+                19,
+                20
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 6960,
+              "latency_s": 4.411,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 6958,
+              "latency_s": 2.232,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 6957,
+              "latency_s": 0.734,
+              "facts_ok": false,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 6965,
+              "latency_s": 4.283,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 6963,
+              "latency_s": 8.774,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "T5_~11.2K",
+      "mean_tok": 9818,
+      "max_tok": 9881,
+      "any_truncated": false,
+      "facts_mean_pct": 100.0,
+      "line_mean_pct": 62.7,
+      "full_mean_pct": 54.7,
+      "trials": [
+        {
+          "trial": 1,
+          "seed": 42,
+          "mean_tok": 9818,
+          "max_tok": 9881,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 15,
+          "full_hits": 12,
+          "facts_rate": 100.0,
+          "line_rate": 60.0,
+          "full_rate": 48.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 9869,
+              "latency_s": 7.546,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 9875,
+              "latency_s": 7.394,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 9872,
+              "latency_s": 4.1,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                31
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 9873,
+              "latency_s": 4.002,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                9,
+                14
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 9881,
+              "latency_s": 5.636,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 9801,
+              "latency_s": 11.659,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 9803,
+              "latency_s": 2.551,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 9799,
+              "latency_s": 2.818,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 9799,
+              "latency_s": 2.798,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 9800,
+              "latency_s": 3.405,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 9800,
+              "latency_s": 1.883,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 3.8,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 9807,
+              "latency_s": 3.398,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 4.895,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 9808,
+              "latency_s": 3.314,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 9801,
+              "latency_s": 6.894,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 9802,
+              "latency_s": 3.541,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 9808,
+              "latency_s": 2.353,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 9798,
+              "latency_s": 2.662,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22,
+                23
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 9804,
+              "latency_s": 2.658,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                18
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 9809,
+              "latency_s": 8.291,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 9807,
+              "latency_s": 3.846,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 4.639,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 9814,
+              "latency_s": 9.15,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 9812,
+              "latency_s": 9.635,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "seed": 1024,
+          "mean_tok": 9818,
+          "max_tok": 9881,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 16,
+          "full_hits": 15,
+          "facts_rate": 100.0,
+          "line_rate": 64.0,
+          "full_rate": 60.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 9869,
+              "latency_s": 8.736,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 9875,
+              "latency_s": 7.871,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 9872,
+              "latency_s": 7.575,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                31,
+                32,
+                34
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 9873,
+              "latency_s": 3.898,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                9,
+                11
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 9881,
+              "latency_s": 5.646,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 9801,
+              "latency_s": 54.623,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 9803,
+              "latency_s": 2.296,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 9799,
+              "latency_s": 2.746,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 9799,
+              "latency_s": 2.898,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 9800,
+              "latency_s": 3.306,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 9800,
+              "latency_s": 1.694,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 3.783,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 9807,
+              "latency_s": 4.184,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 4.474,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 9808,
+              "latency_s": 5.656,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                11
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 9801,
+              "latency_s": 5.603,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 9802,
+              "latency_s": 3.162,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 9808,
+              "latency_s": 2.383,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": false,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 9798,
+              "latency_s": 2.753,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22,
+                23
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 9804,
+              "latency_s": 2.787,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                18
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 9809,
+              "latency_s": 5.439,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 9807,
+              "latency_s": 3.551,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 4.4,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 9814,
+              "latency_s": 9.697,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 9812,
+              "latency_s": 10.666,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13,
+                14
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "seed": 2026,
+          "mean_tok": 9818,
+          "max_tok": 9881,
+          "truncated": false,
+          "facts_hits": 25,
+          "line_hits": 16,
+          "full_hits": 14,
+          "facts_rate": 100.0,
+          "line_rate": 64.0,
+          "full_rate": 56.0,
+          "rows": [
+            {
+              "id": "A1",
+              "suite": "music",
+              "tok": 9869,
+              "latency_s": 11.013,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A3-single",
+              "suite": "music",
+              "tok": 9875,
+              "latency_s": 7.672,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "A4",
+              "suite": "music",
+              "tok": 9872,
+              "latency_s": 5.219,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                31
+              ],
+              "rep_lines": [
+                30,
+                34
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A5",
+              "suite": "music",
+              "tok": 9873,
+              "latency_s": 3.906,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12,
+                160
+              ],
+              "rep_lines": [
+                9,
+                11
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "A7",
+              "suite": "music",
+              "tok": 9881,
+              "latency_s": 5.591,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                12
+              ],
+              "rep_lines": [
+                12
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D01",
+              "suite": "holdout",
+              "tok": 9801,
+              "latency_s": 4.742,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D02",
+              "suite": "holdout",
+              "tok": 9803,
+              "latency_s": 2.464,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D03",
+              "suite": "holdout",
+              "tok": 9799,
+              "latency_s": 3.031,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D04",
+              "suite": "holdout",
+              "tok": 9799,
+              "latency_s": 2.804,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D05",
+              "suite": "holdout",
+              "tok": 9800,
+              "latency_s": 2.398,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D06",
+              "suite": "holdout",
+              "tok": 9800,
+              "latency_s": 1.817,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D07",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 3.615,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D08",
+              "suite": "holdout",
+              "tok": 9807,
+              "latency_s": 6.064,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                90
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D09",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 4.566,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D10",
+              "suite": "holdout",
+              "tok": 9808,
+              "latency_s": 5.589,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                11,
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D11",
+              "suite": "holdout",
+              "tok": 9801,
+              "latency_s": 5.776,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                17
+              ],
+              "rep_lines": [
+                17
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D12",
+              "suite": "holdout",
+              "tok": 9802,
+              "latency_s": 4.739,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D13",
+              "suite": "holdout",
+              "tok": 9808,
+              "latency_s": 5.359,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [
+                9
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D14",
+              "suite": "holdout",
+              "tok": 9798,
+              "latency_s": 3.048,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                22
+              ],
+              "rep_lines": [
+                22,
+                23
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D15",
+              "suite": "holdout",
+              "tok": 9804,
+              "latency_s": 3.927,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                20
+              ],
+              "rep_lines": [
+                19
+              ],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D16",
+              "suite": "holdout",
+              "tok": 9809,
+              "latency_s": 5.69,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": false,
+              "gt_lines": [
+                5,
+                9
+              ],
+              "rep_lines": [
+                5,
+                9
+              ],
+              "line_ok": true,
+              "full_ok": false
+            },
+            {
+              "id": "D17",
+              "suite": "holdout",
+              "tok": 9807,
+              "latency_s": 3.886,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D18",
+              "suite": "holdout",
+              "tok": 9806,
+              "latency_s": 4.277,
+              "facts_ok": true,
+              "file_ok": false,
+              "quote_ok": true,
+              "gt_lines": [
+                9
+              ],
+              "rep_lines": [],
+              "line_ok": false,
+              "full_ok": false
+            },
+            {
+              "id": "D19",
+              "suite": "holdout",
+              "tok": 9814,
+              "latency_s": 9.672,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                5
+              ],
+              "rep_lines": [
+                5
+              ],
+              "line_ok": true,
+              "full_ok": true
+            },
+            {
+              "id": "D20",
+              "suite": "holdout",
+              "tok": 9812,
+              "latency_s": 9.472,
+              "facts_ok": true,
+              "file_ok": true,
+              "quote_ok": true,
+              "gt_lines": [
+                13
+              ],
+              "rep_lines": [
+                13
+              ],
+              "line_ok": true,
+              "full_ok": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
