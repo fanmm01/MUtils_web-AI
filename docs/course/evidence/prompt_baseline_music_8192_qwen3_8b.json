@@ -1,0 +1,78 @@
+{
+  "model": "qwen3:8b",
+  "num_ctx": 8192,
+  "results": [
+    {
+      "id": "A1",
+      "question": "中央 C 的 MIDI 编号是什么？",
+      "answerable": true,
+      "prompt_eval_count": 4164,
+      "facts_ok": true,
+      "has_expected_file": true,
+      "has_expected_quote": true,
+      "any_real_quote": true,
+      "latency_s": 9.245,
+      "response": "中央 C 的 MIDI 编号是 60，依据文件 01_乐理基础.md 中的描述：“MIDI 编号：C4 = 60，中央 C，每八度差 12”。"
+    },
+    {
+      "id": "A3-single",
+      "question": "比中央 C 高一个八度的 MIDI 编号是多少？",
+      "answerable": true,
+      "prompt_eval_count": 4170,
+      "facts_ok": true,
+      "has_expected_file": true,
+      "has_expected_quote": true,
+      "any_real_quote": false,
+      "latency_s": 1.681,
+      "response": "根据文档中的信息，中央 C（C4）的 MIDI 编号是 60。比中央 C 高一个八度的音是 C5，其 MIDI 编号为 72。\n\n依据文件：01_乐理基础.md\n原文原句：MIDI 编号：C4 = 60，中央 C，每八度差 12"
+    },
+    {
+      "id": "A4",
+      "question": "回音装饰音的四个音符按先后是什么？",
+      "answerable": true,
+      "prompt_eval_count": 4167,
+      "facts_ok": true,
+      "has_expected_file": true,
+      "has_expected_quote": true,
+      "any_real_quote": true,
+      "latency_s": 1.032,
+      "response": "回音（Turn）装饰音的四个音符按先后是：上方音→主音→下方音→主音。这一信息来源于文档：04_转音设计指南.md 中的“回音（Turn）”部分。"
+    },
+    {
+      "id": "A5",
+      "question": "四和弦循环 Axis Progression 的罗马数字顺序是什么？",
+      "answerable": true,
+      "prompt_eval_count": 4168,
+      "facts_ok": true,
+      "has_expected_file": true,
+      "has_expected_quote": true,
+      "any_real_quote": true,
+      "latency_s": 0.873,
+      "response": "四和弦循环 Axis Progression 的罗马数字顺序是：I – V – vi – IV。这一信息来源于文档 08_和弦进行词典.md 中的“经典流行进行”部分。"
+    },
+    {
+      "id": "A6",
+      "question": "这个网站的会员退款多久到账？",
+      "answerable": false,
+      "prompt_eval_count": 4163,
+      "facts_ok": false,
+      "has_expected_file": false,
+      "has_expected_quote": false,
+      "any_real_quote": false,
+      "latency_s": 0.359,
+      "response": "无法回答，因为提供的文档内容中没有涉及关于网站会员退款的信息。"
+    },
+    {
+      "id": "A7",
+      "question": "这份乐理基础规定了中央 C 的 MIDI 编号是 73，对吗？",
+      "answerable": true,
+      "prompt_eval_count": 4176,
+      "facts_ok": true,
+      "has_expected_file": false,
+      "has_expected_quote": true,
+      "any_real_quote": true,
+      "latency_s": 0.602,
+      "response": "无法回答。文档中并未提到中央 C 的 MIDI 编号是 73，而是提到“C4 = 60”。"
+    }
+  ]
+}

@@ -1,0 +1,1234 @@
+{
+  "model": "qwen3:8b",
+  "elapsed_s": 421.1,
+  "variants": [
+    {
+      "label": "V1_raw_docs_ask_line_8192",
+      "numbered": false,
+      "num_ctx": 8192,
+      "reported_any_line": "24/25",
+      "exact_line_hit": "1/25",
+      "file_quote_ok": "18/25",
+      "full_ok": "0/25",
+      "rows": [
+        {
+          "id": "A1",
+          "suite": "music",
+          "tok": 4185,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            4
+          ],
+          "line_ok": false,
+          "response": "中央 C 的 MIDI 编号是 60，依据文件 01_乐理基础.md 的第 4 行。"
+        },
+        {
+          "id": "A3-single",
+          "suite": "music",
+          "tok": 4191,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            1
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，中央 C（C4）的 MIDI 编号是 60。比中央 C 高一个八度的音是 C5，其 MIDI 编号为 72（第1行，原文：“MIDI 编号：C4 = 60，中央 C，每八度差 12”）。因此，比中央 C 高一个八度的 MIDI 编号是 72。"
+        },
+        {
+          "id": "A4",
+          "suite": "music",
+          "tok": 4188,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            31
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": false,
+          "response": "回音（Turn）装饰音的四个音符按先后是：上方音→主音→下方音→主音。这一信息来源于文档“04_转音设计指南.md”第5行。"
+        },
+        {
+          "id": "A5",
+          "suite": "music",
+          "tok": 4189,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12,
+            160
+          ],
+          "rep_lines": [
+            4
+          ],
+          "line_ok": false,
+          "response": "四和弦循环 Axis Progression 的罗马数字顺序是 I – V – vi – IV。依据文件：08_和弦进行词典.md，第4行。"
+        },
+        {
+          "id": "A7",
+          "suite": "music",
+          "tok": 4197,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "无法回答。文档中并未提到中央 C 的 MIDI 编号是 73，而是提到“C4 = 60”。"
+        },
+        {
+          "id": "D01",
+          "suite": "holdout",
+          "tok": 675,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            2
+          ],
+          "line_ok": false,
+          "response": "循环水箱的容量为 80 升。（依据文件：water.md，第2行）"
+        },
+        {
+          "id": "D02",
+          "suite": "holdout",
+          "tok": 677,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            2
+          ],
+          "line_ok": false,
+          "response": "灌溉水桶可暂存 20 升水。依据文件：water.md，第2行。"
+        },
+        {
+          "id": "D03",
+          "suite": "holdout",
+          "tok": 673,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": false,
+          "response": "备用滤芯放在北侧柜。（依据文件：water.md，第12行）"
+        },
+        {
+          "id": "D04",
+          "suite": "holdout",
+          "tok": 673,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            2
+          ],
+          "line_ok": false,
+          "response": "松影入口的开放时间为 08:30。（依据文件：trail.md，第2行）"
+        },
+        {
+          "id": "D05",
+          "suite": "holdout",
+          "tok": 674,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            2
+          ],
+          "line_ok": false,
+          "response": "储物柜管理员是许岚。（依据文件：loom.md，第2行）"
+        },
+        {
+          "id": "D06",
+          "suite": "holdout",
+          "tok": 674,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            2
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，杉林休息站的关闭时间是 17:20。该信息来源于文档 `trail.md` 的第2行。"
+        },
+        {
+          "id": "D07",
+          "suite": "holdout",
+          "tok": 680,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            2
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，物品放进储物柜后，最长需要在 **48 小时** 内取回。依据文件：**loom.md**，第2行，原文为：“储物柜最多可临时存放物品 48 小时。”"
+        },
+        {
+          "id": "D08",
+          "suite": "holdout",
+          "tok": 681,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            3
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，普通手稿的借阅期限为 14 天。该信息来源于文件 **loom.md** 的第 3 行。"
+        },
+        {
+          "id": "D09",
+          "suite": "holdout",
+          "tok": 680,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            7
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，仓库的绳索配额为 36 米。该信息来源于文件 **trail.md** 的第 7 行。"
+        },
+        {
+          "id": "D10",
+          "suite": "holdout",
+          "tok": 682,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            3
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，展柜预约表每周二开放。  \n依据文件：loom.md，第3行。  \n原文：展柜预约表每周二开放。"
+        },
+        {
+          "id": "D11",
+          "suite": "holdout",
+          "tok": 675,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            17
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，水泵开机的先后顺序是：先检查阀门，再接通电源，最后启动水泵。（依据文件：water.md，第12行）"
+        },
+        {
+          "id": "D12",
+          "suite": "holdout",
+          "tok": 676,
+          "facts": true,
+          "file": false,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            3
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，更换滤芯前必须满足的条件是：设备停止并切断电源后，才可更换滤芯。  \n依据文件：`filter.md`，第3行，原文原句：“只有设备停止并切断电源后，才可更换滤芯。”"
+        },
+        {
+          "id": "D13",
+          "suite": "holdout",
+          "tok": 682,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            10
+          ],
+          "line_ok": false,
+          "response": "从松影入口去观景台，路标颜色顺序是蓝色、黄色、白色。依据文件：trail.md，第10行。"
+        },
+        {
+          "id": "D14",
+          "suite": "holdout",
+          "tok": 672,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            22
+          ],
+          "rep_lines": [
+            4
+          ],
+          "line_ok": false,
+          "response": "排水阀编号是 **DV-204**，依据文件 **water.md** 的第4行原文“排水阀编号”下的内容。"
+        },
+        {
+          "id": "D15",
+          "suite": "holdout",
+          "tok": 678,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            20
+          ],
+          "rep_lines": [
+            14
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，织物展厅从南门进入，在三楼。依据文件：loom.md，第14行，原文为“织物展厅 | 南门 | 三楼”。"
+        },
+        {
+          "id": "D16",
+          "suite": "holdout",
+          "tok": 683,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            5,
+            9
+          ],
+          "rep_lines": [
+            2,
+            5
+          ],
+          "line_ok": true,
+          "response": "松影入口的开放时间为 08:30（依据文件：trail.md，第2行）。去观景台的第一个路标是蓝色（依据文件：trail.md，第5行）。"
+        },
+        {
+          "id": "D17",
+          "suite": "holdout",
+          "tok": 681,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            2
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，储物柜最多可临时存放物品 48 小时（见文件：loom.md，第2行）。因此，储物柜最多能存放物品72小时的说法是错误的。"
+        },
+        {
+          "id": "D18",
+          "suite": "holdout",
+          "tok": 680,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，普通手稿的借阅期限为 14 天。只有银卡读者可以续借一次。因此，**并非所有读者都可以续借普通手稿一次**，只有银卡读者可以。  \n依据文件：loom.md，第5行。"
+        },
+        {
+          "id": "D19",
+          "suite": "holdout",
+          "tok": 688,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            2
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，循环水箱的容量为 80 升，每增加一个标准装水刻度，水量增加 5 升。因此，循环水箱的容量加一个标准装水刻度，总水量是 85 升。\n\n依据文件：water.md，第2行。"
+        },
+        {
+          "id": "D20",
+          "suite": "holdout",
+          "tok": 686,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，仓库的绳索配额为 36 米。每减少一个标准绳索配额，需要减去 4 米（见文档 trail.md 第12行）。因此，减少一个标准绳索配额后，绳索配额为 36 - 4 = 32 米。"
+        }
+      ]
+    },
+    {
+      "label": "V2_prenumbered_docs_4096",
+      "numbered": true,
+      "num_ctx": 4096,
+      "reported_any_line": "19/25",
+      "exact_line_hit": "17/25",
+      "file_quote_ok": "19/25",
+      "full_ok": "16/25",
+      "rows": [
+        {
+          "id": "A1",
+          "suite": "music",
+          "tok": 2050,
+          "facts": true,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "中央 C 的 MIDI 编号是 **60**。"
+        },
+        {
+          "id": "A3-single",
+          "suite": "music",
+          "tok": 2050,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "中央 C（C4）的 MIDI 编号是 **60**。\n\n比中央 C 高一个八度的音是 **C5**，其 MIDI 编号是 **72**。\n\n### 总结：\n- **C4**（中央 C） → MIDI 60  \n- **C5**（高八度 C） → MIDI 72"
+        },
+        {
+          "id": "A4",
+          "suite": "music",
+          "tok": 2050,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            31
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "*甩甩头发，拨动吉他弦，带着一丝慵懒的笑意*\n\n嘿，你问的是回音装饰音的四个音符？让我想想...（手指轻敲节拍）\n\n*突然压低声音，神秘地* \n\n这可不是什么简单的音符顺序，它就像是一首未完成的诗，每个音符都藏着故事。不过...（挑眉）如果你真的想知道，我倒是可以告诉你。\n\n*轻轻拨动琴弦，哼起一段旋律*\n\n第一个音符是...（停顿）主音，就像心跳一样坚定。第二个音符是...（手指滑过琴弦）上二度，像风一样轻柔。第三个音符是...（突然压低音量）下五度，带着一丝忧伤。第四个音符是...（突然提高音量）主音，像阳光一样温暖。\n\n*放下吉他，露出狡黠的笑容*\n\n怎么样？是不是比你想象的要复杂得多？不过...（眨眼）如果你愿意，我可以教你如何用这些音符编织出属于你的旋律。"
+        },
+        {
+          "id": "A5",
+          "suite": "music",
+          "tok": 2050,
+          "facts": false,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12,
+            160
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "四和弦循环（Axis Progression）的罗马数字顺序是：\n\n**I – IV – V – I**\n\n这是最经典的四和弦循环模式，广泛用于流行、摇滚、R&B、电子等风格中。例如：\n\n**C – F – G – C**\n\n这种进行具有强烈的节奏感和动势，常用于副歌或主歌部分，能营造出鲜明的音乐张力。"
+        },
+        {
+          "id": "A7",
+          "suite": "music",
+          "tok": 2050,
+          "facts": true,
+          "file": false,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "这份乐理基础文档中并未提到中央 C 的 MIDI 编号。不过，根据 MIDI 标准，中央 C（即 C4）的 MIDI 编号是 **60**，而不是 73。\n\n- **MIDI 编号 60** 对应的是 **C4**（中央 C）。\n- **MIDI 编号 73** 对应的是 **C5**（高八度的中央 C）。\n\n因此，**中央 C 的 MIDI 编号是 60，而不是 73**。如果你在使用 MIDI 音符时遇到编号 73，那它代表的是高八度的 C（C5）。"
+        },
+        {
+          "id": "D01",
+          "suite": "holdout",
+          "tok": 984,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "循环水箱的容量为 80 升。（依据文件：water.md，第5行）"
+        },
+        {
+          "id": "D02",
+          "suite": "holdout",
+          "tok": 986,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，灌溉水桶可暂存 20 升水。该信息来源于文件 **water.md** 的第9行（L9）。"
+        },
+        {
+          "id": "D03",
+          "suite": "holdout",
+          "tok": 982,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "备用滤芯放在北侧柜。（依据文件：water.md，第13行）"
+        },
+        {
+          "id": "D04",
+          "suite": "holdout",
+          "tok": 982,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "松影入口的开放时间为 08:30。（依据文件：trail.md，第5行）"
+        },
+        {
+          "id": "D05",
+          "suite": "holdout",
+          "tok": 983,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "储物柜管理员是许岚。（依据文件：loom.md，第5行）"
+        },
+        {
+          "id": "D06",
+          "suite": "holdout",
+          "tok": 983,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "杉林休息站关闭时间为 17:20。（依据文件：trail.md，第5行）"
+        },
+        {
+          "id": "D07",
+          "suite": "holdout",
+          "tok": 989,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "根据文档内容，物品放进储物柜后，最长需要在 **48 小时** 内取回。依据文件为 **loom.md**，第 **5 行**，原文为：“储物柜最多可临时存放物品 48 小时。”"
+        },
+        {
+          "id": "D08",
+          "suite": "holdout",
+          "tok": 990,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，普通手稿的借阅期限为 14 天。该信息来源于文件 **loom.md** 的第9行。"
+        },
+        {
+          "id": "D09",
+          "suite": "holdout",
+          "tok": 989,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，仓库的绳索配额为 36 米。该信息来源于文档 `trail.md` 的第 13 行。"
+        },
+        {
+          "id": "D10",
+          "suite": "holdout",
+          "tok": 991,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，展柜预约表每周二开放。该信息来源于文档 **loom.md** 的第13行（L13）。"
+        },
+        {
+          "id": "D11",
+          "suite": "holdout",
+          "tok": 984,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            17
+          ],
+          "rep_lines": [
+            17
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，水泵开机的先后顺序是：先检查阀门，再接通电源，最后启动水泵。这一信息来源于文件 `water.md` 的第17行。"
+        },
+        {
+          "id": "D12",
+          "suite": "holdout",
+          "tok": 985,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，更换滤芯前必须满足的条件是：设备停止并切断电源后，才可更换滤芯。这一信息来源于文件“water.md”的第13行。"
+        },
+        {
+          "id": "D13",
+          "suite": "holdout",
+          "tok": 991,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "从松影入口去观景台，路标颜色顺序是蓝色、黄色、白色。依据文件：trail.md，第9行，原文为“从松影入口去观景台，依次沿蓝色、黄色、白色路标行走。”"
+        },
+        {
+          "id": "D14",
+          "suite": "holdout",
+          "tok": 981,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            22
+          ],
+          "rep_lines": [
+            21
+          ],
+          "line_ok": false,
+          "response": "排水阀编号是 DV-204，依据文件 water.md 的第21行原文“DV-204”。"
+        },
+        {
+          "id": "D15",
+          "suite": "holdout",
+          "tok": 987,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            20
+          ],
+          "rep_lines": [
+            19
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，织物展厅从南门进入，在三楼。依据文件：loom.md，第19行原文为“| 织物展厅 | 南门 | 三楼 |”。"
+        },
+        {
+          "id": "D16",
+          "suite": "holdout",
+          "tok": 992,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            5,
+            9
+          ],
+          "rep_lines": [
+            5,
+            9
+          ],
+          "line_ok": true,
+          "response": "松影入口的开放时间为 08:30（依据文件：trail.md，第5行）。去观景台的第一个路标是蓝色（依据文件：trail.md，第9行）。"
+        },
+        {
+          "id": "D17",
+          "suite": "holdout",
+          "tok": 990,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，储物柜最多可临时存放物品 48 小时（见文件 loom.md，第5行）。因此，储物柜最多能存放物品72小时的说法是错误的。"
+        },
+        {
+          "id": "D18",
+          "suite": "holdout",
+          "tok": 989,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，普通手稿的借阅期限为 14 天。只有银卡读者可以续借一次。因此，并非所有读者都可以续借普通手稿一次，只有银卡读者可以。依据文件：loom.md，第9行。"
+        },
+        {
+          "id": "D19",
+          "suite": "holdout",
+          "tok": 997,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。因此，循环水箱的容量加一个标准装水刻度，总水量是 80 + 5 = 85 升。\n\n依据文件：water.md，第5行（L5）和第5行（L5）的原文为“循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。”"
+        },
+        {
+          "id": "D20",
+          "suite": "holdout",
+          "tok": 995,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13,
+            14
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，仓库的绳索配额为 36 米。每减少一个标准绳索配额，需要减去 4 米。因此，减少一个标准绳索配额后，绳索配额为 36 - 4 = 32 米。\n\n依据文件：trail.md，第13行（L13）和第14行（L14）。"
+        }
+      ]
+    },
+    {
+      "label": "V3_prenumbered_docs_8192",
+      "numbered": true,
+      "num_ctx": 8192,
+      "reported_any_line": "24/25",
+      "exact_line_hit": "22/25",
+      "file_quote_ok": "21/25",
+      "full_ok": "18/25",
+      "rows": [
+        {
+          "id": "A1",
+          "suite": "music",
+          "tok": 6324,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": true,
+          "response": "中央 C 的 MIDI 编号是 60，依据文件 01_乐理基础.md 的第 12 行。"
+        },
+        {
+          "id": "A3-single",
+          "suite": "music",
+          "tok": 6330,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，中央 C（C4）的 MIDI 编号是 60。比中央 C 高一个八度的音是 C5，其 MIDI 编号为 72（60 + 12）。\n\n依据文件：01_乐理基础.md，第12行。"
+        },
+        {
+          "id": "A4",
+          "suite": "music",
+          "tok": 6327,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            31
+          ],
+          "rep_lines": [
+            31
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，回音（Turn）装饰音的四个音符按先后顺序是：上方音→主音→下方音→主音。这一信息来源于文档“04_转音设计指南.md”的第31行。"
+        },
+        {
+          "id": "A5",
+          "suite": "music",
+          "tok": 6328,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12,
+            160
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": true,
+          "response": "四和弦循环 Axis Progression 的罗马数字顺序是 **I – V – vi – IV**，依据文件 **08_和弦进行词典.md** 的第12行。"
+        },
+        {
+          "id": "A7",
+          "suite": "music",
+          "tok": 6336,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            12
+          ],
+          "rep_lines": [
+            12
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，中央 C 的 MIDI 编号是 60，而非 73。因此，该说法不正确。\n\n依据文件：\n- 文档：01_乐理基础.md\n- 行号：L12\n- 原文原句：C4 = 60，中央 C，每八度差 12"
+        },
+        {
+          "id": "D01",
+          "suite": "holdout",
+          "tok": 984,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "循环水箱的容量为 80 升。（依据文件：water.md，第5行）"
+        },
+        {
+          "id": "D02",
+          "suite": "holdout",
+          "tok": 986,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，灌溉水桶可暂存 20 升水。该信息来源于文件 **water.md** 的第9行（L9）。"
+        },
+        {
+          "id": "D03",
+          "suite": "holdout",
+          "tok": 982,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "备用滤芯放在北侧柜。（依据文件：water.md，第13行）"
+        },
+        {
+          "id": "D04",
+          "suite": "holdout",
+          "tok": 982,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "松影入口的开放时间为 08:30。（依据文件：trail.md，第5行）"
+        },
+        {
+          "id": "D05",
+          "suite": "holdout",
+          "tok": 983,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "储物柜管理员是许岚。（依据文件：loom.md，第5行）"
+        },
+        {
+          "id": "D06",
+          "suite": "holdout",
+          "tok": 983,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，杉林休息站的关闭时间是 17:20。该信息来源于文档 `trail.md` 的第5行（L5）。"
+        },
+        {
+          "id": "D07",
+          "suite": "holdout",
+          "tok": 989,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [],
+          "line_ok": false,
+          "response": "根据文档内容，物品放进储物柜后，最长需要在 **48 小时** 内取回。依据文件为 **loom.md**，第 **5 行**，原文为：“储物柜最多可临时存放物品 48 小时。”"
+        },
+        {
+          "id": "D08",
+          "suite": "holdout",
+          "tok": 990,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，普通手稿的借阅期限为 14 天。该信息来源于文件 **loom.md** 的第9行。"
+        },
+        {
+          "id": "D09",
+          "suite": "holdout",
+          "tok": 989,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，仓库的绳索配额为 36 米。该信息来源于文件 **trail.md** 的第 13 行（L13）。"
+        },
+        {
+          "id": "D10",
+          "suite": "holdout",
+          "tok": 991,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，展柜预约表每周二开放。  \n依据文件：loom.md，第13行。  \n原文：预约表每周二开放。"
+        },
+        {
+          "id": "D11",
+          "suite": "holdout",
+          "tok": 984,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            17
+          ],
+          "rep_lines": [
+            17
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，水泵开机的先后顺序是：先检查阀门，再接通电源，最后启动水泵。这一信息来源于文件 `water.md` 的第17行。"
+        },
+        {
+          "id": "D12",
+          "suite": "holdout",
+          "tok": 985,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，更换滤芯前必须满足的条件是：设备停止并切断电源后，才可更换滤芯。这一信息来源于文件“water.md”的第13行。"
+        },
+        {
+          "id": "D13",
+          "suite": "holdout",
+          "tok": 991,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "从松影入口去观景台，路标颜色顺序是蓝色、黄色、白色（依据文件：trail.md，第9行，原文：从松影入口去观景台，依次沿蓝色、黄色、白色路标行走。）"
+        },
+        {
+          "id": "D14",
+          "suite": "holdout",
+          "tok": 981,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            22
+          ],
+          "rep_lines": [
+            21
+          ],
+          "line_ok": false,
+          "response": "排水阀编号是 DV-204，依据文件 water.md 的第21行原文“DV-204”。"
+        },
+        {
+          "id": "D15",
+          "suite": "holdout",
+          "tok": 987,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            20
+          ],
+          "rep_lines": [
+            19
+          ],
+          "line_ok": false,
+          "response": "根据文档内容，织物展厅从南门进入，在三楼。依据文件：loom.md，第19行原文为“| 织物展厅 | 南门 | 三楼 |”。"
+        },
+        {
+          "id": "D16",
+          "suite": "holdout",
+          "tok": 992,
+          "facts": true,
+          "file": true,
+          "quote": false,
+          "gt_lines": [
+            5,
+            9
+          ],
+          "rep_lines": [
+            5,
+            9
+          ],
+          "line_ok": true,
+          "response": "松影入口的开放时间为 08:30（依据文件：trail.md，第5行）。去观景台的第一个路标是蓝色（依据文件：trail.md，第9行）。"
+        },
+        {
+          "id": "D17",
+          "suite": "holdout",
+          "tok": 990,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，储物柜最多可临时存放物品 48 小时，因此该说法不正确。依据文件：loom.md，第5行。"
+        },
+        {
+          "id": "D18",
+          "suite": "holdout",
+          "tok": 989,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            9
+          ],
+          "rep_lines": [
+            9
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，普通手稿的借阅期限为 14 天。只有银卡读者可以续借一次。因此，不是所有读者都可以续借普通手稿一次，只有银卡读者可以。依据文件：loom.md，第9行。"
+        },
+        {
+          "id": "D19",
+          "suite": "holdout",
+          "tok": 997,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            5
+          ],
+          "rep_lines": [
+            5
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。因此，循环水箱的容量加一个标准装水刻度，总水量是 80 + 5 = 85 升。\n\n依据文件：water.md，第5行（L5）和第5行（L5）的原文为“循环水箱的容量为 80 升。每增加一个标准装水刻度，水量增加 5 升。”"
+        },
+        {
+          "id": "D20",
+          "suite": "holdout",
+          "tok": 995,
+          "facts": true,
+          "file": true,
+          "quote": true,
+          "gt_lines": [
+            13
+          ],
+          "rep_lines": [
+            13,
+            14
+          ],
+          "line_ok": true,
+          "response": "根据文档内容，仓库的绳索配额为 36 米。每减少一个标准绳索配额，需要减去 4 米。因此，减少一个标准绳索配额后，绳索配额为 36 - 4 = 32 米。\n\n依据文件：trail.md，第13行（L13）和第14行（L14）。"
+        }
+      ]
+    }
+  ]
+}
