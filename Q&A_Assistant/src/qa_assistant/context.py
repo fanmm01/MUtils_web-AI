@@ -111,6 +111,18 @@ class ContextBuilder:
         binding: InferenceBinding,
         call: PinnedAnswerCall,
     ) -> str:
+        if call.binding != binding:
+            raise ValueError("rewrite context must use the call's immutable binding")
+        if any(
+            not isinstance(turn, PinnedTurn)
+            or turn.terminal.value != "completed"
+            or turn.segment_id != call.context.current_segment_id
+            or turn.resolved_scope != call.resolved_scope
+            or turn.scope_revision != call.request.scope_revision
+            or turn.inference_revision != call.request.inference_revision
+            for turn in turns
+        ):
+            raise ValueError("only completed turns from the pinned scope may enter query rewrite")
         if self._rewriter is None:
             return question
         role_binding = binding.require_role(ModelRole.REWRITER)
@@ -161,6 +173,8 @@ class ContextBuilder:
         counted = await self._token_counter.count(
             call.generation.model_copy(update={"prompt": prompt}), counter_binding
         )
+        if counted < 0:
+            raise ValueError("token counter returned a negative count")
         if counted > token_budget:
             raise ValueError("current question and evidence exceed the generation token budget")
         return prompt

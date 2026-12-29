@@ -492,12 +492,22 @@ class ModelRuntimeService:
                 idempotency_key=idempotency_key or None,
                 dedupe_key=f"{preview.target_id}\x1f{preview.model_ref}",
             ),
-            f"install-{preview.preview_id}",
+            f"install-{preview.preview_id}-{uuid.uuid4().hex[:8]}",
         )
 
     async def get_preview(self, preview_id: str):
         """Read one persisted install preview; the worker compares identities to it."""
         return await self._repository.get_preview(preview_id)
+
+    async def authorize_verify(self, model_id: str, access: AccessScope) -> ModelRef:
+        """Check verification permissions before any idempotency lookup or job enqueue."""
+        if not isinstance(access, AccessScope) or not access.can_manage_models:
+            raise PermissionDenied("verify model")
+        model = await self._repository.get_model(model_id)
+        if self._is_external(model.runtime_target_id):
+            if InferencePolicy.CONFIGURED not in access.allowed_policies:
+                raise PermissionDenied("verify external model")
+        return model
 
     async def verify_model(
         self, model_id: str, roles: list, access: AccessScope
@@ -511,9 +521,7 @@ class ModelRuntimeService:
             RoleBinding,
         )
 
-        if not access.can_manage_models:
-            raise PermissionDenied("verify model")
-        model = await self._repository.get_model(model_id)
+        model = await self.authorize_verify(model_id, access)
 
         identity = ModelIdentity(
             model_id=model.model_id,
@@ -524,8 +532,6 @@ class ModelRuntimeService:
             deployment_revision=model.deployment_revision,
         )
         if self._is_external(model.runtime_target_id):
-            if InferencePolicy.CONFIGURED not in access.allowed_policies:
-                raise PermissionDenied("verify external model")
             return await self._verify_external(identity, roles)
         verified: list = []
         failed: list = []

@@ -165,7 +165,7 @@ async def migrate_container(container: Container) -> list[str]:
 
 
 def close_container(container: Container) -> None:
-    """Release resources synchronously (the API shutdown path)."""
+    """Release resources synchronously (CLI/worker shutdown path)."""
     if container.store is not None and container.store.opened:
         import asyncio
 
@@ -178,11 +178,19 @@ def close_container(container: Container) -> None:
     container._closed = True
 
 
+async def close_container_async(container: Container) -> None:
+    """Release resources asynchronously inside an active event loop."""
+    if container.store is not None and container.store.opened:
+        await container.store.close()
+    container._closed = True
+
+
 __all__ = [
     "ChunkProfile",
     "Container",
     "build_container",
     "close_container",
+    "close_container_async",
     "migrate_container",
     "open_container",
 ]

@@ -57,8 +57,8 @@
   width: 380px;
   max-width: calc(100vw - 40px);
   height: 560px;
-  max-height: calc(100dvh - 120px);
-  min-height: 280px;
+  max-height: calc(100dvh - 108px);
+  min-height: min(280px, calc(100dvh - 108px));
   border: 1px solid var(--qa-border);
   border-radius: 12px;
   background: var(--qa-surface);
@@ -321,13 +321,15 @@
 
 .qa-composer {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 10px 12px;
   border-top: 1px solid var(--qa-border);
 }
 
 .qa-input {
-  flex: 1;
+  flex: 1 1 140px;
+  min-width: 0;
   min-height: 40px;
   max-height: 120px;
   padding: 8px;
@@ -427,6 +429,28 @@
 
 .qa-hover-preview[hidden] {
   display: none;
+}
+
+.qa-hover-preview-header {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+
+.qa-hover-preview-close {
+  border: none;
+  background: transparent;
+  color: var(--qa-muted);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.qa-hover-preview-close:focus-visible {
+  outline: 3px solid #f5a623;
+  outline-offset: 2px;
 }
 
 .qa-hover-preview-lines {

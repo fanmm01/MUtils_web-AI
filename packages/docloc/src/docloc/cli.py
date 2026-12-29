@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 
+from docloc import __version__
 from docloc.chunking import Chunker
 from docloc.errors import ParseError
 from docloc.models import ChunkOptions
@@ -20,6 +21,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="docloc",
         description="Parse and chunk documents while preserving original source locators.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -174,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     except ParseError as exc:
         _write_line(f"{exc.code.value}: {exc.message}", error=True)
         return 2
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, OSError) as exc:
         _write_line(str(exc), error=True)
         return 2
 

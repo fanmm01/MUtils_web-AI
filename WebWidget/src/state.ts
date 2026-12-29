@@ -84,6 +84,7 @@ export interface StructuredLocator {
   start_line?: number | null;
   end_line?: number | null;
   paragraph?: number | null;
+  table?: number | null;
   sheet?: string | null;
   cell_range?: string | null;
 }
@@ -141,9 +142,9 @@ export type WidgetEvent =
   | { type: "catalog/loading" }
   | { type: "catalog/loaded"; items: CatalogItem[] }
   | { type: "catalog/failed"; error: ErrorView }
-  | { type: "selection/set"; selection: RetrievalSelection; scopeRevision?: number }
+  | { type: "selection/set"; selection: RetrievalSelection; scopeRevision?: number; preserveError?: boolean }
   | { type: "selection/incomplete"; info?: string }
-  | { type: "inference/set"; inference: InferenceSelection; inferenceRevision: number }
+  | { type: "inference/set"; inference: InferenceSelection; inferenceRevision: number; preserveError?: boolean }
   | { type: "inference/select"; inference: InferenceSelection }
   | { type: "request/failed"; error: ErrorView }
   /** A failure that must survive the next submit (e.g. the profile list). */
@@ -151,7 +152,13 @@ export type WidgetEvent =
   /** A submit was refused because a pending scope/model update failed; nothing was sent. */
   | { type: "send/blocked"; error: ErrorView }
   | { type: "submit/start"; question: string }
-  | { type: "session/created"; sessionId: string; scopeRevision: number }
+  | {
+      type: "session/created";
+      sessionId: string;
+      scopeRevision: number;
+      inference?: InferenceSelection | null;
+      inferenceRevision?: number | null;
+    }
   | { type: "submit/session"; sessionId: string }
   | { type: "submit/accepted"; answerId: string }
   | { type: "stream/event"; event: AnswerEventV2 }
@@ -168,6 +175,15 @@ export type WidgetEvent =
   | { type: "history/loaded"; turns: HistoryTurn[] }
   | { type: "submit/failed"; error: ErrorView };
 
+function cloneSelection(selection: RetrievalSelection): RetrievalSelection {
+  if (selection.mode === "explicit") {
+    return { mode: "explicit", targets: selection.targets.map((target) => ({ ...target })) };
+  }
+  const copy: RetrievalSelection = { ...selection };
+  if (selection.candidate_kb_ids) copy.candidate_kb_ids = [...selection.candidate_kb_ids];
+  return copy;
+}
+
 export function createState(options: {
   initialSelection?: RetrievalSelection | null;
   initialInference?: InferenceSelection | null;
@@ -176,7 +192,7 @@ export function createState(options: {
     open: false,
     destroyed: false,
     catalog: { status: "idle" },
-    selection: options.initialSelection ?? { mode: "auto" },
+    selection: options.initialSelection ? cloneSelection(options.initialSelection) : { mode: "auto" },
     sessionId: null,
     scopeRevision: null,
     inference: options.initialInference ? { ...options.initialInference } : null,
@@ -208,10 +224,12 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
     case "selection/set":
       return {
         ...state,
-        selection: event.selection,
+        selection: cloneSelection(event.selection),
         scopeRevision: event.scopeRevision ?? state.scopeRevision,
-        error: null,
-        info: state.sessionId ? "已更新会话默认范围，下一轮生效。" : null,
+        error: event.preserveError ? state.error : null,
+        info: event.preserveError
+          ? state.info
+          : (state.sessionId ? "已更新会话默认范围，下一轮生效。" : null),
       };
     case "selection/incomplete":
       return { ...state, info: event.info ?? "请先选择知识库；在选定前，下一次提问仍使用上方显示的范围。" };
@@ -221,10 +239,10 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
     case "inference/set":
       return {
         ...state,
-        inference: event.inference,
+        inference: event.inference ? { ...event.inference } : null,
         inferenceRevision: event.inferenceRevision,
-        error: null,
-        info: "已更新会话推理配置，下一轮生效。",
+        error: event.preserveError ? state.error : null,
+        info: event.preserveError ? state.info : "已更新会话推理配置，下一轮生效。",
       };
     case "request/failed":
       return { ...state, info: null, error: event.error };
@@ -270,11 +288,15 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
         ...state,
         sessionId: event.sessionId,
         scopeRevision: event.scopeRevision,
+        inference: event.inference !== undefined
+          ? (event.inference ? { ...event.inference } : null)
+          : state.inference,
         // Do not assume the server's inference revision is 1: the session
         // response may carry a different value, and a guessed revision makes the
-        // first inference change fail its CAS. Keep null so the controller reads
-        // the real revision before patching.
-        inferenceRevision: state.inferenceRevision,
+        // first inference change fail its CAS. Adopt it only when reported.
+        inferenceRevision: event.inferenceRevision !== undefined
+          ? event.inferenceRevision
+          : state.inferenceRevision,
       };
     case "submit/accepted":
       return { ...state, answer: state.answer ? { ...state.answer, answerId: event.answerId } : null };
@@ -361,12 +383,15 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
           : null,
       }));
     case "history/loaded": {
-      // Merge, never replace: a history response can arrive after a turn this
-      // widget already completed, and dropping local turns would erase it.
-      const byId = new Map(state.history.map((answer) => [answer.answerId, answer]));
+      // Merge, never replace: preserve server turn order first (enriching
+      // locally completed turns in place), then append local-only turns.
+      const localById = new Map(state.history.map((answer) => [answer.answerId, answer]));
+      const merged: AnswerState[] = [];
+      const included = new Set<string>();
       for (const turn of event.turns) {
-        if (turn.answer_id === state.answer?.answerId) continue;
-        const prior = byId.get(turn.answer_id);
+        if (turn.answer_id === state.answer?.answerId || included.has(turn.answer_id)) continue;
+        included.add(turn.answer_id);
+        const prior = localById.get(turn.answer_id);
         if (prior) {
           // A late history response can be older than a locally finished turn.
           // Enrich missing display fields without replacing newer verified data.
@@ -377,13 +402,17 @@ export function reduce(state: WidgetState, event: WidgetEvent): WidgetState {
             ...(!prior.coverageNote && turn.coverage_note ? { coverage_note: turn.coverage_note } : {}),
             ...(!prior.traceId && turn.trace_id ? { trace_id: turn.trace_id } : {}),
           });
-          byId.set(turn.answer_id, enriched);
+          merged.push(enriched);
           continue;
         }
-        byId.set(turn.answer_id, fromHistory(turn, state.sessionId ?? ""));
+        merged.push(fromHistory(turn, state.sessionId ?? ""));
       }
-      const history = [...byId.values()].filter((answer) => answer.answerId !== state.answer?.answerId);
-      return { ...state, history };
+      for (const local of state.history) {
+        if (local.answerId === state.answer?.answerId || included.has(local.answerId)) continue;
+        included.add(local.answerId);
+        merged.push(local);
+      }
+      return { ...state, history: merged };
     }
     case "submit/failed":
       return {
@@ -402,39 +431,80 @@ function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState
   const previous = state.history.find((answer) => answer.answerId === event.answer_id);
   if (!current && !previous) return state;
   const base = current?.answerId === event.answer_id ? current : previous;
-  if (!base) return state;
-  // A terminal snapshot is authoritative; a replayed prefix cannot append to it.
-  if (event.event === "answer.delta" && base.status !== "pending") return state;
+  if (!base || base.status !== "pending") return state;
+  const data = (event.data && typeof event.data === "object"
+    ? event.data
+    : {}) as Record<string, unknown>;
   let next: AnswerState = { ...base, answerId: event.answer_id, sessionId: event.session_id };
   switch (event.event) {
-    case "retrieval.completed":
+    case "retrieval.completed": {
       // Candidates are already verified server originals. Retain them before
       // generation so a legacy cancellation without a final snapshot has them.
-      // A replayed retrieval must never revert a final answer's selected flags.
-      if (base.status !== "pending" || !event.data.source_evidence?.length) return state;
-      next = applySnapshot(next, { source_evidence: event.data.source_evidence });
+      const sourceEvidence = Array.isArray(data.source_evidence)
+        ? (data.source_evidence as SourceEvidence[])
+        : null;
+      if (!sourceEvidence?.length) return state;
+      next = applySnapshot(next, { source_evidence: sourceEvidence });
       break;
+    }
     case "citation.ready": {
-      const citation = event.data.citation;
+      const citation = data.citation as Parameters<typeof toCitation>[0] | undefined;
+      if (!citation || typeof citation !== "object" || typeof citation.citation_id !== "string") {
+        return state;
+      }
       if (!base.citations.some((item) => item.citation_id === citation.citation_id)) {
         next.citations = [...base.citations, toCitation(citation)];
       }
       break;
     }
-    case "selection.resolved":
-      next.scope = (event.data.resolved_scope?.targets ?? event.data.result.targets ?? [])
+    case "selection.resolved": {
+      const resolvedScope = data.resolved_scope as { targets?: unknown } | undefined;
+      const result = data.result as { targets?: unknown } | undefined;
+      const rawTargets = Array.isArray(resolvedScope?.targets)
+        ? resolvedScope.targets
+        : Array.isArray(result?.targets)
+          ? result.targets
+          : null;
+      if (!rawTargets) return state;
+      next.scope = rawTargets
+        .filter((target): target is { kb_id: string; version_id: string } =>
+          Boolean(
+            target
+            && typeof target === "object"
+            && typeof (target as { kb_id?: unknown }).kb_id === "string"
+            && typeof (target as { version_id?: unknown }).version_id === "string",
+          ))
         .map(({ kb_id, version_id }) => ({ kb_id, version_id }));
       break;
+    }
     case "inference.bound": {
-      const binding = event.data.binding;
+      const binding = data.binding as {
+        profile_revision?: unknown;
+        roles?: unknown;
+      } | undefined;
+      if (!binding || typeof binding !== "object") return state;
+      const rawRoles = Array.isArray(binding.roles) ? binding.roles : [];
       next.inference = {
-        profileRevision: binding.profile_revision ?? null,
-        roles: (binding.roles ?? []).map((role) => `${role.role}: ${role.identity.exact_tag}`),
+        profileRevision: typeof binding.profile_revision === "string" ? binding.profile_revision : null,
+        roles: rawRoles
+          .filter((role): role is { role: string; identity: { exact_tag: string } } =>
+            Boolean(
+              role
+              && typeof role === "object"
+              && typeof (role as { role?: unknown }).role === "string"
+              && typeof (role as { identity?: { exact_tag?: unknown } }).identity?.exact_tag === "string",
+            ))
+          .map((role) => `${role.role}: ${role.identity.exact_tag}`),
       };
       break;
     }
     case "answer.delta": {
-      const { text, sentence_id: sentenceId, point_id: pointId, citation_ids: citationIds } = event.data;
+      const text = typeof data.text === "string" ? data.text : "";
+      const sentenceId = typeof data.sentence_id === "string" ? data.sentence_id : undefined;
+      const pointId = typeof data.point_id === "string" ? data.point_id : undefined;
+      const citationIds = Array.isArray(data.citation_ids)
+        ? data.citation_ids.filter((id): id is string => typeof id === "string")
+        : undefined;
       if (!text || base.seenEventSeqs?.includes(event.seq)
         || (sentenceId && base.seenSentenceIds?.includes(sentenceId))) return state;
       next.seenEventSeqs = [...(base.seenEventSeqs ?? []), event.seq];
@@ -455,27 +525,36 @@ function applyAnswerEvent(state: WidgetState, event: AnswerEventV2): WidgetState
       }
       break;
     }
-    case "answer.completed":
-      next = event.data.answer ? applySnapshot(next, event.data.answer) : next;
+    case "answer.completed": {
+      const snapshot = data.answer && typeof data.answer === "object" ? (data.answer as Partial<Answer>) : null;
+      next = snapshot ? applySnapshot(next, snapshot) : next;
       next.status = "completed";
       break;
+    }
     case "answer.refused":
       next.status = "refused";
-      next.refusalReason = event.data.reason;
+      next.refusalReason = typeof data.reason === "string" ? data.reason : null;
+      next.sentences = [];
+      next.points = [];
+      next.coverageNote = "";
       next.sources = [];
       next.citations = [];
       break;
-    case "answer.failed":
-      if (event.data.answer) next = applySnapshot(next, event.data.answer);
+    case "answer.failed": {
+      const snapshot = data.answer && typeof data.answer === "object" ? (data.answer as Partial<Answer>) : null;
+      if (snapshot) next = applySnapshot(next, snapshot);
       next.status = "failed";
-      next.errorCode = event.data.answer?.error_code ?? event.data.reason;
-      next.incomplete = event.data.incomplete ?? next.incomplete;
+      next.errorCode = snapshot?.error_code ?? (typeof data.reason === "string" ? data.reason : next.errorCode);
+      next.incomplete = typeof data.incomplete === "boolean" ? data.incomplete : next.incomplete;
       break;
-    case "answer.cancelled":
-      if (event.data.answer) next = applySnapshot(next, event.data.answer);
+    }
+    case "answer.cancelled": {
+      const snapshot = data.answer && typeof data.answer === "object" ? (data.answer as Partial<Answer>) : null;
+      if (snapshot) next = applySnapshot(next, snapshot);
       next.status = "cancelled";
-      next.incomplete = event.data.incomplete ?? next.incomplete;
+      next.incomplete = typeof data.incomplete === "boolean" ? data.incomplete : next.incomplete;
       break;
+    }
     default:
       break;
   }
@@ -522,7 +601,31 @@ function fromHistory(turn: HistoryTurn, sessionId: string): AnswerState {
 
 /** One mapper for GET, terminal SSE snapshots and durable history display. */
 function applySnapshot(base: AnswerState, snapshot: Partial<Answer>): AnswerState {
+  const status = snapshot.status ?? base.status;
   const mode = snapshot.answer_mode ?? base.answerMode ?? null;
+  if (status === "refused") {
+    return {
+      ...base,
+      status: "refused",
+      sentences: [],
+      citations: [],
+      points: [],
+      sources: [],
+      answerMode: mode,
+      coverageNote: "",
+      traceId: snapshot.trace_id ?? base.traceId ?? null,
+      incomplete: snapshot.incomplete ?? base.incomplete,
+      scope: snapshot.resolved_scope
+        ? (snapshot.resolved_scope.targets ?? []).map(({ kb_id, version_id }) => ({ kb_id, version_id }))
+        : base.scope,
+      inference: snapshot.binding ? {
+        profileRevision: snapshot.binding.profile_revision ?? null,
+        roles: (snapshot.binding.roles ?? []).map((role) => `${role.role}: ${role.identity.exact_tag}`),
+      } : base.inference,
+      refusalReason: snapshot.refusal_reason ?? base.refusalReason,
+      errorCode: snapshot.error_code ?? base.errorCode,
+    };
+  }
   const sources = snapshot.source_evidence === undefined
     ? base.sources ?? []
     : [...new Map(snapshot.source_evidence.map((source) => [source.evidence_id, source])).values()]
@@ -605,16 +708,7 @@ function toCitation(citation: {
   revision_id: string;
   revision_digest: string;
   content_hash: string;
-  locator?: {
-    kind: string;
-    page?: number | null;
-    heading?: string | null;
-    start_line?: number | null;
-    end_line?: number | null;
-    paragraph?: number | null;
-    sheet?: string | null;
-    cell_range?: string | null;
-  } | null;
+  locator?: StructuredLocator | null;
 }): AnswerCitation {
   const locator = citation.locator ?? null;
   return {
@@ -643,16 +737,9 @@ function updateAnswer(
   return { ...state, history: state.history.map((answer) => answer.answerId === answerId ? update(answer) : answer) };
 }
 
-function describeLocator(locator: {
-  kind: string;
-  page?: number | null;
-  heading?: string | null;
-  start_line?: number | null;
-  end_line?: number | null;
-  paragraph?: number | null;
-  sheet?: string | null;
-  cell_range?: string | null;
-}): string {
+export function describeLocator(locator: StructuredLocator): string {
+  const heading = locator.heading?.trim() || null;
+  const tableHeading = heading && /^table\s+\d+$/i.test(heading) ? null : heading;
   switch (locator.kind) {
     case "pdf_page":
       return locator.page ? `第 ${locator.page} 页` : "PDF 页";
@@ -662,15 +749,57 @@ function describeLocator(locator: {
         ? `第 ${locator.start_line}${locator.end_line && locator.end_line !== locator.start_line ? `–${locator.end_line}` : ""} 行`
         : "行定位";
     case "word_paragraph":
-      return locator.paragraph ? `第 ${locator.paragraph} 段` : (locator.heading ?? "Word 段落");
-    case "word_table":
-      return locator.heading ?? "Word 表格";
+      return locator.paragraph != null ? `第 ${locator.paragraph + 1} 段` : (heading ?? "Word 段落");
+    case "word_table": {
+      const tableIdx = locator.table ?? locator.paragraph;
+      if (tableIdx != null) {
+        return tableHeading ? `${tableHeading} · 表格 ${tableIdx + 1}` : `Word 表格 ${tableIdx + 1}`;
+      }
+      return tableHeading ?? "Word 表格";
+    }
     case "excel_range":
-      return [locator.sheet, locator.cell_range].filter(Boolean).join(" · ") || "Excel 区域";
+      return [locator.sheet?.trim(), locator.cell_range?.trim()].filter(Boolean).join(" · ") || "Excel 区域";
+    case "slide_page":
+      return locator.page ? `第 ${locator.page} 页幻灯片` : (heading ?? "幻灯片");
+    case "slide_table":
+      return [
+        locator.page ? `第 ${locator.page} 页幻灯片` : null,
+        locator.table != null ? `表格 ${locator.table + 1}` : null,
+        tableHeading,
+      ].filter(Boolean).join(" · ") || "幻灯片表格";
+    case "html_block":
+      return heading ?? (locator.paragraph != null ? `HTML 第 ${locator.paragraph + 1} 段` : "HTML 正文");
+    case "html_table":
+      if (locator.table != null) {
+        return tableHeading ? `${tableHeading} · 表格 ${locator.table + 1}` : `HTML 表格 ${locator.table + 1}`;
+      }
+      return tableHeading ?? "HTML 表格";
+    case "epub_section":
+      return [
+        locator.page ? `第 ${locator.page} 章` : null,
+        heading ?? (locator.paragraph != null ? `第 ${locator.paragraph + 1} 段` : null),
+      ].filter(Boolean).join(" · ") || "电子书章节";
+    case "epub_table":
+      return [
+        locator.page ? `第 ${locator.page} 章` : null,
+        locator.table != null ? `表格 ${locator.table + 1}` : null,
+        tableHeading,
+      ].filter(Boolean).join(" · ") || "电子书表格";
+    case "help_topic":
+      return [
+        locator.page ? `帮助主题 ${locator.page}` : null,
+        heading ?? (locator.paragraph != null ? `第 ${locator.paragraph + 1} 段` : null),
+      ].filter(Boolean).join(" · ") || "帮助主题";
+    case "help_table":
+      return [
+        locator.page ? `帮助主题 ${locator.page}` : null,
+        locator.table != null ? `表格 ${locator.table + 1}` : null,
+        tableHeading,
+      ].filter(Boolean).join(" · ") || "帮助表格";
     case "qa_fields":
       return "问答条目";
     default:
-      return locator.heading ?? "原文位置";
+      return heading ?? "原文位置";
   }
 }
 

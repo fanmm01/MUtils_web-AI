@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from qa_contracts.errors import STATUS_BY_CODE, APIErrorResponse, FeatureNotImplemented
 
 from . import __version__
-from .container import build_container, close_container
+from .container import build_container, close_container_async
 from .http_errors import REQUEST_ID_HEADER, install_handlers
 from .routes import (
     answers,
@@ -75,7 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         close_runtime = getattr(container.model_runtime, "close", None)
         if close_runtime is not None:
             await close_runtime()
-        close_container(container)
+        await close_container_async(container)
 
     app = FastAPI(
         title="Q&A Assistant API",

@@ -422,9 +422,8 @@ class HybridRetriever:
             raise ModelCapabilityMissing(ModelRole.RERANKER.value)
         role_binding = binding.require_role(ModelRole.RERANKER)
         ranked = await self._reranker.rank(query, list(hits), role_binding)
-        if len(ranked) != len(hits):
-            raise ValueError("reranker must return every candidate exactly once")
-        scores = [float(hit.score) for hit in ranked]
+        validated = _validated_rerank(list(hits), ranked, source="semantic_relevance")
+        scores = [float(hit.score) for hit in validated]
         if any(score < 0 for score in scores):
             raise ValueError("reranker returned a negative relevance score")
         return max(scores)
@@ -563,7 +562,18 @@ class FederatedRetriever:
         if failures:
             raise failures[0]
         per_kb = dict(outcomes)
-        if (
+        if mode == "vector":
+            fingerprints = {
+                search_scope.embedding_fingerprint.fingerprint()
+                for search_scope in search_scopes
+                if search_scope.embedding_fingerprint is not None
+            }
+            same_profile = len(fingerprints) == 1 and all(
+                search_scope.embedding_fingerprint is not None
+                for search_scope in search_scopes
+            )
+            all_candidates = self._merge_vector(per_kb, same_profile=same_profile)
+        elif (
             len(search_scopes) == 1
             and search_scopes[0].keyword_profile == CONTEXTUAL_KEYWORD_PROFILE
         ):
@@ -580,11 +590,12 @@ class FederatedRetriever:
             ):
                 raise ModelCapabilityMissing(ModelRole.RERANKER.value)
             role_binding = binding.require_role(ModelRole.RERANKER)
-            ranked = await self._reranker.rank(query, all_candidates, role_binding)
-            all_candidates = _validated_rerank(
-                all_candidates, ranked, source="federated",
-                preserve_ties=self.retrieval_fetch_k is not None,
-            )
+            if all_candidates:
+                ranked = await self._reranker.rank(query, all_candidates, role_binding)
+                all_candidates = _validated_rerank(
+                    all_candidates, ranked, source="federated",
+                    preserve_ties=self.retrieval_fetch_k is not None,
+                )
         elif mode == "auto" and self._reranker is not None and all_candidates and any(
             item.role == ModelRole.RERANKER for item in binding.roles
         ):
@@ -690,7 +701,11 @@ class FederatedRetriever:
     ) -> list[Hit]:
         if k < 1:
             raise ValueError("top_k must be positive")
-        candidates = self._merge_all(query, per_kb)
+        if self._retrieval_mode == "vector":
+            same_profile = self._shared_vector_profile(per_kb, binding)
+            candidates = self._merge_vector(per_kb, same_profile=same_profile)
+        else:
+            candidates = self._merge_all(query, per_kb)
         # Follow the deployment's arm: only ``fusion_rerank`` reranks the merged
         # pool, and it must actually do so rather than degrade.
         if self._retrieval_mode == "fusion_rerank":
@@ -698,13 +713,13 @@ class FederatedRetriever:
                 role.role == ModelRole.RERANKER for role in binding.roles
             ):
                 raise ModelCapabilityMissing(ModelRole.RERANKER.value)
-            ranked = await self._reranker.rank(
-                query, candidates, binding.require_role(ModelRole.RERANKER)
-            )
-            candidates = _validated_rerank(
-                candidates, ranked, source="federated",
-                preserve_ties=self.retrieval_fetch_k is not None,
-            )
+            role_binding = binding.require_role(ModelRole.RERANKER)
+            if candidates:
+                ranked = await self._reranker.rank(query, candidates, role_binding)
+                candidates = _validated_rerank(
+                    candidates, ranked, source="federated",
+                    preserve_ties=self.retrieval_fetch_k is not None,
+                )
         elif (
             self._retrieval_mode == "auto"
             and self._reranker is not None
@@ -720,9 +735,55 @@ class FederatedRetriever:
             )
         return candidates[:k]
 
+    @staticmethod
+    def _shared_vector_profile(
+        per_kb: dict[str, list[Hit]], binding: InferenceBinding
+    ) -> bool:
+        non_empty = [hits for hits in per_kb.values() if hits]
+        if len(non_empty) <= 1:
+            return True
+        by_target = {
+            (candidate.kb_id, candidate.version_id): candidate.fingerprint
+            for candidate in binding.candidate_embedders
+        }
+        fingerprints: set[str] = set()
+        for hits in non_empty:
+            for hit in hits:
+                fingerprint = by_target.get((hit.kb_id, hit.version_id))
+                if fingerprint is None:
+                    return False
+                fingerprints.add(fingerprint)
+        return len(fingerprints) == 1
+
+    def _merge_vector(
+        self, per_kb: dict[str, list[Hit]], *, same_profile: bool
+    ) -> list[Hit]:
+        if any(hit.kb_id != kb_id for kb_id, hits in per_kb.items() for hit in hits):
+            raise ValueError("retriever returned a different knowledge base")
+        ranked: list[tuple[float, int, int, Hit]] = []
+        for kb_position, (_kb_id, hits) in enumerate(per_kb.items()):
+            for position, hit in enumerate(hits):
+                rank = hit.channel_ranks.get("dense")
+                if type(rank) is not int or rank <= 0:
+                    rank = position + 1
+                if same_profile:
+                    dense_score = float(hit.channel_scores.get("dense", hit.score))
+                    if not math.isfinite(dense_score):
+                        raise ValueError("vector retriever returned a non-finite score")
+                    score = dense_score
+                else:
+                    score = 1.0 / (_RRF_K + rank)
+                ranked.append(
+                    (score, rank, kb_position, hit.model_copy(update={"score": score}))
+                )
+        ranked.sort(key=lambda row: (-row[0], row[1], row[2], row[3].chunk_id))
+        return self.deduplicate_preserving_sources([row[3] for row in ranked])
+
     def _merge_all(self, query: str, per_kb: dict[str, list[Hit]]) -> list[Hit]:
         if any(hit.kb_id != kb_id for kb_id, hits in per_kb.items() for hit in hits):
             raise ValueError("retriever returned a different knowledge base")
+        if self._retrieval_mode == "vector":
+            return self._merge_vector(per_kb, same_profile=len(per_kb) <= 1)
         if self.retrieval_fetch_k is not None:
             return self._merge_expanded(query, per_kb)
         terms = _merge_terms(query)

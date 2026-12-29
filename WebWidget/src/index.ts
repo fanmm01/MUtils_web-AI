@@ -8,6 +8,7 @@ import { createClient, type Client, type InferenceSelection, type RetrievalSelec
 import { WidgetController } from "./controller.js";
 import { createPreviewController } from "./preview.js";
 import type { PreviewController, PreviewData } from "./preview.js";
+import { describeLocator, type StructuredLocator } from "./state.js";
 import type { WidgetPosition } from "./view.js";
 
 export interface WidgetOptions {
@@ -42,8 +43,8 @@ export interface WidgetHandle {
 export type { WidgetPosition };
 
 /** Shared by the embedded widget and the admin document list. */
-export { createPreviewController };
-export type { PreviewController, PreviewData };
+export { createPreviewController, describeLocator };
+export type { PreviewController, PreviewData, StructuredLocator };
 
 export function mount(options: WidgetOptions): WidgetHandle {
   const client = options.client ?? defaultClient(options);

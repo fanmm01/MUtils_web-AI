@@ -1779,6 +1779,19 @@
             ],
             "default": null,
             "title": "Start Line"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Table"
           }
         },
         "required": [
@@ -1796,6 +1809,13 @@
           "excel_range",
           "pdf_page",
           "slide_page",
+          "slide_table",
+          "html_block",
+          "html_table",
+          "epub_section",
+          "epub_table",
+          "help_topic",
+          "help_table",
           "qa_fields"
         ],
         "title": "LocatorKind",

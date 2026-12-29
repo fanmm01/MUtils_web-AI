@@ -7,6 +7,7 @@ split across chunks. Decode incrementally and only emit on a blank line.
 from __future__ import annotations
 
 import codecs
+import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
@@ -22,8 +23,6 @@ class SSEEvent:
     fields_extra: dict[str, str] = field(default_factory=dict)
 
     def json(self) -> dict[str, object]:
-        import json
-
         return json.loads(self.data) if self.data else {}
 
 
@@ -84,13 +83,26 @@ def decode_sse(byte_chunks: Iterable[bytes]) -> Iterator[SSEEvent]:
                     retry = int(value)
                 except ValueError:
                     retry = None
-    buffer += decoder.decode(b"", final=True)
+    try:
+        buffer += decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return
     if buffer:
-        line = buffer
+        line = buffer.rstrip("\r")
         if line and not line.startswith(":"):
             name, _, value = line.partition(":")
             if name == "data":
                 data_lines.append(value[1:] if value.startswith(" ") else value)
+            else:
+                return
+    if not data_lines:
+        return
+    try:
+        parsed = json.loads("\n".join(data_lines))
+    except ValueError:
+        return
+    if not isinstance(parsed, dict):
+        return
     event = emit()
     if event is not None:
         yield event

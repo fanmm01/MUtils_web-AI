@@ -15,12 +15,31 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from docloc.models import (
+    TABLE_LOCATOR_KINDS,
+)
+from docloc.models import (
+    Chunk as DoclocChunk,
+)
+from docloc.models import (
+    Locator as DoclocLocator,
+)
+from docloc.models import (
+    LocatorKind as DoclocLocatorKind,
+)
+from docloc.preview import (
+    ReadingProjection as DoclocReadingProjection,
+)
+from docloc.preview import (
+    locate_chunk_in_projection,
+    normalize_text,
+)
 from qa_contracts.answers import (
     CitationReadingContext,
     ReadingContextLine,
     ReadingContextWindow,
 )
-from qa_contracts.knowledge import Chunk, ContentKind, Revision
+from qa_contracts.knowledge import Chunk, ContentKind, LocatorKind, Revision
 
 PROJECTION_VERSION = "reading-v1"
 DEFAULT_BEFORE = 4
@@ -29,7 +48,10 @@ MAX_CONTEXT_LINES = 80
 MAX_CONTEXT_BYTES = 32 * 1024
 PREVIEW_LINES = 12
 
-_MARKDOWN_SUFFIXES = (".md", ".markdown", ".mdown", ".mkd")
+_MARKDOWN_SUFFIXES = (".md", ".markdown")
+_TABLE_LOCATOR_KINDS: frozenset[LocatorKind] = frozenset(
+    LocatorKind(kind.value) for kind in TABLE_LOCATOR_KINDS
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,18 +70,29 @@ class ReadingProjection:
     lines: list[str]
     basis: str
     locations: dict[str, ChunkLocation] = field(default_factory=dict)
+    docloc_projection: DoclocReadingProjection | None = None
+    _chunks_by_id: dict[str, Chunk] = field(default_factory=dict, repr=False)
 
     @property
     def total_lines(self) -> int:
         return len(self.lines)
 
     def located(self, chunk_id: str) -> ChunkLocation:
-        return self.locations.get(chunk_id, ChunkLocation())
-
-
-def normalize_text(text: str) -> str:
-    """One newline convention; no other content change."""
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+        cached = self.locations.get(chunk_id)
+        if cached is not None:
+            return cached
+        chunk = self._chunks_by_id.get(chunk_id)
+        if chunk is None or not self.text.strip():
+            return ChunkLocation()
+        location = locate_chunk(
+            chunk,
+            self.lines,
+            docloc_projection=self.docloc_projection,
+            reading_format=self.reading_format,
+            basis=self.basis,
+        )
+        self.locations[chunk_id] = location
+        return location
 
 
 def projection_format(revision: Revision, *, fallback: str = "") -> str:
@@ -74,7 +107,11 @@ def projection_format(revision: Revision, *, fallback: str = "") -> str:
 
 
 def build_projection(
-    revision: Revision, chunks: list[Chunk], *, reading_format: str = ""
+    revision: Revision,
+    chunks: list[Chunk],
+    *,
+    reading_format: str = "",
+    docloc_projection: DoclocReadingProjection | None = None,
 ) -> ReadingProjection:
     text = normalize_text(revision.normalized_text)
     fmt = projection_format(revision, fallback=reading_format)
@@ -83,13 +120,15 @@ def build_projection(
         reading_format=fmt,
         lines=text.split("\n") if text else [],
         basis="fixed-revision-normalized-text",
+        docloc_projection=docloc_projection,
     )
     if not text.strip():
         return projection
-    for chunk in chunks:
-        if chunk.revision_id != revision.revision_id:
-            continue
-        projection.locations[chunk.chunk_id] = locate_chunk(chunk, projection.lines)
+    projection._chunks_by_id = {
+        chunk.chunk_id: chunk
+        for chunk in chunks
+        if chunk.revision_id == revision.revision_id
+    }
     return projection
 
 
@@ -115,14 +154,105 @@ def build_projection_from_text(
     )
     if not normalized.strip():
         return build_projection(revision, chunks)
-    for chunk in chunks:
-        if chunk.revision_id != revision.revision_id:
-            continue
-        projection.locations[chunk.chunk_id] = locate_chunk(chunk, projection.lines)
+    projection._chunks_by_id = {
+        chunk.chunk_id: chunk
+        for chunk in chunks
+        if chunk.revision_id == revision.revision_id
+    }
     return projection
 
 
-def locate_chunk(chunk: Chunk, lines: list[str]) -> ChunkLocation:
+def _docloc_locator_and_table(chunk: Chunk) -> tuple[DoclocLocator, int | None] | None:
+    if chunk.locator.kind == LocatorKind.QA_FIELDS:
+        return None
+    loc = chunk.locator
+    if loc.kind == LocatorKind.WORD_TABLE:
+        table_idx = loc.table if loc.table is not None else loc.paragraph
+        paragraph = None
+    else:
+        table_idx = loc.table
+        paragraph = loc.paragraph
+    return (
+        DoclocLocator(
+            kind=DoclocLocatorKind(loc.kind.value),
+            start_line=loc.start_line,
+            end_line=loc.end_line,
+            page=loc.page,
+            sheet=loc.sheet,
+            cell_range=loc.cell_range,
+            paragraph=paragraph,
+            table=table_idx,
+            heading=loc.heading,
+        ),
+        table_idx,
+    )
+
+
+def _resolve_docloc_block_index(
+    chunk: Chunk,
+    projection: DoclocReadingProjection,
+    table_idx: int | None,
+    explicit_block_index: int | None,
+) -> int | None:
+    if explicit_block_index is not None:
+        return explicit_block_index
+    if projection.basis != "joined-blocks" or not projection.block_spans:
+        return None
+    candidates = {span[0] for span in projection.block_spans}
+    table_map = dict(projection.block_tables)
+    applied = False
+    if chunk.locator.sheet is not None:
+        sheet_map = dict(projection.block_sheets)
+        candidates = {idx for idx in candidates if sheet_map.get(idx) == chunk.locator.sheet}
+        applied = True
+    if chunk.locator.page is not None:
+        page_map = dict(projection.block_pages)
+        candidates = {idx for idx in candidates if page_map.get(idx) == chunk.locator.page}
+        applied = True
+    if table_idx is not None:
+        candidates = {idx for idx in candidates if table_map.get(idx) == table_idx}
+        applied = True
+    elif chunk.locator.kind not in _TABLE_LOCATOR_KINDS and applied:
+        candidates = {idx for idx in candidates if idx not in table_map}
+    if applied and len(candidates) == 1:
+        return next(iter(candidates))
+    return None
+
+
+def _locate_via_docloc(
+    chunk: Chunk,
+    projection: DoclocReadingProjection,
+    *,
+    block_index: int | None = None,
+) -> ChunkLocation | None:
+    converted = _docloc_locator_and_table(chunk)
+    if converted is None:
+        return None
+    docloc_locator, table_idx = converted
+    resolved_index = _resolve_docloc_block_index(chunk, projection, table_idx, block_index)
+    if resolved_index is None:
+        return None
+    docloc_chunk = DoclocChunk(
+        chunk_id=chunk.chunk_id,
+        ordinal=chunk.ordinal,
+        text=chunk.text,
+        content_hash=chunk.content_hash,
+        locator=docloc_locator,
+        block_index=resolved_index,
+    )
+    match = locate_chunk_in_projection(docloc_chunk, projection)
+    return ChunkLocation(ranges=match.ranges, status=match.status, message=match.reason)
+
+
+def locate_chunk(
+    chunk: Chunk,
+    lines: list[str],
+    *,
+    docloc_projection: DoclocReadingProjection | None = None,
+    block_index: int | None = None,
+    reading_format: str = "",
+    basis: str = "",
+) -> ChunkLocation:
     """Map one chunk to reading lines using only the stored projection.
 
     A unique exact occurrence is a proof. Repeated occurrences are ambiguous
@@ -133,14 +263,25 @@ def locate_chunk(chunk: Chunk, lines: list[str]) -> ChunkLocation:
     """
 
     text = normalize_text(chunk.text).strip("\n")
-    if not text:
+    if not text.strip():
         return ChunkLocation(status="unavailable", message="引用文本为空，无法定位阅读正文。")
+    if docloc_projection is not None:
+        delegated = _locate_via_docloc(chunk, docloc_projection, block_index=block_index)
+        if delegated is not None:
+            return delegated
+    is_table_kind = chunk.locator.kind in _TABLE_LOCATOR_KINDS
+    if is_table_kind:
+        table = _locate_table_row(chunk, lines)
+        if table is not None:
+            return table
     matches = _find_matches(lines, text.split("\n"))
     if len(matches) == 1:
         start, end = matches[0]
         return ChunkLocation(ranges=((start, end),), status="mapped")
     if len(matches) > 1:
-        hinted = _hint_from_locator(chunk, lines, text)
+        hinted = _hint_from_locator(
+            chunk, lines, text, reading_format=reading_format, basis=basis
+        )
         if hinted is not None:
             return ChunkLocation(ranges=(hinted,), status="mapped")
         return ChunkLocation(
@@ -153,15 +294,20 @@ def locate_chunk(chunk: Chunk, lines: list[str]) -> ChunkLocation:
     if len(partial) == 1:
         return ChunkLocation(ranges=(partial[0],), status="mapped")
     if partial:
-        hinted = (chunk.locator.start_line, chunk.locator.end_line)
-        if partial.count(hinted) == 1:
-            return ChunkLocation(ranges=(hinted,), status="mapped")
+        offset = _fenced_code_line_offset(
+            chunk, lines, reading_format=reading_format, basis=basis
+        )
+        if chunk.locator.start_line is not None and chunk.locator.end_line is not None:
+            hinted = (chunk.locator.start_line + offset, chunk.locator.end_line + offset)
+            if partial.count(hinted) == 1:
+                return ChunkLocation(ranges=(hinted,), status="mapped")
         return ChunkLocation(
             status="ambiguous", message="该引文在固定正文中有多处匹配，无法确认高亮位置。"
         )
-    table = _locate_table_row(chunk, lines)
-    if table is not None:
-        return table
+    if not is_table_kind:
+        table = _locate_table_row(chunk, lines)
+        if table is not None:
+            return table
     pieces = _locate_pieces(text, lines)
     if pieces is not None:
         return ChunkLocation(
@@ -189,6 +335,8 @@ def _find_matches(lines: list[str], needle: list[str]) -> list[tuple[int, int]]:
 
 
 def _find_inline_matches(lines: list[str], text: str) -> list[tuple[int, int]]:
+    if not text.strip():
+        return []
     wanted = [line.rstrip() for line in text.split("\n")]
     width = len(wanted)
     matches: list[tuple[int, int]] = []
@@ -200,21 +348,72 @@ def _find_inline_matches(lines: list[str], text: str) -> list[tuple[int, int]]:
             while start != -1:
                 matches.append((index + 1, index + 1))
                 start = line.find(wanted[0], start + 1)
-        elif (
-            line.rstrip().endswith(wanted[0])
-            and lines[index + width - 1].startswith(wanted[-1])
-            and [item.rstrip() for item in lines[index + 1 : index + width - 1]]
-            == wanted[1:-1]
-        ):
-            matches.append((index + 1, index + width))
+        else:
+            first_ok = line.rstrip().endswith(wanted[0]) if wanted[0] else not line.strip()
+            last_line = lines[index + width - 1]
+            last_ok = last_line.startswith(wanted[-1]) if wanted[-1] else not last_line.strip()
+            if (
+                first_ok
+                and last_ok
+                and [item.rstrip() for item in lines[index + 1 : index + width - 1]]
+                == wanted[1:-1]
+            ):
+                matches.append((index + 1, index + width))
     return matches
 
 
+def _is_single_fenced_code_wrapper(lines: list[str]) -> bool:
+    """Detect the single ```` ```lang ... ``` ```` wrapper emitted by ``code_document``."""
+    if len(lines) < 3:
+        return False
+    close_index = len(lines) - 2 if lines[-1] == "" else len(lines) - 1
+    if close_index < 2:
+        return False
+    opening = lines[0]
+    fence_len = len(opening) - len(opening.lstrip("`"))
+    if fence_len < 3:
+        return False
+    fence = "`" * fence_len
+    lang = opening[fence_len:]
+    if not lang or any(ch.isspace() or ch == "`" for ch in lang):
+        return False
+    if lines[close_index] != fence:
+        return False
+    return not any(line.rstrip() == fence for line in lines[1:close_index])
+
+
+def _fenced_code_line_offset(
+    chunk: Chunk,
+    lines: list[str],
+    *,
+    reading_format: str = "",
+    basis: str = "",
+) -> int:
+    if (
+        reading_format == "markdown"
+        and basis in {"", "sealed-parser-reading-text"}
+        and chunk.locator.kind == LocatorKind.TEXT_LINES
+        and _is_single_fenced_code_wrapper(lines)
+    ):
+        return 1
+    return 0
+
+
 def _hint_from_locator(
-    chunk: Chunk, lines: list[str], text: str
+    chunk: Chunk,
+    lines: list[str],
+    text: str,
+    *,
+    reading_format: str = "",
+    basis: str = "",
 ) -> tuple[int, int] | None:
     start = chunk.locator.start_line
-    if start is None or start < 1 or start > len(lines):
+    if start is None or start < 1:
+        return None
+    start += _fenced_code_line_offset(
+        chunk, lines, reading_format=reading_format, basis=basis
+    )
+    if start > len(lines):
         return None
     wanted = text.split("\n")
     if start - 1 + len(wanted) > len(lines):
@@ -258,26 +457,54 @@ def _locate_pieces(
 
 
 def _locate_table_row(chunk: Chunk, lines: list[str]) -> ChunkLocation | None:
-    parts = [line for line in normalize_text(chunk.text).split("\n") if line.strip()]
+    """Locate a header-repeated table chunk within contiguous table blocks.
+
+    Works for single-row and multi-row table chunks at any depth inside a table
+    (Excel, CSV/TSV, Word, PPTX, HTML, EPUB, CHM) without guessing across
+    duplicate rows.
+    """
+    parts = [line.rstrip() for line in normalize_text(chunk.text).split("\n") if line.strip()]
     if len(parts) < 2:
         return None
-    header, row = parts[0].strip(), parts[1].strip()
-    row_matches = [index for index, line in enumerate(lines) if line.strip() == row]
-    if len(row_matches) != 1:
+    header = parts[0]
+    data_rows = parts[1:]
+    width = len(data_rows)
+
+    # Partition projection lines into contiguous non-blank blocks (each table is one block).
+    matches: list[tuple[int, int, int]] = []
+    block_start = 0
+    total = len(lines)
+    while block_start < total:
+        while block_start < total and not lines[block_start].strip():
+            block_start += 1
+        if block_start >= total:
+            break
+        block_end = block_start
+        while block_end < total and lines[block_end].strip():
+            block_end += 1
+        last_header_idx: int | None = None
+        for row_idx in range(block_start, block_end - width + 1):
+            if last_header_idx is not None and all(
+                lines[row_idx + offset].rstrip() == data_rows[offset]
+                for offset in range(width)
+            ):
+                matches.append((last_header_idx + 1, row_idx + 1, row_idx + width))
+            if lines[row_idx].rstrip() == header:
+                last_header_idx = row_idx
+        block_start = block_end
+
+    if len(matches) == 0:
         return None
-    row_index = row_matches[0]
-    header_index = next(
-        (
-            index
-            for index in range(row_index - 1, max(-1, row_index - 3), -1)
-            if lines[index].strip() == header
-        ),
-        None,
-    )
-    if header_index is None:
-        return None
+    if len(matches) > 1:
+        return ChunkLocation(
+            status="ambiguous",
+            message="该表格引文在固定正文中出现多次，无法确认高亮位置。",
+        )
+    header_line, data_start, data_end = matches[0]
+    if data_start == header_line + 1:
+        return ChunkLocation(ranges=((header_line, data_end),), status="mapped")
     return ChunkLocation(
-        ranges=((header_index + 1, header_index + 1), (row_index + 1, row_index + 1)),
+        ranges=((header_line, header_line), (data_start, data_end)),
         status="mapped",
         message="表格引用：表头与数据行在阅读正文中是分开的两处。",
     )

@@ -670,7 +670,8 @@ def test_resolution_from_another_base_is_refused(env: SourceEnv) -> None:
     )
     assert resolved.status_code == 200, resolved.text
     other = env.create_kb("other")
-    response = env.client.post(
+    # Reusing kb_id's source_id on another KB is rejected before scanning disk.
+    wrong_source = env.client.post(
         f"/v1/kbs/{other}/imports",
         json={
             "kb_id": other, "source_id": "src1",
@@ -678,7 +679,32 @@ def test_resolution_from_another_base_is_refused(env: SourceEnv) -> None:
             "resolution_id": resolved.json()["resolution_id"],
         },
     )
-    assert response.status_code == 404 or response.status_code == 409
+    assert wrong_source.status_code == 422
+
+    # Even with its own valid source and preview, another KB cannot apply kb_id's resolution.
+    other_src = env.client.post(
+        f"/v1/kbs/{other}/sources",
+        json={
+            "source_id": "src2", "kb_id": other, "kind": "local_root",
+            "root_id": "root1", "display_name": "other corpus", "revision": "r1",
+        },
+    )
+    assert other_src.status_code == 201, other_src.text
+    other_preview = env.client.post(
+        f"/v1/kbs/{other}/imports/preview",
+        json={"kb_id": other, "source_id": "src2", "mode": "merge"},
+    )
+    assert other_preview.status_code == 202, other_preview.text
+    response = env.client.post(
+        f"/v1/kbs/{other}/imports",
+        json={
+            "kb_id": other, "source_id": "src2",
+            "expected_preview_hash": other_preview.json()["preview_hash"],
+            "resolution_id": resolved.json()["resolution_id"],
+        },
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "PERMISSION_DENIED"
 
 
 def test_failed_resolution_does_not_advance_or_create_a_snapshot(env: SourceEnv) -> None:

@@ -2467,12 +2467,14 @@ export interface components {
             sheet?: string | null;
             /** Start Line */
             start_line?: number | null;
+            /** Table */
+            table?: number | null;
         };
         /**
          * LocatorKind
          * @enum {string}
          */
-        LocatorKind: "markdown_lines" | "text_lines" | "word_paragraph" | "word_table" | "excel_range" | "pdf_page" | "slide_page" | "qa_fields";
+        LocatorKind: "markdown_lines" | "text_lines" | "word_paragraph" | "word_table" | "excel_range" | "pdf_page" | "slide_page" | "slide_table" | "html_block" | "html_table" | "epub_section" | "epub_table" | "help_topic" | "help_table" | "qa_fields";
         /** ManifestFile */
         ManifestFile: {
             /** Digest */
@@ -4093,7 +4095,7 @@ export interface operations {
     citation_document_v1_answers__answer_id__citations__citation_id__document_get: {
         parameters: {
             query?: {
-                format?: string;
+                format?: "html" | "markdown";
             };
             header?: never;
             path: {
@@ -4110,7 +4112,8 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/html": string;
+                    "text/markdown": string;
                 };
             };
             /** @description Error response */

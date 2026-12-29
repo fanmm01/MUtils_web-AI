@@ -37,6 +37,10 @@ export function dataTable(caption: string, headers: string[]): DataTable {
       else body.replaceChildren(...rows);
     },
     appendRows(rows) {
+      if (rows.length === 0) return;
+      for (const placeholder of [...body.querySelectorAll("tr")]) {
+        if (placeholder.querySelector("td.empty")) placeholder.remove();
+      }
       body.append(...rows);
     },
     setMessage,

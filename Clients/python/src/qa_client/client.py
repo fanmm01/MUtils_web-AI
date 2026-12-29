@@ -7,8 +7,10 @@ confirmation.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import json
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -87,6 +89,8 @@ class Client:
         content: bytes | None = None,
         timeout: httpx.Timeout | float | None = None,
         raw_text: bool = False,
+        accept_status: tuple[int, ...] = (),
+        on_response: Callable[[httpx.Headers], None] | None = None,
     ) -> Any:
         request_options = {"timeout": timeout} if timeout is not None else {}
         response = self._http.request(
@@ -96,7 +100,9 @@ class Client:
             **request_options,
         )
         request_id = response.headers.get("X-Request-ID")
-        if response.status_code >= 400:
+        if on_response is not None:
+            on_response(response.headers)
+        if response.status_code >= 400 and response.status_code not in accept_status:
             raise QAError.from_response(response.status_code, _json_or_none(response), request_id)
         return response.text if raw_text else _json_or_none(response)
 
@@ -111,7 +117,7 @@ class Client:
         return self._get("/healthz")
 
     def readiness(self) -> dict[str, Any]:
-        return self._get("/readyz")
+        return self._get("/readyz", accept_status=(503,))
 
     def capabilities(self) -> dict[str, Any]:
         return self._get("/v1/capabilities")
@@ -124,50 +130,101 @@ class Client:
         return self._get("/v1/kbs", params={"limit": limit, "cursor": cursor})
 
     def get_kb(self, kb_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/kbs/{kb_id}")
+        return self._get(f"/v1/kbs/{_seg(kb_id, 'kb_id')}")
 
-    def update_kb(self, kb_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._request("PATCH", f"/v1/kbs/{kb_id}", json=body)
+    def update_kb(
+        self,
+        kb_id: str,
+        body: Mapping[str, Any],
+        expected_etag: str | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "PATCH",
+            f"/v1/kbs/{_seg(kb_id, 'kb_id')}",
+            json=body,
+            params={"expected_etag": expected_etag},
+        )
 
     def delete_kb(self, kb_id: str, expected_etag: str | None = None) -> None:
-        self._request("DELETE", f"/v1/kbs/{kb_id}", params={"expected_etag": expected_etag})
+        self._request(
+            "DELETE",
+            f"/v1/kbs/{_seg(kb_id, 'kb_id')}",
+            params={"expected_etag": expected_etag},
+        )
+
+    def publish_kb(
+        self, kb_id: str, body: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self._post(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/publish", json=dict(body or {}))
 
     # -- content ----------------------------------------------------------
     def create_document(self, kb_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/kbs/{kb_id}/documents", json=body)
+        return self._post(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/documents", json=body)
 
     def list_documents(
         self, kb_id: str, limit: int = 50, cursor: str | None = None
     ) -> dict[str, Any]:
         return self._get(
-            f"/v1/kbs/{kb_id}/documents", params={"limit": limit, "cursor": cursor}
+            f"/v1/kbs/{_seg(kb_id, 'kb_id')}/documents",
+            params={"limit": limit, "cursor": cursor},
         )
 
     def get_document(self, document_id: str, revision_id: str | None = None) -> dict[str, Any]:
         params = {"revision_id": revision_id} if revision_id is not None else None
-        return self._get(f"/v1/documents/{document_id}", params=params)
+        return self._get(f"/v1/documents/{_seg(document_id, 'document_id')}", params=params)
+
+    def list_document_chunks(
+        self,
+        document_id: str,
+        revision_id: str,
+        limit: int = 50,
+        cursor: int | str | None = None,
+    ) -> dict[str, Any]:
+        return self._get(
+            f"/v1/documents/{_seg(document_id, 'document_id')}/chunks",
+            params={"revision_id": revision_id, "limit": limit, "cursor": cursor},
+        )
 
     def get_document_markdown(self, document_id: str, revision_id: str) -> str:
         return self._get(
-            f"/v1/documents/{document_id}/read",
-            params={"revision_id": revision_id, "format": "markdown"}, raw_text=True,
+            f"/v1/documents/{_seg(document_id, 'document_id')}/read",
+            params={"revision_id": revision_id, "format": "markdown"},
+            raw_text=True,
         )
 
     def update_document(self, document_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._request("PATCH", f"/v1/documents/{document_id}", json=body)
+        return self._request(
+            "PATCH", f"/v1/documents/{_seg(document_id, 'document_id')}", json=body
+        )
 
     def delete_document(self, document_id: str, expected_revision_id: str | None = None) -> Any:
         return self._request(
             "DELETE",
-            f"/v1/documents/{document_id}",
+            f"/v1/documents/{_seg(document_id, 'document_id')}",
             params={"expected_revision_id": expected_revision_id},
         )
 
     def create_qa(self, kb_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/kbs/{kb_id}/qa-pairs", json=body)
+        return self._post(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/qa-pairs", json=body)
 
     def list_qa(self, kb_id: str, limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
-        return self._get(f"/v1/kbs/{kb_id}/qa-pairs", params={"limit": limit, "cursor": cursor})
+        return self._get(
+            f"/v1/kbs/{_seg(kb_id, 'kb_id')}/qa-pairs",
+            params={"limit": limit, "cursor": cursor},
+        )
+
+    def get_qa(self, qa_id: str) -> dict[str, Any]:
+        return self._get(f"/v1/qa-pairs/{_seg(qa_id, 'qa_id')}")
+
+    def update_qa(self, qa_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self._request("PATCH", f"/v1/qa-pairs/{_seg(qa_id, 'qa_id')}", json=body)
+
+    def delete_qa(self, qa_id: str, expected_revision_id: str | None = None) -> Any:
+        return self._request(
+            "DELETE",
+            f"/v1/qa-pairs/{_seg(qa_id, 'qa_id')}",
+            params={"expected_revision_id": expected_revision_id},
+        )
 
     # -- imports and versions --------------------------------------------
     def begin_upload(self, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -176,23 +233,25 @@ class Client:
     def put_upload_file(self, batch_id: str, relative_path: str, data: bytes) -> None:
         self._request(
             "PUT",
-            f"/v1/uploads/{batch_id}/files",
+            f"/v1/uploads/{_seg(batch_id, 'batch_id')}/files",
             params={"relative_path": relative_path},
             headers={"Content-Type": "application/octet-stream"},
             content=data,
         )
 
     def complete_upload(self, batch_id: str) -> dict[str, Any]:
-        return self._post(f"/v1/uploads/{batch_id}/complete")
+        return self._post(f"/v1/uploads/{_seg(batch_id, 'batch_id')}/complete")
 
     def import_url(self, kb_id: str, url: str) -> dict[str, Any]:
-        return self._post(f"/v1/kbs/{kb_id}/imports/url", json={"url": url}, timeout=120.0)
+        return self._post(
+            f"/v1/kbs/{_seg(kb_id, 'kb_id')}/imports/url", json={"url": url}, timeout=120.0
+        )
 
     def preview_import(self, kb_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/kbs/{kb_id}/imports/preview", json=body)
+        return self._post(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/imports/preview", json=body)
 
     def import_documents(self, kb_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/kbs/{kb_id}/imports", json=body)
+        return self._post(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/imports", json=body)
 
     def resolve_import_conflicts(
         self, kb_id: str, preview_id: str, body: Mapping[str, Any], idempotency_key: str
@@ -200,49 +259,70 @@ class Client:
         if not idempotency_key.strip():
             raise ValueError("Idempotency-Key is required")
         return self._post(
-            f"/v1/kbs/{kb_id}/imports/{preview_id}/resolve",
+            f"/v1/kbs/{_seg(kb_id, 'kb_id')}/imports/{_seg(preview_id, 'preview_id')}/resolve",
             json=body,
             headers={"Idempotency-Key": idempotency_key},
         )
 
-    def sync_source(self, source_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/sources/{source_id}/sync", json=body)
+    def sync_source(
+        self,
+        source_id: str,
+        body: Mapping[str, Any] | None = None,
+        mode: str = "merge",
+        stage: bool = False,
+    ) -> dict[str, Any]:
+        return self._post(
+            f"/v1/sources/{_seg(source_id, 'source_id')}/sync",
+            json=dict(body or {}),
+            params={"mode": mode, "stage": stage},
+        )
 
     # -- sources ----------------------------------------------------------
     def create_source(self, kb_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/kbs/{kb_id}/sources", json=body)
+        return self._post(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/sources", json=body)
 
     def list_sources(self, kb_id: str) -> list[dict[str, Any]]:
-        return self._get(f"/v1/kbs/{kb_id}/sources")
+        return self._get(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/sources")
 
     def get_watch_state(self, source_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/sources/{source_id}/watch-state")
+        return self._get(f"/v1/sources/{_seg(source_id, 'source_id')}/watch-state")
 
     def get_source(self, source_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/sources/{source_id}")
+        return self._get(f"/v1/sources/{_seg(source_id, 'source_id')}")
+
+    def update_source(self, source_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self._request(
+            "PATCH", f"/v1/sources/{_seg(source_id, 'source_id')}", json=body
+        )
+
+    def delete_source(self, source_id: str) -> None:
+        self._request("DELETE", f"/v1/sources/{_seg(source_id, 'source_id')}")
 
     def list_roots(self) -> list[str]:
         return self._get("/v1/source-roots")
 
     def scan_root(self, root_id: str) -> dict[str, Any]:
-        return self._post(f"/v1/source-roots/{root_id}/scan")
+        return self._post(f"/v1/source-roots/{_seg(root_id, 'root_id')}/scan")
 
     def list_versions(self, kb_id: str) -> list[dict[str, Any]]:
-        return self._get(f"/v1/kbs/{kb_id}/versions")
+        return self._get(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/versions")
 
     def get_version(self, version_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/versions/{version_id}")
+        return self._get(f"/v1/versions/{_seg(version_id, 'version_id')}")
 
     def version_diff(self, kb_id: str, left: str, right: str) -> dict[str, Any]:
         return self._get(
-            f"/v1/kbs/{kb_id}/version-diff", params={"left": left, "right": right}
+            f"/v1/kbs/{_seg(kb_id, 'kb_id')}/version-diff",
+            params={"left": left, "right": right},
         )
 
     def publish_version(self, version_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/versions/{version_id}/publish", json=body)
+        return self._post(
+            f"/v1/versions/{_seg(version_id, 'version_id')}/publish", json=body
+        )
 
     def rollback(self, kb_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/kbs/{kb_id}/rollback", json=body)
+        return self._post(f"/v1/kbs/{_seg(kb_id, 'kb_id')}/rollback", json=body)
 
     # -- search / ask -----------------------------------------------------
     def search(
@@ -306,25 +386,29 @@ class Client:
     ) -> dict[str, Any]:
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return self._post(
-            f"/v1/sessions/{session_id}/answers",
+            f"/v1/sessions/{_seg(session_id, 'session_id')}/answers",
             json={"question": question, "selection": selection, "inference": inference},
             headers=headers,
         )
 
     def get_answer(self, answer_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/answers/{answer_id}")
+        return self._get(f"/v1/answers/{_seg(answer_id, 'answer_id')}")
 
     def cancel_answer(self, answer_id: str) -> dict[str, Any]:
-        return self._post(f"/v1/answers/{answer_id}/cancel")
+        return self._post(f"/v1/answers/{_seg(answer_id, 'answer_id')}/cancel")
 
     def get_citation(self, answer_id: str, citation_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/answers/{answer_id}/citations/{citation_id}")
+        return self._get(
+            f"/v1/answers/{_seg(answer_id, 'answer_id')}"
+            f"/citations/{_seg(citation_id, 'citation_id')}"
+        )
 
     def get_citation_markdown(self, answer_id: str, citation_id: str) -> str:
         """Full fixed-revision Markdown for one authorized citation."""
         return self._request(
             "GET",
-            f"/v1/answers/{answer_id}/citations/{citation_id}/document",
+            f"/v1/answers/{_seg(answer_id, 'answer_id')}"
+            f"/citations/{_seg(citation_id, 'citation_id')}/document",
             params={"format": "markdown"},
             raw_text=True,
         )
@@ -333,27 +417,31 @@ class Client:
         self, answer_id: str, citation_id: str, *, markdown: bool = False
     ) -> str:
         """Canonical absolute URL; never includes a credential."""
-        path = f"/v1/answers/{answer_id}/citations/{citation_id}/document"
+        path = (
+            f"/v1/answers/{_seg(answer_id, 'answer_id')}"
+            f"/citations/{_seg(citation_id, 'citation_id')}/document"
+        )
         if markdown:
-            path += "?format=markdown"
+            path += "?" + urlencode({"format": "markdown"})
         return str(self._http.base_url).rstrip("/") + path
 
     def get_document_preview(
         self, document_id: str, revision_id: str
     ) -> dict[str, Any]:
         return self._get(
-            f"/v1/documents/{document_id}/preview",
+            f"/v1/documents/{_seg(document_id, 'document_id')}/preview",
             params={"revision_id": revision_id},
         )
 
     def document_reading_url(self, document_id: str, revision_id: str) -> str:
+        query = urlencode({"revision_id": revision_id})
         return (
             str(self._http.base_url).rstrip("/")
-            + f"/v1/documents/{document_id}/read?revision_id={revision_id}"
+            + f"/v1/documents/{_seg(document_id, 'document_id')}/read?{query}"
         )
 
     def get_history(self, session_id: str) -> list[dict[str, Any]]:
-        return self._get(f"/v1/sessions/{session_id}/history")
+        return self._get(f"/v1/sessions/{_seg(session_id, 'session_id')}/history")
 
     # -- selection --------------------------------------------------------
     def get_knowledge_catalog(self, limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
@@ -363,17 +451,21 @@ class Client:
         return self._post("/v1/knowledge-selection/preview", json=body)
 
     def get_session_selection(self, session_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/sessions/{session_id}/selection")
+        return self._get(f"/v1/sessions/{_seg(session_id, 'session_id')}/selection")
 
     def set_session_selection(self, session_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._request("PATCH", f"/v1/sessions/{session_id}/selection", json=body)
+        return self._request(
+            "PATCH", f"/v1/sessions/{_seg(session_id, 'session_id')}/selection", json=body
+        )
 
     # -- inference / models ----------------------------------------------
     def get_session_inference(self, session_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/sessions/{session_id}/inference")
+        return self._get(f"/v1/sessions/{_seg(session_id, 'session_id')}/inference")
 
     def set_session_inference(self, session_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._request("PATCH", f"/v1/sessions/{session_id}/inference", json=body)
+        return self._request(
+            "PATCH", f"/v1/sessions/{_seg(session_id, 'session_id')}/inference", json=body
+        )
 
     def model_capabilities(self) -> dict[str, Any]:
         return self._get("/v1/models/capabilities")
@@ -388,22 +480,28 @@ class Client:
         return self._get("/v1/models", params=query)
 
     def get_model(self, model_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/models/{model_id}")
+        return self._get(f"/v1/models/{_seg(model_id, 'model_id')}")
 
     def list_profiles(self) -> dict[str, Any]:
         return self._get("/v1/inference-profiles")
 
     def get_profile(self, profile_id: str, revision: str | None = None) -> dict[str, Any]:
         params = {"revision": revision} if revision is not None else None
-        return self._get(f"/v1/inference-profiles/{profile_id}", params=params)
+        return self._get(
+            f"/v1/inference-profiles/{_seg(profile_id, 'profile_id')}", params=params
+        )
 
     def put_profile(self, body: Mapping[str, Any], profile_id: str | None = None) -> Any:
         if profile_id is None:
             return self._post("/v1/inference-profiles", json=body)
-        return self._request("PUT", f"/v1/inference-profiles/{profile_id}", json=body)
+        return self._request(
+            "PUT", f"/v1/inference-profiles/{_seg(profile_id, 'profile_id')}", json=body
+        )
 
     def disable_profile(self, profile_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/inference-profiles/{profile_id}/disable", json=body)
+        return self._post(
+            f"/v1/inference-profiles/{_seg(profile_id, 'profile_id')}/disable", json=body
+        )
 
     def preview_install(self, body: Mapping[str, Any]) -> dict[str, Any]:
         return self._post("/v1/model-installs/preview", json=body)
@@ -424,31 +522,32 @@ class Client:
         if not idempotency_key.strip():
             raise ValueError("Idempotency-Key is required")
         return self._post(
-            f"/v1/models/{model_id}/verifications",
+            f"/v1/models/{_seg(model_id, 'model_id')}/verifications",
             json=body,
             headers={"Idempotency-Key": idempotency_key},
         )
 
     # -- jobs -------------------------------------------------------------
     def get_job(self, job_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/jobs/{job_id}")
+        return self._get(f"/v1/jobs/{_seg(job_id, 'job_id')}")
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
-        return self._post(f"/v1/jobs/{job_id}/cancel")
+        return self._post(f"/v1/jobs/{_seg(job_id, 'job_id')}/cancel")
 
     def resume_job(self, job_id: str) -> dict[str, Any]:
         """Continue an install whose outcome is unknown; reconcile decides."""
-        return self._post(f"/v1/jobs/{job_id}/resume")
+        return self._post(f"/v1/jobs/{_seg(job_id, 'job_id')}/resume")
 
     def job_events(self, job_id: str, last_id: int | None = None) -> Iterator[dict[str, Any]]:
         headers = {"Last-Event-ID": str(last_id)} if last_id is not None else None
-        return iter(self._get(f"/v1/jobs/{job_id}/events", headers=headers))
+        return iter(self._get(f"/v1/jobs/{_seg(job_id, 'job_id')}/events", headers=headers))
 
     def subscribe_answer(self, answer_id: str, after: int | None = None) -> Iterator[SSEEvent]:
         headers = {"Accept": "text/event-stream"}
         if after:
             headers["Last-Event-ID"] = str(after)
-        with self._http.stream("GET", f"/v1/answers/{answer_id}/events", headers=headers) as r:
+        path = f"/v1/answers/{_seg(answer_id, 'answer_id')}/events"
+        with self._http.stream("GET", path, headers=headers) as r:
             _raise_for_stream(r)
             if not r.headers.get("content-type", "").lower().startswith("text/event-stream"):
                 raise QAError("INTERNAL_ERROR", "expected text/event-stream answer events")
@@ -458,7 +557,8 @@ class Client:
         headers = {"Accept": "text/event-stream"}
         if after:
             headers["Last-Event-ID"] = str(after)
-        with self._http.stream("GET", f"/v1/jobs/{job_id}/events", headers=headers) as r:
+        path = f"/v1/jobs/{_seg(job_id, 'job_id')}/events"
+        with self._http.stream("GET", path, headers=headers) as r:
             _raise_for_stream(r)
             if not r.headers.get("content-type", "").lower().startswith("text/event-stream"):
                 raise QAError("INTERNAL_ERROR", "expected text/event-stream job events")
@@ -466,23 +566,57 @@ class Client:
 
     # -- feedback ---------------------------------------------------------
     def submit_feedback(self, answer_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._post(f"/v1/answers/{answer_id}/feedback", json=body)
+        return self._post(
+            f"/v1/answers/{_seg(answer_id, 'answer_id')}/feedback", json=body
+        )
 
     def list_issues(self, **query: Any) -> list[dict[str, Any]]:
         return self._get("/v1/issues", params=query)
 
+    def list_issues_page(self, **query: Any) -> dict[str, Any]:
+        """Issues plus pagination and stats headers (`X-Next-Cursor`, `X-Issue-Stats`)."""
+        next_cursor: str | None = None
+        stats: dict[str, Any] | None = None
+
+        def capture(headers: httpx.Headers) -> None:
+            nonlocal next_cursor, stats
+            next_cursor = headers.get("X-Next-Cursor") or None
+            raw_stats = headers.get("X-Issue-Stats")
+            if raw_stats:
+                try:
+                    parsed = json.loads(raw_stats)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict):
+                    stats = parsed
+
+        items = self._get("/v1/issues", params=query, on_response=capture)
+        return {
+            "items": items if isinstance(items, list) else [],
+            "next_cursor": next_cursor,
+            "stats": stats,
+        }
+
     def get_issue(self, issue_id: str) -> dict[str, Any]:
-        return self._get(f"/v1/issues/{issue_id}")
+        return self._get(f"/v1/issues/{_seg(issue_id, 'issue_id')}")
 
     def resolve_issue(
         self, issue_id: str, body: Mapping[str, Any]
     ) -> dict[str, Any]:
-        return self._request("PATCH", f"/v1/issues/{issue_id}", json=body)
+        return self._request("PATCH", f"/v1/issues/{_seg(issue_id, 'issue_id')}", json=body)
 
     def retest_issue(
-        self, issue_id: str, body: Mapping[str, Any] | None = None
+        self,
+        issue_id: str,
+        body: Mapping[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        return self._post(f"/v1/issues/{issue_id}/retest", json=dict(body or {}))
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        return self._post(
+            f"/v1/issues/{_seg(issue_id, 'issue_id')}/retest",
+            json=dict(body or {}),
+            headers=headers,
+        )
 
     def close(self) -> None:
         self._http.close()
@@ -492,6 +626,15 @@ class Client:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+
+def _seg(value: str, name: str = "path segment") -> str:
+    """Validate and percent-encode one URL path segment."""
+    if not isinstance(value, str) or not value or value in {".", ".."}:
+        raise ValueError(
+            f"invalid {name}: must be a non-empty path segment other than '.' or '..'"
+        )
+    return quote(value, safe="")
 
 
 def _json_or_none(response: httpx.Response) -> Any:

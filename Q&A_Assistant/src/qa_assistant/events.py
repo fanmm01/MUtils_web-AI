@@ -200,11 +200,11 @@ class AnswerEventSequenceValidator:
                 raise EventSequenceError("answer.delta requires sentence_id")
             if not isinstance(text, str) or not text:
                 raise EventSequenceError("answer.delta requires non-empty verified text")
-            if not isinstance(citation_ids, list) or any(
+            if not isinstance(citation_ids, list) or not citation_ids or any(
                 not isinstance(citation_id, str) or citation_id not in self._ready_citations
                 for citation_id in citation_ids
             ):
-                raise EventSequenceError("answer.delta may reference only ready citations")
+                raise EventSequenceError("answer.delta requires ready citations")
             self._has_delta = True
         elif name == "answer.completed":
             self._require("retrieval.completed")
@@ -214,12 +214,21 @@ class AnswerEventSequenceValidator:
             self._require("inference.bound")
             if "selection.resolved" not in self._seen:
                 raise EventSequenceError("answer.refused requires a selection decision")
-            if self._scope_id is None and data.get("reason") != self._selection_status:
+            if self._has_delta:
+                raise EventSequenceError("answer.refused cannot follow answer.delta")
+            reason = data.get("reason")
+            if not isinstance(reason, str) or not reason.strip():
+                raise EventSequenceError("answer.refused requires a non-empty reason")
+            if self._scope_id is None and reason != self._selection_status:
                 raise EventSequenceError("unresolved refusal reason must match selection status")
             if self._scope_id is not None and "retrieval.completed" not in self._seen:
                 raise EventSequenceError("resolved-scope refusal requires retrieval")
         elif name in {"answer.failed", "answer.cancelled"}:
             self._require("answer.accepted")
+            if self._has_delta and data.get("incomplete") is not True:
+                raise EventSequenceError(
+                    f"{name} after answer.delta must mark incomplete=True"
+                )
 
     def _require(self, event_name: str) -> None:
         if event_name not in self._seen:

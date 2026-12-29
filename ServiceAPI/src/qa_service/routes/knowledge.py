@@ -21,14 +21,23 @@ from qa_contracts.knowledge import (
     UpdateKB,
 )
 
-from ..deps import ContainerDep, ScopeDep, ensure_kb, require_kb_access, services_for
+from ..deps import (
+    ContainerDep,
+    ScopeDep,
+    ensure_kb,
+    require_kb_admin,
+    require_kb_manage,
+    require_kb_read,
+    services_for,
+)
 
 router = APIRouter(prefix="/v1/kbs", tags=["knowledge"])
 
 
 @router.post("", response_model=KnowledgeBase, status_code=201)
-async def create_kb(body: CreateKB, container: ContainerDep) -> KnowledgeBase:
+async def create_kb(body: CreateKB, container: ContainerDep, scope: ScopeDep) -> KnowledgeBase:
     services = await services_for(container)
+    require_kb_admin(scope)
     return await services.knowledge.create(body)
 
 
@@ -49,8 +58,10 @@ async def list_kbs(
 async def get_kb(kb_id: str, container: ContainerDep, scope: ScopeDep) -> KnowledgeBase:
     services = await services_for(container)
     base = await services.knowledge.get(kb_id)
-    require_kb_access(scope, kb_id)
+    require_kb_read(scope, kb_id)
     return base
+
+
 @router.patch("/{kb_id}", response_model=KnowledgeBase)
 async def update_kb(
     kb_id: str,
@@ -60,7 +71,7 @@ async def update_kb(
     expected_etag: str | None = None,
 ) -> KnowledgeBase:
     await ensure_kb(container, kb_id)
-    require_kb_access(scope, kb_id)
+    require_kb_manage(scope, kb_id)
     services = await services_for(container)
     return await services.knowledge.update(kb_id, body, expected_etag)
 
@@ -73,7 +84,7 @@ async def delete_kb(
     expected_etag: str | None = None,
 ) -> None:
     await ensure_kb(container, kb_id)
-    require_kb_access(scope, kb_id)
+    require_kb_manage(scope, kb_id)
     services = await services_for(container)
     await services.knowledge.delete(kb_id, expected_etag)
 
@@ -83,7 +94,7 @@ async def publish_kb(
     kb_id: str, body: PublishRequest, container: ContainerDep, scope: ScopeDep
 ) -> KnowledgeBase:
     await ensure_kb(container, kb_id)
-    require_kb_access(scope, kb_id)
+    require_kb_manage(scope, kb_id)
     services = await services_for(container)
     versions = await services.versions.list(kb_id)
     candidates = [

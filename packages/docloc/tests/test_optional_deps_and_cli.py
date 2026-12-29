@@ -45,10 +45,11 @@ def test_capabilities_reflect_missing_optional_dependencies(
     assert caps["markdown"].available is True
     assert caps["txt"].available is True
 
-    for kind, extra in (("docx", "docx"), ("xlsx", "xlsx"), ("pdf", "pdf")):
+    for kind, pkg in (("docx", "python-docx"), ("xlsx", "openpyxl"), ("pdf", "pypdf")):
         assert caps[kind].available is False
-        assert caps[kind].extra == extra
-        assert f"docloc[{extra}]" in caps[kind].diagnostic
+        assert caps[kind].extra is None
+        assert pkg in caps[kind].diagnostic
+        assert "required dependencies" in caps[kind].diagnostic
 
 
 def test_parse_raises_parser_unavailable_when_optional_dep_missing(
@@ -64,11 +65,12 @@ def test_parse_raises_parser_unavailable_when_optional_dep_missing(
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
 
-    for kind, extra in (("docx", "docx"), ("xlsx", "xlsx"), ("pdf", "pdf")):
+    for kind, pkg in (("docx", "python-docx"), ("xlsx", "openpyxl"), ("pdf", "pypdf")):
         with pytest.raises(ParseError) as exc_info:
             parse_bytes(b"placeholder", kind=kind)
         assert exc_info.value.code == ErrorCode.PARSER_UNAVAILABLE
-        assert f"docloc[{extra}]" in exc_info.value.message
+        assert pkg in exc_info.value.message
+        assert "required dependencies" in exc_info.value.message
 
     # Core text/markdown parsing continues to work with zero optional deps.
     doc = parse_bytes("# 标题\n\n正文内容。\n".encode(), kind="md")
@@ -152,10 +154,97 @@ def test_cli_error_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert main(["parse", str(missing)]) == 2
     assert capsys.readouterr().err.strip()
 
+    directory = tmp_path / "a_dir"
+    directory.mkdir()
+    assert main(["parse", str(directory)]) == 2
+    assert capsys.readouterr().err.strip()
+
     unknown = tmp_path / "binary.exe"
     unknown.write_bytes(b"MZ")
     assert main(["parse", str(unknown)]) == 2
     assert "UNSUPPORTED_FORMAT" in capsys.readouterr().err
+
+
+def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    import docloc
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--version"])
+    assert exc_info.value.code == 0
+    assert docloc.__version__ in capsys.readouterr().out
+
+
+def test_parse_file_does_not_ignore_explicit_empty_kind(tmp_path: Path) -> None:
+    md_file = tmp_path / "guide.md"
+    md_file.write_text("# Title\n", encoding="utf-8")
+    with pytest.raises(ParseError) as exc_info:
+        ParserRegistry().parse_file(md_file, kind="")
+    assert exc_info.value.code == ErrorCode.UNSUPPORTED_FORMAT
+
+
+def test_verify_release_deps_and_sdist_guardrails(tmp_path: Path) -> None:
+    import importlib.util
+    import tarfile
+    import tomllib
+
+    pkg_root = Path(__file__).resolve().parents[1]
+    script_path = pkg_root / "scripts" / "verify_release.py"
+    spec = importlib.util.spec_from_file_location("docloc_verify_release", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    pyproject = tomllib.loads((pkg_root / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = {
+        dep.split(">=", 1)[0].split("<", 1)[0].strip().lower().replace("_", "-")
+        for dep in pyproject["project"]["dependencies"]
+    }
+    assert mod.EXPECTED_REQUIRED_DEPS == declared
+    assert "striprtf" not in mod.EXPECTED_REQUIRED_DEPS
+    readme_text = (pkg_root / "README.md").read_text(encoding="utf-8")
+    assert "striprtf" not in readme_text
+    mod._check_readme(pkg_root / "README.md")
+
+    def _make_tar(target: Path, names: list[str]) -> None:
+        with tarfile.open(target, "w:gz") as tf:
+            for name in names:
+                raw = b"ok"
+                info = tarfile.TarInfo(name=name)
+                info.size = len(raw)
+                tf.addfile(info, io.BytesIO(raw))
+
+    clean = tmp_path / "docloc-0.3.0.tar.gz"
+    _make_tar(
+        clean,
+        [
+            "docloc-0.3.0/pyproject.toml",
+            "docloc-0.3.0/LICENSE",
+            "docloc-0.3.0/README.md",
+            "docloc-0.3.0/src/docloc/__init__.py",
+            "docloc-0.3.0/src/docloc/py.typed",
+        ],
+    )
+    mod._check_sdist_contents(clean)
+
+    for forbidden in (
+        "docloc-0.3.0/uv.lock",
+        "docloc-0.3.0/.gitattributes",
+        "docloc-0.3.0/.workflow/docloc-ci.yml",
+    ):
+        dirty = tmp_path / "dirty.tar.gz"
+        _make_tar(
+            dirty,
+            [
+                "docloc-0.3.0/pyproject.toml",
+                "docloc-0.3.0/LICENSE",
+                "docloc-0.3.0/README.md",
+                "docloc-0.3.0/src/docloc/__init__.py",
+                "docloc-0.3.0/src/docloc/py.typed",
+                forbidden,
+            ],
+        )
+        with pytest.raises(SystemExit, match="forbidden"):
+            mod._check_sdist_contents(dirty)
 
 
 def test_cli_redirect_stdout_unicode_spaces_and_crlf(tmp_path: Path) -> None:

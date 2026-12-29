@@ -4,6 +4,7 @@ import {
   canSubmit,
   createState,
   describeError,
+  describeLocator,
   reduce,
   type WidgetState,
 } from "../../WebWidget/src/state.js";
@@ -197,11 +198,40 @@ test("every locator kind is described for the citation meta line", () => {
     [{ kind: "markdown_lines", start_line: 4, end_line: 6 }, "第 4–6 行"],
     [{ kind: "text_lines", start_line: 2, end_line: 2 }, "第 2 行"],
     [{ kind: "text_lines" }, "行定位"],
-    [{ kind: "word_paragraph", paragraph: 2 }, "第 2 段"],
+    [{ kind: "word_paragraph", paragraph: 0 }, "第 1 段"],
+    [{ kind: "word_paragraph", paragraph: 2 }, "第 3 段"],
     [{ kind: "word_paragraph", heading: "标题" }, "标题"],
+    [{ kind: "word_paragraph" }, "Word 段落"],
+    [{ kind: "word_table", table: 0 }, "Word 表格 1"],
+    [{ kind: "word_table", paragraph: 1, heading: "参数" }, "参数 · 表格 2"],
     [{ kind: "word_table", heading: "表" }, "表"],
+    [{ kind: "word_table" }, "Word 表格"],
     [{ kind: "excel_range", sheet: "S1", cell_range: "A1:B2" }, "S1 · A1:B2"],
     [{ kind: "excel_range" }, "Excel 区域"],
+    [{ kind: "slide_page", page: 2 }, "第 2 页幻灯片"],
+    [{ kind: "slide_page", heading: "概述" }, "概述"],
+    [{ kind: "slide_page" }, "幻灯片"],
+    [{ kind: "slide_table", page: 2, table: 0 }, "第 2 页幻灯片 · 表格 1"],
+    [{ kind: "slide_table", heading: "参数表" }, "参数表"],
+    [{ kind: "slide_table" }, "幻灯片表格"],
+    [{ kind: "html_block", heading: "安装" }, "安装"],
+    [{ kind: "html_block", paragraph: 0 }, "HTML 第 1 段"],
+    [{ kind: "html_block" }, "HTML 正文"],
+    [{ kind: "html_table", table: 1 }, "HTML 表格 2"],
+    [{ kind: "html_table", heading: "配置表" }, "配置表"],
+    [{ kind: "html_table" }, "HTML 表格"],
+    [{ kind: "epub_section", page: 3, heading: "第三章" }, "第 3 章 · 第三章"],
+    [{ kind: "epub_section", page: 1, paragraph: 2 }, "第 1 章 · 第 3 段"],
+    [{ kind: "epub_section" }, "电子书章节"],
+    [{ kind: "epub_table", page: 2, table: 0 }, "第 2 章 · 表格 1"],
+    [{ kind: "epub_table", heading: "书内表" }, "书内表"],
+    [{ kind: "epub_table" }, "电子书表格"],
+    [{ kind: "help_topic", page: 4, heading: "命令行" }, "帮助主题 4 · 命令行"],
+    [{ kind: "help_topic", page: 1, paragraph: 0 }, "帮助主题 1 · 第 1 段"],
+    [{ kind: "help_topic" }, "帮助主题"],
+    [{ kind: "help_table", page: 2, table: 1 }, "帮助主题 2 · 表格 2"],
+    [{ kind: "help_table", heading: "帮助表" }, "帮助表"],
+    [{ kind: "help_table" }, "帮助表格"],
     [{ kind: "qa_fields" }, "问答条目"],
     [{ kind: "unknown_kind", heading: "章" }, "章"],
     [{ kind: "unknown_kind" }, "原文位置"],
@@ -212,6 +242,41 @@ test("every locator kind is described for the citation meta line", () => {
       event: ev({ event: "citation.ready", data: { citation: citationFixture({ locator }) } }),
     });
     expect(turn.answer?.citations[0]?.locator).toBe(expected);
+  }
+});
+
+test("describeLocator normalizes whitespace headings, suppresses synthetic table N, and keeps table headings", () => {
+  const cases: Array<[Record<string, unknown>, string]> = [
+    [{ kind: "word_paragraph", heading: "   " }, "Word 段落"],
+    [{ kind: "word_paragraph", heading: "" }, "Word 段落"],
+    [{ kind: "word_paragraph", heading: "  概述  " }, "概述"],
+    [{ kind: "word_table", table: 0, heading: "table 1" }, "Word 表格 1"],
+    [{ kind: "word_table", table: null, heading: "table 1" }, "Word 表格"],
+    [{ kind: "word_table", table: 1, heading: "Table 2" }, "Word 表格 2"],
+    [{ kind: "word_table", table: 0, heading: "  参数表  " }, "参数表 · 表格 1"],
+    [{ kind: "html_table", table: 0, heading: "table 1" }, "HTML 表格 1"],
+    [{ kind: "html_table", table: null, heading: "table 1" }, "HTML 表格"],
+    [{ kind: "html_table", table: 1, heading: "配置项" }, "配置项 · 表格 2"],
+    [{ kind: "slide_table", page: 2, table: 0, heading: "table 1" }, "第 2 页幻灯片 · 表格 1"],
+    [{ kind: "slide_table", page: 2, table: null, heading: "table 1" }, "第 2 页幻灯片"],
+    [{ kind: "slide_table", table: null, heading: "table 1" }, "幻灯片表格"],
+    [{ kind: "slide_table", page: 2, table: 0, heading: "规格" }, "第 2 页幻灯片 · 表格 1 · 规格"],
+    [{ kind: "slide_table", page: 2, heading: "附表" }, "第 2 页幻灯片 · 附表"],
+    [{ kind: "epub_table", page: 3, table: 0, heading: "Table 1" }, "第 3 章 · 表格 1"],
+    [{ kind: "epub_table", page: 3, table: null, heading: "table 1" }, "第 3 章"],
+    [{ kind: "epub_table", table: null, heading: "table 1" }, "电子书表格"],
+    [{ kind: "epub_table", page: 3, table: 1, heading: "索引表" }, "第 3 章 · 表格 2 · 索引表"],
+    [{ kind: "epub_table", page: 3, heading: "目录表" }, "第 3 章 · 目录表"],
+    [{ kind: "help_table", page: 4, table: 0, heading: "table 3" }, "帮助主题 4 · 表格 1"],
+    [{ kind: "help_table", page: 4, table: null, heading: "table 1" }, "帮助主题 4"],
+    [{ kind: "help_table", table: null, heading: "table 1" }, "帮助表格"],
+    [{ kind: "help_table", page: 4, table: 0, heading: "错误码" }, "帮助主题 4 · 表格 1 · 错误码"],
+    [{ kind: "help_table", page: 4, heading: "参数说明" }, "帮助主题 4 · 参数说明"],
+    [{ kind: "qa_fields", heading: "   " }, "问答条目"],
+    [{ kind: "unknown_kind", heading: "   " }, "原文位置"],
+  ];
+  for (const [locator, expected] of cases) {
+    expect(describeLocator(locator as any)).toBe(expected);
   }
 });
 
@@ -312,9 +377,27 @@ test("applyAnswerEvent updates a history turn in place and moves it on terminal"
 });
 
 test("terminal variants record refusal, failure and cancellation with their flags", () => {
-  const refused = reduce(BASE, { type: "stream/event", event: ev({ event: "answer.refused", data: { reason: "EVIDENCE_INSUFFICIENT" } }) });
+  const populated = withAnswer(createState({}), {
+    answer: {
+      ...withAnswer(createState({})).answer!,
+      sentences: ["旧句"],
+      points: [{ point_id: "p1", text: "旧要点", citation_ids: ["cit1"], status: "verified" }],
+      coverageNote: "旧覆盖说明",
+      sources: [{ evidenceId: "e1", ref: 1, citationId: "cit1", kbName: "kb", documentTitle: "doc", selected: true, selectionReason: "r" }],
+      citations: [{
+        citation_id: "cit1", quote: "q", kb_id: "kb1", version_id: "v1", revision_id: "r1",
+        revision_digest: "d", content_hash: "h", locator: null, detail: null, detailLoading: false, detailError: null,
+      }],
+    },
+  });
+  const refused = reduce(populated, { type: "stream/event", event: ev({ event: "answer.refused", data: { reason: "EVIDENCE_INSUFFICIENT" } }) });
   expect(refused.history.at(-1)?.status).toBe("refused");
   expect(refused.history.at(-1)?.refusalReason).toBe("EVIDENCE_INSUFFICIENT");
+  expect(refused.history.at(-1)?.sentences).toEqual([]);
+  expect(refused.history.at(-1)?.points).toEqual([]);
+  expect(refused.history.at(-1)?.coverageNote).toBe("");
+  expect(refused.history.at(-1)?.sources).toEqual([]);
+  expect(refused.history.at(-1)?.citations).toEqual([]);
   const failed = reduce(BASE, { type: "stream/event", event: ev({ event: "answer.failed", data: { reason: "FORMAT_INVALID", incomplete: true } }) });
   expect(failed.history.at(-1)?.errorCode).toBe("FORMAT_INVALID");
   expect(failed.history.at(-1)?.incomplete).toBe(true);

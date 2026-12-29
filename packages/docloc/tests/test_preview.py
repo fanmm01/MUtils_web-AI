@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 from dataclasses import replace
 
+import pytest
+
 from docloc import (
     Chunk,
     Locator,
@@ -233,3 +235,191 @@ def test_excel_preview_stays_in_source_sheet_with_adjacent_duplicate_sheet() -> 
         locator=replace(sheet1_target.locator, sheet="Sheet2"),
     )
     assert locate_chunk_in_projection(wrong_sheet, projection).status == "unavailable"
+
+
+def test_csv_preview_exact_row_range_avoids_prefix_and_repeated_header_traps() -> None:
+    # 1. Prefix trap: row 2 "a\t10" starts with row 3 "a\t1", and blank line shifts row numbers.
+    csv_raw = (
+        b"k,v\r\n"
+        b"a,10\r\n"
+        b"\r\n"
+        b"k,v\r\n"  # row 4 duplicates the header right above row 5!
+        b"a,1\r\n"  # row 5
+        b"a,1\r\n"  # row 6 duplicates row 5 verbatim
+    )
+    doc = parse_bytes(csv_raw, kind="csv", source_name="trap.csv")
+    chunks = chunk_document(doc, target_tokens=100, overlap_tokens=10, table_mode="row")
+    proj = build_reading_projection(doc)
+
+    # Row 5 (block line 4 because line 3 in source was blank) must highlight lines 1 and 4!
+    row5 = next(c for c in chunks if c.locator.cell_range == "A1:B1,A5:B5")
+    ctx5 = extract_context_window(proj, row5, before=0, after=0)
+    assert ctx5.status == "mapped"
+    assert ctx5.cited_ranges == ((1, 1), (4, 4))
+
+    # Row 6 (identical text to row 5) is disambiguated via cell_range -> lines 1 and 5!
+    row6 = next(c for c in chunks if c.locator.cell_range == "A1:B1,A6:B6")
+    ctx6 = extract_context_window(proj, row6, before=0, after=0)
+    assert ctx6.status == "mapped"
+    assert ctx6.cited_ranges == ((1, 1), (5, 5))
+
+    # Tampered cell_range pointing at row 2 ("a\t10") must fail honestly.
+    bad_range = replace(row5, locator=replace(row5.locator, cell_range="A1:B1,A2:B2"))
+    assert locate_chunk_in_projection(bad_range, proj).status == "unavailable"
+
+    # Leading empty cell ("\tval") must NOT collide with col-A ("val").
+    lead_doc = parse_bytes(b"c1,c2\nval,\n,val\n", kind="csv", source_name="lead.csv")
+    lead_chunks = chunk_document(lead_doc, table_mode="row")
+    lead_proj = build_reading_projection(lead_doc)
+    assert locate_chunk_in_projection(lead_chunks[1], lead_proj).ranges == ((1, 1), (3, 3))
+
+
+def test_word_table_preview_avoids_prefix_match_and_flags_duplicate_rows_ambiguous() -> None:
+    rows = (
+        TableRow(row_number=1, cells=("k", "v")),
+        TableRow(row_number=2, cells=("a", "10")),
+        TableRow(row_number=3, cells=("a", "1")),
+        TableRow(row_number=4, cells=("dup", "x")),
+        TableRow(row_number=5, cells=("dup", "x")),
+    )
+    doc = ParsedDocument(
+        blocks=[
+            ParsedBlock(
+                text="\n".join(r.text for r in rows),
+                locator=Locator(kind=LocatorKind.WORD_TABLE, table=0),
+                rows=rows,
+            )
+        ],
+        format="docx",
+    )
+    chunks = chunk_document(doc, table_mode="row")
+    proj = build_reading_projection(doc)
+
+    # Row 3 ("a\t1") must NOT prefix-match row 2 ("a\t10").
+    row3 = next(c for c in chunks if c.text.endswith("\na\t1"))
+    m3 = locate_chunk_in_projection(row3, proj)
+    assert m3.status == "mapped"
+    assert m3.ranges == ((1, 1), (3, 3))
+
+    # Duplicate rows in WORD_TABLE (no cell_range coordinate) must be marked ambiguous.
+    dup = next(c for c in chunks if "dup" in c.text)
+    assert locate_chunk_in_projection(dup, proj).status == "ambiguous"
+
+    # Unexpected cell_range on non-spreadsheet table chunk must be rejected.
+    bad_word = replace(row3, locator=replace(row3.locator, cell_range="A1:B1,A3:B3"))
+    assert locate_chunk_in_projection(bad_word, proj).status == "unavailable"
+
+
+def test_table_preview_rejects_wrong_column_and_noncanonical_cell_ranges() -> None:
+    csv_raw = b"k,v\r\na,10\r\n\r\nk,v\r\na,1\r\na,2\r\n"
+    doc = parse_bytes(csv_raw, kind="csv", source_name="cols.csv")
+    chunks = chunk_document(doc, target_tokens=100, overlap_tokens=10, table_mode="row")
+    proj = build_reading_projection(doc)
+    row5 = next(c for c in chunks if c.locator.cell_range == "A1:B1,A5:B5")
+
+    invalid_ranges: list[str | None] = [
+        "Z1:Z1,Z5:Z5",  # wrong columns entirely
+        "A1:C1,A5:C5",  # wider than 2-column table
+        "A1:A1,A5:A5",  # narrower than 2-column table
+        "B1:B1,B5:B5",  # does not start at column A
+        "B1:A1,B5:A5",  # reversed columns
+        "a1:b1,a5:b5",  # lowercase non-canonical
+        "A1,A5",  # single-cell shorthand on 2-column table
+        "A01:B01,A05:B05",  # leading zeros
+        "A1:B1, A5:B5",  # whitespace inside range list
+        "A4:B5",  # starts at repeated mid-table header instead of row 1
+        "A5:B5,A1:B1",  # out-of-order ranges
+        None,  # missing range on real spreadsheet table
+    ]
+    for bad in invalid_ranges:
+        forged = replace(row5, locator=replace(row5.locator, cell_range=bad))
+        assert locate_chunk_in_projection(forged, proj).status == "unavailable", bad
+
+    with pytest.raises(ValueError, match="cell_range must not be blank"):
+        replace(row5.locator, cell_range="")
+
+    # Unmerged contiguous range ("A1:B1,A2:B2" instead of "A1:B2") must also fail.
+    row2 = next(c for c in chunks if c.locator.cell_range == "A1:B2")
+    unmerged = replace(row2, locator=replace(row2.locator, cell_range="A1:B1,A2:B2"))
+    assert locate_chunk_in_projection(unmerged, proj).status == "unavailable"
+
+    # Non-consecutive populated data rows ("A1:B2,A6:B6" skipping rows 4-5) must fail.
+    non_consec = replace(
+        row2,
+        text="k\tv\na\t10\na\t2",
+        locator=replace(row2.locator, cell_range="A1:B2,A6:B6"),
+    )
+    assert locate_chunk_in_projection(non_consec, proj).status == "unavailable"
+
+
+def test_inline_matching_rejects_whitespace_only_and_empty_boundary_lines() -> None:
+    doc = ParsedDocument(reading_text="hello\nworld", reading_format="text")
+    proj = build_reading_projection(doc)
+    for bad_text in (" \n ", "   ", "\t\n\t", " \nworld", "hello\n "):
+        chunk = _chunk(bad_text, Locator(kind=LocatorKind.TEXT_LINES))
+        assert locate_chunk_in_projection(chunk, proj).status == "unavailable", repr(bad_text)
+        hinted = _chunk(
+            bad_text,
+            Locator(kind=LocatorKind.TEXT_LINES, start_line=1, end_line=2),
+        )
+        assert locate_chunk_in_projection(hinted, proj).status == "unavailable", repr(bad_text)
+
+    joined_doc = ParsedDocument(
+        blocks=[
+            ParsedBlock(
+                text="hello\nworld",
+                locator=Locator(kind=LocatorKind.WORD_PARAGRAPH, paragraph=0),
+            )
+        ],
+        format="docx",
+    )
+    joined_proj = build_reading_projection(joined_doc)
+    for bad_text in (" \n ", " \nworld", "hello\n "):
+        chunk = _chunk(bad_text, Locator(kind=LocatorKind.WORD_PARAGRAPH, paragraph=0))
+        assert locate_chunk_in_projection(chunk, joined_proj).status == "unavailable"
+
+    # An actual blank line before "world" still matches exactly.
+    blank_doc = ParsedDocument(reading_text="\nworld", reading_format="text")
+    blank_proj = build_reading_projection(blank_doc)
+    exact_blank = _chunk(" \nworld", Locator(kind=LocatorKind.TEXT_LINES))
+    assert locate_chunk_in_projection(exact_blank, blank_proj).ranges == ((1, 2),)
+
+
+def test_joined_blocks_strictly_matches_kind_and_all_metadata() -> None:
+    doc = ParsedDocument(
+        blocks=[
+            ParsedBlock(
+                text="section body",
+                locator=Locator(
+                    kind=LocatorKind.EPUB_SECTION,
+                    page=2,
+                    sheet="Main",
+                    table=1,
+                    paragraph=3,
+                    heading="Intro",
+                ),
+                heading="Intro",
+            )
+        ],
+        format="epub",
+    )
+    chunk = chunk_document(doc, target_tokens=50, overlap_tokens=5)[0]
+    proj = build_reading_projection(doc)
+    assert proj.basis == "joined-blocks"
+    assert locate_chunk_in_projection(chunk, proj).status == "mapped"
+
+    for update in (
+        {"kind": LocatorKind.HELP_TOPIC},
+        {"sheet": None},
+        {"sheet": "Other"},
+        {"page": None},
+        {"page": 9},
+        {"table": None},
+        {"table": 9},
+        {"paragraph": None},
+        {"paragraph": 9},
+        {"heading": None},
+        {"heading": "WRONG"},
+    ):
+        forged = replace(chunk, locator=replace(chunk.locator, **update))
+        assert locate_chunk_in_projection(forged, proj).status == "unavailable", update

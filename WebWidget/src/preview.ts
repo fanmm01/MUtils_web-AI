@@ -17,10 +17,10 @@ export interface PreviewLine {
 }
 
 export interface PreviewWindow {
-  start_line: number;
-  end_line: number;
+  start_line?: number;
+  end_line?: number;
   cited_ranges?: Array<[number, number]>;
-  lines: PreviewLine[];
+  lines?: PreviewLine[];
 }
 
 export interface PreviewData {
@@ -41,7 +41,7 @@ export interface PreviewState {
 export interface PreviewController {
   readonly element: HTMLElement;
   show(anchor: HTMLElement, request: () => Promise<PreviewData>): void;
-  hide(anchor?: HTMLElement): void;
+  hide(anchor?: HTMLElement, options?: { immediate?: boolean }): void;
   destroy(): void;
 }
 
@@ -69,6 +69,7 @@ export function createPreviewController(): PreviewController {
   let requestSerial = 0;
   let cacheBytes = 0;
   let destroyed = false;
+  let suppressedAnchor: HTMLElement | null = null;
 
   const clearTimers = (): void => {
     if (showTimer !== null) clearTimeout(showTimer);
@@ -113,6 +114,20 @@ export function createPreviewController(): PreviewController {
     }
     const { data, loading, error, anchor } = current;
     panel.hidden = false;
+    const closeButton = h(
+      "button",
+      {
+        type: "button",
+        class: "qa-hover-preview-close",
+        "aria-label": "关闭预览",
+      },
+      "×",
+    );
+    closeButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      dismiss(true);
+    });
+    panel.append(h("div", { class: "qa-hover-preview-header" }, closeButton));
     if (loading) {
       panel.append(h("p", { class: "qa-hover-preview-status" }, "正在读取上下文…"));
     } else if (error) {
@@ -129,10 +144,14 @@ export function createPreviewController(): PreviewController {
           panel.append(h("blockquote", { class: "qa-hover-preview-quote" }, data.quoted));
         }
       } else {
-        for (const window of data.windows ?? []) {
+        let renderedLines = 0;
+        for (const win of data.windows ?? []) {
+          const lines = Array.isArray(win.lines) ? win.lines : [];
+          if (lines.length === 0) continue;
+          renderedLines += lines.length;
           const list = h("ol", { class: "qa-hover-preview-lines" });
-          list.start = window.start_line;
-          for (const line of window.lines) {
+          if (typeof win.start_line === "number") list.start = win.start_line;
+          for (const line of lines) {
             list.append(
               h(
                 "li",
@@ -144,7 +163,7 @@ export function createPreviewController(): PreviewController {
           }
           panel.append(list);
         }
-        if (!(data.windows ?? []).length) {
+        if (renderedLines === 0) {
           panel.append(h("p", { class: "qa-hover-preview-status" }, "没有可显示的上下文。"));
         }
       }
@@ -167,14 +186,32 @@ export function createPreviewController(): PreviewController {
     const box = element.getBoundingClientRect();
     let top = rect.bottom + 8;
     if (top + box.height > viewportHeight - 12) {
-      top = Math.max(12, rect.top - box.height - 8);
+      top = rect.top - box.height - 8;
     }
-    let left = rect.left;
-    if (left + box.width > viewportWidth - 12) {
-      left = Math.max(12, viewportWidth - box.width - 12);
-    }
+    top = Math.max(12, Math.min(top, Math.max(12, viewportHeight - box.height - 12)));
+    const left = Math.max(12, Math.min(rect.left, Math.max(12, viewportWidth - box.width - 12)));
     element.style.top = `${Math.round(top)}px`;
     element.style.left = `${Math.round(left)}px`;
+  };
+
+  const hideNow = (): void => {
+    clearTimers();
+    requestSerial += 1;
+    current = null;
+    render();
+  };
+
+  const dismiss = (restoreFocus: boolean): void => {
+    const anchor = current?.anchor ?? null;
+    hideNow();
+    if (restoreFocus && anchor && anchor.isConnected) {
+      suppressedAnchor = anchor;
+      try {
+        anchor.focus?.();
+      } finally {
+        if (suppressedAnchor === anchor) suppressedAnchor = null;
+      }
+    }
   };
 
   const start = (anchor: HTMLElement, request: () => Promise<PreviewData>): void => {
@@ -206,6 +243,10 @@ export function createPreviewController(): PreviewController {
 
   const show = (anchor: HTMLElement, request: () => Promise<PreviewData>): void => {
     if (destroyed) return;
+    if (suppressedAnchor === anchor) {
+      suppressedAnchor = null;
+      return;
+    }
     if (hideTimer !== null) {
       clearTimeout(hideTimer);
       hideTimer = null;
@@ -218,11 +259,16 @@ export function createPreviewController(): PreviewController {
     }, SHOW_DELAY_MS);
   };
 
-  const hide = (anchor?: HTMLElement): void => {
+  const hide = (anchor?: HTMLElement, options?: { immediate?: boolean }): void => {
     if (anchor && current?.anchor !== anchor && showTimer === null) return;
+    if (options?.immediate) {
+      hideNow();
+      return;
+    }
     clearTimers();
     hideTimer = setTimeout(() => {
       hideTimer = null;
+      requestSerial += 1;
       current = null;
       render();
     }, HIDE_DELAY_MS);
@@ -237,20 +283,41 @@ export function createPreviewController(): PreviewController {
   panel.addEventListener("mouseleave", () => hide());
   panel.addEventListener("keydown", (event) => {
     if ((event as KeyboardEvent).key === "Escape") {
-      hide();
-      (current?.anchor ?? panel).focus?.();
       event.stopPropagation();
+      dismiss(true);
     }
   });
+  const onDocumentKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || !current) return;
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    const target = event.target as Node | null;
+    const insidePanel = path.includes(panel) || (target !== null && panel.contains(target));
+    dismiss(insidePanel);
+  };
+  const onDocumentOutside = (event: Event): void => {
+    if (!current) return;
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    const target = event.target as Node | null;
+    if (
+      path.includes(panel)
+      || path.includes(current.anchor)
+      || (target !== null && (panel.contains(target) || current.anchor.contains(target)))
+    ) {
+      return;
+    }
+    hideNow();
+  };
   const onScroll = (): void => {
     if (!current) return;
     if (!current.anchor.isConnected) {
-      current = null;
-      render();
+      hideNow();
       return;
     }
     place(panel, current.anchor);
   };
+  document.addEventListener("keydown", onDocumentKeydown);
+  document.addEventListener("pointerdown", onDocumentOutside, true);
+  document.addEventListener("click", onDocumentOutside, true);
   window.addEventListener("scroll", onScroll, true);
   window.addEventListener("resize", onScroll);
 
@@ -260,8 +327,12 @@ export function createPreviewController(): PreviewController {
     hide,
     destroy() {
       destroyed = true;
+      suppressedAnchor = null;
       clearTimers();
       requestSerial += 1;
+      document.removeEventListener("keydown", onDocumentKeydown);
+      document.removeEventListener("pointerdown", onDocumentOutside, true);
+      document.removeEventListener("click", onDocumentOutside, true);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onScroll);
       panel.remove();

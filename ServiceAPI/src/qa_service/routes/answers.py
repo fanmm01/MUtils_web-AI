@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
@@ -40,6 +41,8 @@ router = APIRouter(tags=["answers"])
 SSE_POLL_SECONDS = 0.1
 #: An idle stream emits a comment rather than inventing a terminal event.
 SSE_IDLE_SECONDS = 15.0
+#: SQLite signed 64-bit integer upper bound for event sequence cursors.
+_MAX_EVENT_SEQ = (1 << 63) - 1
 
 
 @router.post("/v1/search", response_model=SearchResult)
@@ -71,33 +74,15 @@ async def ask(
         selection=body.selection,
         inference=body.inference,
     )
-    # Plan §5.2: the idempotency record is consulted before a session is
-    # created. A retry of ``/v1/ask`` must replay the original answer and its
-    # session instead of auto-creating a second session for the same key. The
-    # service compares the stored request hash and the named session, so a key
-    # reused for another question or session is a 409, not a replay.
-    existing = (
-        await services.conversations.idempotent_answer(
-            key, submitted, principal, session_id
-        )
-        if key
-        else None
-    )
-    if existing is not None:
-        current = await services.conversations.get_answer(
-            existing.answer_id, principal, scope
-        )
-        return AskResponse(answer=current)
-    if session_id is None:
-        created = await services.conversations.create(
-            CreateSession(selection=body.selection, inference=body.inference), principal
-        )
-        session_id = created.session_id
-    accepted = await services.conversations.accept(
-        session_id,
+    # Plan §5.2: the idempotency lookup, optional auto-session creation, and
+    # answer acceptance execute inside a single BEGIN IMMEDIATE transaction so
+    # concurrent ``/v1/ask`` calls with ``session_id=None`` and the same key
+    # share one session, one answer, and one execution.
+    accepted = await services.conversations.accept_ask(
         submitted,
         principal,
         scope,
+        session_id=session_id,
         key=key,
     )
     if accepted.status != AnswerTerminal.PENDING:
@@ -121,7 +106,7 @@ async def ask(
     return AskResponse(
         handle=AnswerHandle(
             answer_id=accepted.answer_id,
-            session_id=session_id,
+            session_id=accepted.session_id,
             status=current.status,
             poll_url=f"/v1/answers/{accepted.answer_id}",
             events_url=f"/v1/answers/{accepted.answer_id}/events",
@@ -239,19 +224,27 @@ async def get_citation(
 def _reader_headers() -> dict[str, str]:
     return {
         "Cache-Control": "private, no-store",
+        "Content-Security-Policy": (
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'none';"
+            " base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        ),
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
     }
 
 
-@router.get("/v1/answers/{answer_id}/citations/{citation_id}/document")
+@router.get(
+    "/v1/answers/{answer_id}/citations/{citation_id}/document",
+    response_class=HTMLResponse,
+    responses={200: {"content": {"text/markdown": {"schema": {"type": "string"}}}}},
+)
 async def citation_document(
     answer_id: str,
     citation_id: str,
     container: ContainerDep,
     principal: PrincipalDep,
     scope: ScopeDep,
-    format: str = "html",
+    format: Literal["html", "markdown"] = "html",
 ):
     """Read-only full document for one authorized citation.
 
@@ -319,17 +312,30 @@ async def answer_events(
     assert services.conversations is not None
     after = 0
     header = request.headers.get("Last-Event-ID")
-    if header:
+    if header is not None:
         try:
             after = int(header)
         except ValueError as exc:
             raise ValidationFailed(
                 [ErrorDetail(field="Last-Event-ID", reason="must be an integer")]
             ) from exc
+        if after < 0 or after > _MAX_EVENT_SEQ:
+            raise ValidationFailed(
+                [
+                    ErrorDetail(
+                        field="Last-Event-ID",
+                        reason=(
+                            "must not be negative"
+                            if after < 0
+                            else f"must not exceed {_MAX_EVENT_SEQ}"
+                        ),
+                    )
+                ]
+            )
     # Every replay and live poll below uses this scope: a revoked KB must not
     # keep streaming historical answer events.
     events = await services.conversations.answer_events(
-        answer_id, principal, after, access=scope
+        answer_id, principal, after, limit=200, access=scope
     )
     accept = request.headers.get("Accept", "")
     if "text/event-stream" in accept.lower():
@@ -367,7 +373,7 @@ async def answer_events(
                     # The terminal state is durable but its event write may have
                     # raced; drain one final time and then stop.
                     pending = await services.conversations.answer_events(
-                        answer_id, principal, seen, access=scope
+                        answer_id, principal, seen, limit=200, access=scope
                     )
                     if pending:
                         continue
@@ -379,7 +385,7 @@ async def answer_events(
                     yield ": keep-alive\n\n"
                 await asyncio.sleep(SSE_POLL_SECONDS)
                 pending = await services.conversations.answer_events(
-                    answer_id, principal, seen, access=scope
+                    answer_id, principal, seen, limit=200, access=scope
                 )
 
         return StreamingResponse(
@@ -387,7 +393,16 @@ async def answer_events(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+    all_events = list(events)
+    batch = events
+    while len(batch) == 200:
+        batch = await services.conversations.answer_events(
+            answer_id, principal, batch[-1].seq, limit=200, access=scope
+        )
+        if not batch:
+            break
+        all_events.extend(batch)
     return [
         {"id": event.seq, "event": event.event, "data": event.model_dump(mode="json")}
-        for event in events
+        for event in all_events
     ]

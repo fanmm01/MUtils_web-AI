@@ -725,12 +725,17 @@ export interface components {
              * @default null
              */
             start_line?: number | null;
+            /**
+             * Table
+             * @default null
+             */
+            table?: number | null;
         };
         /**
          * LocatorKind
          * @enum {string}
          */
-        AnswerEventV2_LocatorKind: "markdown_lines" | "text_lines" | "word_paragraph" | "word_table" | "excel_range" | "pdf_page" | "slide_page" | "qa_fields";
+        AnswerEventV2_LocatorKind: "markdown_lines" | "text_lines" | "word_paragraph" | "word_table" | "excel_range" | "pdf_page" | "slide_page" | "slide_table" | "html_block" | "html_table" | "epub_section" | "epub_table" | "help_topic" | "help_table" | "qa_fields";
         /**
          * ModelIdentity
          * @description An exact tag is an alias; only a resolved digest pins model bytes.

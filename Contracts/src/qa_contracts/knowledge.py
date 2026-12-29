@@ -34,6 +34,13 @@ class LocatorKind(StrEnum):
     EXCEL_RANGE = "excel_range"
     PDF_PAGE = "pdf_page"
     SLIDE_PAGE = "slide_page"
+    SLIDE_TABLE = "slide_table"
+    HTML_BLOCK = "html_block"
+    HTML_TABLE = "html_table"
+    EPUB_SECTION = "epub_section"
+    EPUB_TABLE = "epub_table"
+    HELP_TOPIC = "help_topic"
+    HELP_TABLE = "help_table"
     QA_FIELDS = "qa_fields"
 
 
@@ -47,7 +54,18 @@ class Locator(ContractModel):
     sheet: str | None = None
     cell_range: str | None = None
     paragraph: int | None = Field(default=None, ge=0)
+    table: int | None = Field(default=None, ge=0)
     heading: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_line_range(self) -> Locator:
+        if (
+            self.start_line is not None
+            and self.end_line is not None
+            and self.end_line < self.start_line
+        ):
+            raise ValueError("end_line must be >= start_line")
+        return self
 
 
 class BlobRef(ContractModel):
@@ -56,10 +74,16 @@ class BlobRef(ContractModel):
     media_type: str = "application/octet-stream"
 
 
+class TableRow(ContractModel):
+    row_number: int = Field(ge=1)
+    cells: list[str] = Field(default_factory=list)
+
+
 class ParsedBlock(ContractModel):
     text: str
     locator: Locator
     heading: str | None = None
+    rows: list[TableRow] | None = None
 
 
 class ParsedDocument(ContractModel):
@@ -368,6 +392,13 @@ class PutDocument(ContractModel):
     # Plan §3.2: a content change builds *and* publishes by default; only an
     # explicit staging request leaves the new snapshot READY but inactive.
     stage: bool = False
+
+    @field_validator("relative_path")
+    @classmethod
+    def _safe_relative_path(cls, value: str | None) -> str | None:
+        if value is not None:
+            _validate_relative_path(value)
+        return value
 
 
 class PutQA(ContractModel):

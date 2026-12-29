@@ -9,6 +9,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 import unicodedata
 from collections import Counter
 from pathlib import Path
@@ -30,6 +31,7 @@ from qa_contracts.selection import PinnedKBTarget, ResolvedScope
 # Han bigrams without depending on a runtime dictionary or model.
 _TERM = re.compile(r"[㐀-鿿]+|[a-z0-9_]+(?:[-./][a-z0-9_]+)*", re.I)
 _REF = re.compile(r"[0-9a-f]{64}\Z")
+_MISSING = object()
 
 
 class ChineseTokenizer:
@@ -213,6 +215,7 @@ class DenseIndex:
         self._root = root
         self._numpy = numpy_enabled
         self._disk_cache = disk_cache
+        self._cache_lock = threading.Lock()
         self._matrices: dict[str, object] = {}
         self._memory: dict[str, bytes] = {}
         self._cache: dict[str, dict[str, object]] = {}
@@ -361,14 +364,19 @@ class DenseIndex:
             from .dense_matrix import dense_candidates, matrix_for
 
             ref = scope.vector_index_ref
-            if ref not in self._matrices:
-                matrix = matrix_for(
+            with self._cache_lock:
+                matrix = self._matrices.get(ref, _MISSING)
+            if matrix is _MISSING:
+                built = matrix_for(
                     rows, ref, self._root if self._disk_cache else None
                 )
-                self._matrices[ref] = matrix
-                if len(self._matrices) > self._MAX_CACHED:
-                    self._matrices.pop(next(iter(self._matrices)), None)
-            matrix = self._matrices.get(ref)
+                with self._cache_lock:
+                    matrix = self._matrices.get(ref, _MISSING)
+                    if matrix is _MISSING:
+                        while len(self._matrices) >= self._MAX_CACHED:
+                            self._matrices.pop(next(iter(self._matrices)), None)
+                        self._matrices[ref] = built
+                        matrix = built
             if matrix is not None:
                 candidates = dense_candidates(matrix, query, k)
         scored: list[tuple[float, int, dict[str, object]]] = []
@@ -400,7 +408,8 @@ class DenseIndex:
         ).encode("utf-8")
         ref = hashlib.sha256(encoded).hexdigest()
         if self._root is None:
-            self._memory[ref] = encoded
+            with self._cache_lock:
+                self._memory[ref] = encoded
             return ref
         self._root.mkdir(parents=True, exist_ok=True)
         target = self._root / f"{ref}.json"
@@ -423,10 +432,11 @@ class DenseIndex:
     def _load_payload(self, ref: str) -> dict[str, object]:
         if not _REF.fullmatch(ref):
             raise ValueError("invalid dense index reference")
-        cached = self._cache.get(ref)
-        if cached is not None:
-            self.cache_hits += 1
-            return cached
+        with self._cache_lock:
+            cached = self._cache.get(ref)
+            if cached is not None:
+                self.cache_hits += 1
+                return cached
         encoded = self._read_encoded(ref)
         # The first read of a ref verifies its content hash; the cache key is
         # that verified hash, so later hits need not re-hash the whole payload.
@@ -435,18 +445,24 @@ class DenseIndex:
         payload = json.loads(encoded)
         if not isinstance(payload, dict):
             raise ValueError("dense index payload is not an object")
-        self.cache_misses += 1
-        if len(self._cache) >= self._MAX_CACHED:
-            self._cache.pop(next(iter(self._cache)))
-        self._cache[ref] = payload
-        return payload
+        with self._cache_lock:
+            cached = self._cache.get(ref)
+            if cached is not None:
+                self.cache_hits += 1
+                return cached
+            self.cache_misses += 1
+            while len(self._cache) >= self._MAX_CACHED:
+                self._cache.pop(next(iter(self._cache)), None)
+            self._cache[ref] = payload
+            return payload
 
     def _read_encoded(self, ref: str) -> bytes:
         if self._root is None:
-            try:
-                return self._memory[ref]
-            except KeyError as exc:
-                raise NotFound("dense index") from exc
+            with self._cache_lock:
+                try:
+                    return self._memory[ref]
+                except KeyError as exc:
+                    raise NotFound("dense index") from exc
         try:
             return (self._root / f"{ref}.json").read_bytes()
         except FileNotFoundError as exc:

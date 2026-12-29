@@ -1,53 +1,43 @@
-"""Format parsers with honest, per-file diagnostics.
+"""Format parsers with honest, per-file diagnostics delegated to ``docloc``.
 
-Supported kinds: ``md``/``txt`` (line locators), ``docx`` (paragraph/table
-locators), ``xlsx``/``xls`` (sheet + cell range), ``pdf`` (real page numbers).
-``doc`` is read through a controlled LibreOffice conversion; when no converter
-is available the file fails with ``CONVERSION_UNAVAILABLE`` instead of pretending
-to be empty. A PDF without a text layer reports ``needs_ocr`` and fails with
-``OCR_REQUIRED`` unless OCR is explicitly enabled and available; it never turns
-into an empty success.
+All 19 document/e-book/help extensions (``md``, ``markdown``, ``txt``, ``rst``,
+``docx``, ``doc``, ``rtf``, ``xlsx``, ``xls``, ``csv``, ``tsv``, ``pptx``,
+``html``, ``htm``, ``mht``, ``mhtml``, ``epub``, ``chm``, ``pdf``) are parsed in
+pure Python via the workspace ``docloc`` library (Word 97–2003 ``.doc`` natively;
+Word 6.0/95 ``.doc`` falls back to LibreOffice when installed),
+while YAML-frontmatter/wikilink Markdown and source-code files remain handled by
+``personal_formats``. PDFs without a text layer report ``needs_ocr`` and fail
+with ``OCR_REQUIRED`` unless OCR is explicitly enabled and available.
 """
 
 from __future__ import annotations
 
 import asyncio
-import codecs
-import csv
-import importlib.util
 import io
+import math
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, BinaryIO
-from zipfile import BadZipFile
 
 import docloc
 from docloc.parsers.base import read_limited
-from qa_contracts.knowledge import Locator, ParsedBlock, ParsedDocument
+from docloc.parsers.text import decode_text
+from qa_contracts.knowledge import Locator, ParsedBlock, ParsedDocument, TableRow
 
-from .personal_formats import (
-    CODE_LANGUAGES,
-    code_document,
-    csv_document,
-    extract_article,
-    markdown_document,
-    pptx_document,
-)
+from .personal_formats import CODE_LANGUAGES, code_document, markdown_document
 
 if TYPE_CHECKING:
     from pypdfium2 import PdfPage
 
-_PERSONAL_EXTENSIONS = ("markdown", "pptx", "csv", "html", "htm", *CODE_LANGUAGES)
-SUPPORTED_EXTENSIONS: tuple[str, ...] = (
-    "md", "txt", "doc", "docx", "xls", "xlsx", "pdf", *_PERSONAL_EXTENSIONS,
-)
+_DOCLOC_EXTENSIONS: tuple[str, ...] = docloc.ParserRegistry().supported_extensions
+_CODE_EXTENSIONS: tuple[str, ...] = tuple(CODE_LANGUAGES)
+SUPPORTED_EXTENSIONS: tuple[str, ...] = (*_DOCLOC_EXTENSIONS, *_CODE_EXTENSIONS)
 
-_TEXT_ENCODINGS = ("utf-8-sig", "utf-8", "gb18030")
 _PDFIUM_LOCK = Lock()  # PDFium calls must be serialized across threads.
 
 
@@ -65,7 +55,6 @@ class ParseOptions:
     max_bytes: int = 200 * 1024 * 1024
     ocr_enabled: bool = False
     conversion_timeout_seconds: int = 60
-    diagnostics: list[str] = field(default_factory=list)
     ocr_language: str = "eng"
 
 
@@ -81,7 +70,11 @@ def detect_kind(relative_path: str) -> str | None:
 
 
 def _to_contract_locator(loc: docloc.Locator) -> Locator:
-    paragraph = loc.table if loc.kind == docloc.LocatorKind.WORD_TABLE else loc.paragraph
+    if loc.kind == docloc.LocatorKind.WORD_TABLE:
+        # Preserve legacy contract convention where WORD_TABLE stores table index in paragraph.
+        paragraph, table = loc.table, None
+    else:
+        paragraph, table = loc.paragraph, loc.table
     return Locator(
         kind=loc.kind.value,
         start_line=loc.start_line,
@@ -90,6 +83,7 @@ def _to_contract_locator(loc: docloc.Locator) -> Locator:
         sheet=loc.sheet,
         cell_range=loc.cell_range,
         paragraph=paragraph,
+        table=table,
         heading=loc.heading,
     )
 
@@ -101,6 +95,14 @@ def _to_contract_document(doc: docloc.ParsedDocument) -> ParsedDocument:
                 text=block.text,
                 locator=_to_contract_locator(block.locator),
                 heading=block.heading,
+                rows=(
+                    [
+                        TableRow(row_number=row.row_number, cells=list(row.cells))
+                        for row in block.rows
+                    ]
+                    if block.rows is not None
+                    else None
+                ),
             )
             for block in doc.blocks
         ],
@@ -118,222 +120,31 @@ def _call_docloc[T](fn: Callable[..., T], *args: object, **kwargs: object) -> T:
         raise ParseFailure(exc.code.value, exc.message) from exc
 
 
-def _decode(data: bytes) -> tuple[str, str]:
-    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
-        encodings = ("utf-32",)
-    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        encodings = ("utf-16",)
-    else:
-        encodings = _TEXT_ENCODINGS
-    for encoding in encodings:
-        try:
-            return data.decode(encoding), encoding
-        except UnicodeDecodeError:
-            continue
-    raise ParseFailure("UNSUPPORTED_ENCODING", "text encoding could not be detected")
-
-
-def _line_blocks(text: str, kind: str) -> list[ParsedBlock]:
-    """Group lines into blocks; a Markdown heading always starts a new block."""
-    blocks: list[ParsedBlock] = []
-    start: int | None = None
-    heading: str | None = None
-    buffer: list[str] = []
-
-    def flush(end: int) -> None:
-        nonlocal start, buffer
-        if start is not None and buffer:
-            body = "\n".join(buffer).strip()
-            if body:
-                blocks.append(
-                    ParsedBlock(
-                        text=body,
-                        locator=Locator(
-                            kind=("markdown_lines" if kind == "md" else "text_lines"),
-                            start_line=start,
-                            end_line=end,
-                            heading=heading,
-                        ),
-                        heading=heading,
-                    )
-                )
-        start, buffer = None, []
-
-    for number, line in enumerate(text.splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped:
-            flush(max(start or number - 1, number - 1))
-            continue
-        if kind == "md" and stripped.startswith("#"):
-            flush(number - 1)
-            heading = stripped.lstrip("#").strip() or None
-            start = number
-            buffer = [line]
-            continue
-        if start is None:
-            start = number
-        buffer.append(line)
-    flush(len(text.splitlines()))
-    return blocks
-
-
 class TextParser:
-    """Keep the text and Markdown block boundaries used in stored revisions."""
+    """Parse Markdown/text via ``docloc`` while preserving frontmatter/wikilink notes."""
 
-    async def parse(self, stream: BinaryIO, options: ParseOptions, kind: str) -> ParsedDocument:
+    async def parse(
+        self,
+        stream: BinaryIO,
+        options: ParseOptions,
+        kind: str,
+        *,
+        source_name: str = "",
+    ) -> ParsedDocument:
         data = _call_docloc(read_limited, stream, options.max_bytes)
-        text, encoding = _decode(data)
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        d_opts = docloc.ParseOptions(max_bytes=options.max_bytes)
         is_markdown = kind in {"md", "markdown"}
-        if is_markdown and (text.startswith("---\n") or "[[" in text):
-            parsed = markdown_document(text)
-            parsed.diagnostics.append(f"decoded as {encoding}")
-            return parsed
-        return ParsedDocument(
-            blocks=_line_blocks(text, "md" if is_markdown else kind),
-            diagnostics=[f"decoded as {encoding}"],
-            reading_text=text,
-            reading_format="markdown" if is_markdown else "text",
+        if is_markdown:
+            text, encoding = _call_docloc(decode_text, data, d_opts)
+            normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+            if normalized.split("\n", 1)[0].rstrip() == "---" or "[[" in normalized:
+                parsed = markdown_document(normalized)
+                parsed.diagnostics.append(f"decoded as {encoding}")
+                return parsed
+        parsed_doc = _call_docloc(
+            docloc.TextParser().parse, data, d_opts, kind=kind, source_name=source_name
         )
-
-
-class WordParser:
-    """Keep Word heading metadata and table text compatible with saved citations."""
-
-    async def parse(self, stream: BinaryIO, options: ParseOptions) -> ParsedDocument:
-        data = _call_docloc(read_limited, stream, options.max_bytes)
-        try:
-            from docx import Document
-            from docx.table import Table
-            from docx.text.paragraph import Paragraph
-        except ImportError as exc:  # pragma: no cover - dependency is declared
-            raise ParseFailure("PARSER_UNAVAILABLE", "python-docx is not installed") from exc
-        try:
-            document = Document(io.BytesIO(data))
-        except Exception as exc:
-            raise ParseFailure("CORRUPT_DOCUMENT", "Word document could not be opened") from exc
-
-        blocks: list[ParsedBlock] = []
-        paragraph_index = 0
-        table_index = 0
-        for item in document.iter_inner_content():
-            if isinstance(item, Paragraph):
-                text = item.text.strip()
-                if text:
-                    style = (item.style.name if item.style is not None else "") or ""
-                    heading = text if style.lower().startswith("heading") else None
-                    blocks.append(
-                        ParsedBlock(
-                            text=text,
-                            locator=Locator(
-                                kind="word_paragraph", paragraph=paragraph_index, heading=heading
-                            ),
-                            heading=heading,
-                        )
-                    )
-                paragraph_index += 1
-            elif isinstance(item, Table):
-                rows = [
-                    "\t".join(cell.text.strip().replace("\n", " ") for cell in row.cells)
-                    for row in item.rows
-                ]
-                text = "\n".join(row for row in rows if row.strip())
-                if text:
-                    blocks.append(
-                        ParsedBlock(
-                            text=text,
-                            locator=Locator(
-                                kind="word_table", paragraph=table_index,
-                                heading=f"table {table_index + 1}",
-                            ),
-                        )
-                    )
-                table_index += 1
-        return ParsedDocument(blocks=blocks, diagnostics=["parsed docx paragraphs and tables"])
-
-
-class ExcelParser:
-    async def parse(self, stream: BinaryIO, options: ParseOptions) -> ParsedDocument:
-        data = _call_docloc(read_limited, stream, options.max_bytes)
-        if data[:4] == b"\xd0\xcf\x11\xe0":
-            return _parse_xls(data)
-        return _parse_xlsx(data)
-
-
-def _col(index: int) -> str:
-    name = ""
-    index += 1
-    while index:
-        index, remainder = divmod(index - 1, 26)
-        name = chr(65 + remainder) + name
-    return name
-
-
-def _sheet_blocks(sheets: list[tuple[str, list[list[str]]]]) -> list[ParsedBlock]:
-    blocks: list[ParsedBlock] = []
-    for sheet, rows in sheets:
-        populated = [(number, row) for number, row in enumerate(rows) if any(row)]
-        if not populated:
-            continue
-        width = max(len(row) for _, row in populated)
-        first = populated[0][0] + 1
-        last = populated[-1][0] + 1
-        text = "\n".join("\t".join(row).rstrip() for _, row in populated)
-        blocks.append(
-            ParsedBlock(
-                text=text,
-                locator=Locator(
-                    kind="excel_range", sheet=sheet,
-                    cell_range=f"A{first}:{_col(width - 1)}{last}",
-                ),
-                heading=sheet,
-            )
-        )
-    return blocks
-
-
-def _parse_xlsx(data: bytes) -> ParsedDocument:
-    """Preserve cell line breaks and worksheet locators used by saved chunks."""
-    try:
-        from openpyxl import load_workbook
-    except ImportError as exc:  # pragma: no cover - dependency is declared
-        raise ParseFailure("PARSER_UNAVAILABLE", "openpyxl is not installed") from exc
-    try:
-        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        try:
-            sheets = [
-                (sheet.title, [
-                    ["" if value is None else str(value) for value in row]
-                    for row in sheet.iter_rows(values_only=True)
-                ])
-                for sheet in workbook.worksheets
-            ]
-        finally:
-            workbook.close()
-    except Exception as exc:
-        raise ParseFailure("CORRUPT_DOCUMENT", "Excel workbook could not be opened") from exc
-    return ParsedDocument(blocks=_sheet_blocks(sheets), diagnostics=["read cached cell values"])
-
-
-def _parse_xls(data: bytes) -> ParsedDocument:
-    try:
-        import xlrd
-    except ImportError as exc:  # pragma: no cover - dependency is declared
-        raise ParseFailure("PARSER_UNAVAILABLE", "xlrd is not installed") from exc
-    try:
-        workbook = xlrd.open_workbook(file_contents=data, on_demand=True)
-    except Exception as exc:
-        raise ParseFailure("CORRUPT_DOCUMENT", "legacy Excel workbook could not be opened") from exc
-    sheets: list[tuple[str, list[list[str]]]] = []
-    for index in range(workbook.nsheets):
-        sheet = workbook.sheet_by_index(index)
-        rows = [
-            ["" if sheet.cell_value(row, col) is None else str(sheet.cell_value(row, col))
-             for col in range(sheet.ncols)]
-            for row in range(sheet.nrows)
-        ]
-        sheets.append((sheet.name, rows))
-    return ParsedDocument(blocks=_sheet_blocks(sheets), diagnostics=["read legacy xls cells"])
+        return _to_contract_document(parsed_doc)
 
 
 class PDFParser:
@@ -341,12 +152,15 @@ class PDFParser:
         self._ocr = ocr or OCRAdapter()
         self._delegate = docloc.PdfParser()
 
-    async def parse(self, stream: BinaryIO, options: ParseOptions) -> ParsedDocument:
+    async def parse(
+        self, stream: BinaryIO, options: ParseOptions, *, source_name: str = ""
+    ) -> ParsedDocument:
         data = _call_docloc(read_limited, stream, options.max_bytes)
         parsed = _call_docloc(
             self._delegate.parse,
             data,
             docloc.ParseOptions(max_bytes=options.max_bytes, fail_on_ocr_required=False),
+            source_name=source_name,
         )
         contract_doc = _to_contract_document(parsed)
         pages = list(contract_doc.blocks)
@@ -464,9 +278,19 @@ class OCRAdapter:
 def _render_ocr_page(page: PdfPage) -> bytes:
     """Render at up to 300 DPI and cap raster size in either dimension."""
     try:
-        scale = min(300 / 72, 4096 / max(page.get_size()))
+        width, height = page.get_size()
+        if (
+            not math.isfinite(width)
+            or not math.isfinite(height)
+            or width <= 0
+            or height <= 0
+        ):
+            raise ParseFailure("OCR_RENDER_FAILED", "PDF page has non-positive dimensions")
+        scale = min(300 / 72, 4096 / max(width, height))
         bitmap = page.render(scale=scale, grayscale=True)
         try:
+            if bitmap.width <= 0 or bitmap.height <= 0 or bitmap.stride <= 0:
+                raise ParseFailure("OCR_RENDER_FAILED", "PDF page rendered an empty bitmap")
             # PGM encodes rows without PDFium's optional stride padding.
             pixels = bytes(bitmap.buffer)
             rows = (
@@ -481,14 +305,10 @@ def _render_ocr_page(page: PdfPage) -> bytes:
 
 
 class LegacyWordAdapter:
-    """Convert ``.doc`` with a controlled, timeout-bound LibreOffice process."""
+    """Optional LibreOffice fallback for pre-Word-97 (.doc) binaries when installed."""
 
-    def check_dependencies(self) -> ParserCapability:
-        binary = self._binary()
-        return ParserCapability(
-            "doc", available=binary is not None,
-            diagnostic="" if binary else "LibreOffice (soffice) is not on PATH",
-        )
+    def is_available(self) -> bool:
+        return self._binary() is not None
 
     def convert(self, data: bytes, options: ParseOptions) -> bytes:
         if len(data) > options.max_bytes:
@@ -538,74 +358,97 @@ class ParserRegistry:
         default_options: ParseOptions | None = None,
     ) -> None:
         self._text = TextParser()
-        self._word = WordParser()
-        self._excel = ExcelParser()
         self._ocr = ocr or OCRAdapter()
         self._pdf = PDFParser(self._ocr)
         self._legacy_word = legacy_word or LegacyWordAdapter()
+        self._docloc = docloc.ParserRegistry()
         self._default_options = default_options or ParseOptions()
 
     def capabilities(self) -> list[ParserCapability]:
-        docloc_caps = {cap.kind: cap for cap in docloc.ParserRegistry().capabilities()}
-        xls_available = importlib.util.find_spec("xlrd") is not None
-        document = self._legacy_word.check_dependencies()
-
-        def _from_docloc(kind: str) -> ParserCapability:
-            cap = docloc_caps[kind]
-            return ParserCapability(cap.kind, available=cap.available, diagnostic=cap.diagnostic)
-
+        docloc_caps = {cap.kind: cap for cap in self._docloc.capabilities()}
         return [
-            _from_docloc("md"),
-            _from_docloc("txt"),
-            _from_docloc("docx"),
-            _from_docloc("xlsx"),
-            ParserCapability(
-                "xls",
-                available=xls_available,
-                diagnostic="" if xls_available else "xlrd is not installed",
+            *(
+                ParserCapability(
+                    kind,
+                    available=docloc_caps[kind].available,
+                    diagnostic=docloc_caps[kind].diagnostic,
+                )
+                for kind in _DOCLOC_EXTENSIONS
+                if kind in docloc_caps
             ),
-            _from_docloc("pdf"),
-            ParserCapability("doc", available=document.available, diagnostic=document.diagnostic),
             self._ocr.check_dependencies(),
-            *(ParserCapability(kind, available=True) for kind in _PERSONAL_EXTENSIONS),
+            *(ParserCapability(kind, available=True) for kind in _CODE_EXTENSIONS),
         ]
 
     async def parse(
-        self, kind: str, stream: BinaryIO, options: ParseOptions | None = None
+        self,
+        kind: str,
+        stream: BinaryIO,
+        options: ParseOptions | None = None,
+        *,
+        source_name: str = "",
     ) -> ParsedDocument:
         resolved = options or self._default_options
-        if kind in {"md", "markdown", "txt"}:
-            return await self._text.parse(stream, resolved, kind)
-        if kind == "docx":
-            return await self._word.parse(stream, resolved)
-        if kind == "xlsx" or kind == "xls":
-            return await self._excel.parse(stream, resolved)
-        if kind == "pdf":
-            return await self._pdf.parse(stream, resolved)
-        if kind == "doc":
-            data = _call_docloc(read_limited, stream, resolved.max_bytes)
-            converted = await asyncio.to_thread(self._legacy_word.convert, data, resolved)
-            parsed = await self._word.parse(io.BytesIO(converted), resolved)
-            parsed.diagnostics.append(
-                "positions map to the converted document, not the .doc binary"
+        normalized = kind.lower().lstrip(".")
+        if normalized in {"md", "markdown", "txt"}:
+            return await self._text.parse(
+                stream, resolved, normalized, source_name=source_name
             )
-            return parsed
-        if kind in _PERSONAL_EXTENSIONS:
+        if normalized == "pdf":
+            return await self._pdf.parse(stream, resolved, source_name=source_name)
+        if normalized == "doc":
             data = _call_docloc(read_limited, stream, resolved.max_bytes)
+            d_opts = docloc.ParseOptions(max_bytes=resolved.max_bytes)
             try:
-                if kind == "pptx":
-                    return await asyncio.to_thread(pptx_document, data)
-                if kind in {"html", "htm"}:
-                    article = await asyncio.to_thread(extract_article, data)
-                    if article is None:
-                        raise ParseFailure("PARSE_FAILED", "HTML has no extractable article")
-                    heading = f"# {article.title}\n\n" if article.title else ""
-                    return markdown_document(heading + article.markdown)
-                text, encoding = _decode(data)
-                text = text.replace("\r\n", "\n").replace("\r", "\n")
-                parsed = csv_document(text) if kind == "csv" else code_document(text, kind)
-                parsed.diagnostics.append(f"decoded as {encoding}")
-                return parsed
-            except (BadZipFile, csv.Error, ValueError, KeyError, OSError) as exc:
-                raise ParseFailure("PARSE_FAILED", f"invalid .{kind} content") from exc
-        raise ParseFailure("UNSUPPORTED_FORMAT", f"no parser for .{kind}")
+                parsed = await asyncio.to_thread(
+                    self._docloc.parse_bytes,
+                    data,
+                    kind="doc",
+                    source_name=source_name,
+                    options=d_opts,
+                )
+                return _to_contract_document(parsed)
+            except docloc.ParseError as exc:
+                if exc.code == docloc.ErrorCode.UNSUPPORTED_FORMAT:
+                    if self._legacy_word.is_available():
+                        converted = await asyncio.to_thread(
+                            self._legacy_word.convert, data, resolved
+                        )
+                        fallback = _call_docloc(
+                            self._docloc.parse_bytes,
+                            converted,
+                            kind="docx",
+                            source_name=source_name,
+                            options=d_opts,
+                        )
+                        contract_doc = _to_contract_document(fallback)
+                        contract_doc.diagnostics.append(
+                            "positions map to the converted document, not the .doc binary"
+                        )
+                        return contract_doc
+                    raise ParseFailure(
+                        "CONVERSION_UNAVAILABLE",
+                        "Word 6.0/95 .doc requires a local LibreOffice converter",
+                    ) from exc
+                raise ParseFailure(exc.code.value, exc.message) from exc
+        if normalized in _DOCLOC_EXTENSIONS:
+            data = _call_docloc(read_limited, stream, resolved.max_bytes)
+            d_opts = docloc.ParseOptions(max_bytes=resolved.max_bytes)
+            parsed = await asyncio.to_thread(
+                _call_docloc,
+                self._docloc.parse_bytes,
+                data,
+                kind=normalized,
+                source_name=source_name,
+                options=d_opts,
+            )
+            return _to_contract_document(parsed)
+        if normalized in CODE_LANGUAGES:
+            data = _call_docloc(read_limited, stream, resolved.max_bytes)
+            d_opts = docloc.ParseOptions(max_bytes=resolved.max_bytes)
+            text, encoding = _call_docloc(decode_text, data, d_opts)
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+            parsed_code = code_document(text, normalized)
+            parsed_code.diagnostics.append(f"decoded as {encoding}")
+            return parsed_code
+        raise ParseFailure("UNSUPPORTED_FORMAT", f"no parser for .{normalized}")

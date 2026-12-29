@@ -330,10 +330,10 @@ test("repeated early EOF exhausts the retry budget instead of reconnecting forev
     onError: (error) => errors.push(error),
     maxRetries: 2,
   });
-  // The initial attempt plus one retry (attempt=1 <= maxRetries=2), then the
-  // next failure increments to 2 and the loop gives up; the retry counter is
-  // not reset by a clean EOF.
-  expect(requests).toBe(2);
+  // The initial attempt plus two retries (attempt=1, 2 <= maxRetries=2), then
+  // the third early EOF increments attempt to 3 > 2 and the loop gives up; the
+  // retry counter is not reset by a clean EOF.
+  expect(requests).toBe(3);
   expect(errors).toHaveLength(0);
 });
 

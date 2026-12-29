@@ -153,18 +153,19 @@ def _binding(
     policy: InferencePolicy = InferencePolicy.CONFIGURED,
     location: ExecutionLocation = ExecutionLocation.CONFIGURED_REMOTE,
 ) -> RoleBinding:
+    ref = OpenAICompatibleRuntime(endpoint=_ENDPOINT).model_ref("gpt-test")
     return RoleBinding(
         role=role,
         policy=policy,
         identity=ModelIdentity(
-            model_id="remote:gpt-test",
-            exact_tag="gpt-test",
+            model_id=ref.model_id,
+            exact_tag=ref.exact_tag,
             digest="sha256:" + "a" * 64,
             identity_status="resolved",
-            runtime_target_id="remote",
+            runtime_target_id=EXTERNAL_RUNTIME_ID,
         ),
         location=location,
-        runtime_target_id="remote",
+        runtime_target_id=EXTERNAL_RUNTIME_ID,
     )
 
 

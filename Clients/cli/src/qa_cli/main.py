@@ -8,6 +8,7 @@ non-interactive mode.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -247,29 +248,140 @@ def _echo_citation_reading(
         typer.echo(f"    完整正文读取失败：{error.code}")
         return
     if source_output:
-        target = Path(source_output)
-        target.mkdir(parents=True, exist_ok=True)
-        name = f"{citation.get('revision_id', citation_id)}.md"
-        (target / name).write_text(markdown, encoding="utf-8")
-        typer.echo(f"    完整正文已保存：{target / name}")
+        target_dir = Path(source_output)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir.resolve()
+        safe_stem = (
+            _sanitize_filename_stem(citation.get("revision_id"))
+            or _sanitize_filename_stem(citation_id)
+            or "citation"
+        )
+        dest = (target / f"{safe_stem}.md").resolve()
+        if dest.parent != target:
+            raise ValueError("refusing to write citation markdown outside source_output")
+        dest.write_text(markdown, encoding="utf-8")
+        typer.echo(f"    完整正文已保存：{dest}")
     else:
         typer.echo("    完整正文：")
         for line in markdown.splitlines():
             typer.echo(f"      {line}")
 
 
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+
+
+def _sanitize_filename_stem(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text in {".", ".."}:
+        return None
+    cleaned = _SAFE_FILENAME_RE.sub("_", text)
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", "_")
+    cleaned = cleaned.strip(".")
+    if not cleaned or cleaned in {".", ".."} or not any(ch.isalnum() for ch in cleaned):
+        return None
+    if cleaned.split(".", 1)[0].lower() in _WINDOWS_RESERVED_STEMS:
+        cleaned = f"_{cleaned}"
+    return cleaned[:120]
+
+
+_SYNTHETIC_TABLE_HEADING = re.compile(r"^table\s+\d+$", re.IGNORECASE)
+
+
 def _describe_locator(locator: dict[str, Any] | None) -> str:
     if not locator:
         return "未提供"
-    labels = {
-        "page": "页", "heading": "标题", "paragraph": "段落", "start_line": "起始行",
-        "end_line": "结束行", "sheet": "工作表", "cell_range": "单元格",
-        "table": "表格", "row": "行", "column": "列", "qa_id": "问答条目",
-    }
-    return " · ".join(
-        f"{label} {locator[field]}"
-        for field, label in labels.items() if locator.get(field) is not None
-    ) or str(locator.get("kind", "原文位置"))
+    kind = locator.get("kind")
+    raw_heading = locator.get("heading")
+    heading = raw_heading.strip() if isinstance(raw_heading, str) and raw_heading.strip() else None
+    table_heading = None if heading and _SYNTHETIC_TABLE_HEADING.fullmatch(heading) else heading
+    page = locator.get("page")
+    start_line = locator.get("start_line")
+    end_line = locator.get("end_line")
+    paragraph = locator.get("paragraph")
+    table = locator.get("table")
+    sheet = locator.get("sheet")
+    cell_range = locator.get("cell_range")
+
+    if kind == "pdf_page":
+        return f"第 {page} 页" if page is not None else (heading or "PDF 页")
+    if kind in {"markdown_lines", "text_lines"}:
+        if start_line is not None:
+            span = (
+                f"{start_line}–{end_line}"
+                if end_line is not None and end_line != start_line
+                else f"{start_line}"
+            )
+            return f"第 {span} 行"
+        return heading or "行定位"
+    if kind == "word_paragraph":
+        return f"第 {paragraph + 1} 段" if paragraph is not None else (heading or "Word 段落")
+    if kind == "word_table":
+        table_idx = table if table is not None else paragraph
+        if table_idx is not None:
+            label = f"表格 {table_idx + 1}"
+            return f"{table_heading} · {label}" if table_heading else f"Word {label}"
+        return table_heading or "Word 表格"
+    if kind == "excel_range":
+        parts = [str(part) for part in (sheet, cell_range) if part]
+        return " · ".join(parts) or (heading or "Excel 区域")
+    if kind == "slide_page":
+        return f"第 {page} 页幻灯片" if page is not None else (heading or "幻灯片")
+    if kind == "slide_table":
+        parts = [
+            f"第 {page} 页幻灯片" if page is not None else None,
+            f"表格 {table + 1}" if table is not None else None,
+            table_heading,
+        ]
+        return " · ".join(part for part in parts if part) or "幻灯片表格"
+    if kind == "html_block":
+        return heading or (f"HTML 第 {paragraph + 1} 段" if paragraph is not None else "HTML 正文")
+    if kind == "html_table":
+        if table is not None:
+            label = f"表格 {table + 1}"
+            return f"{table_heading} · {label}" if table_heading else f"HTML {label}"
+        return table_heading or "HTML 表格"
+    if kind == "epub_section":
+        parts = [
+            f"第 {page} 章" if page is not None else None,
+            heading or (f"第 {paragraph + 1} 段" if paragraph is not None else None),
+        ]
+        return " · ".join(part for part in parts if part) or "电子书章节"
+    if kind == "epub_table":
+        parts = [
+            f"第 {page} 章" if page is not None else None,
+            f"表格 {table + 1}" if table is not None else None,
+            table_heading,
+        ]
+        return " · ".join(part for part in parts if part) or "电子书表格"
+    if kind == "help_topic":
+        parts = [
+            f"帮助主题 {page}" if page is not None else None,
+            heading or (f"第 {paragraph + 1} 段" if paragraph is not None else None),
+        ]
+        return " · ".join(part for part in parts if part) or "帮助主题"
+    if kind == "help_table":
+        parts = [
+            f"帮助主题 {page}" if page is not None else None,
+            f"表格 {table + 1}" if table is not None else None,
+            table_heading,
+        ]
+        return " · ".join(part for part in parts if part) or "帮助表格"
+    if kind == "qa_fields":
+        return "问答条目"
+    return heading or str(kind or "原文位置")
 
 
 def _follow_answer(
@@ -614,7 +726,7 @@ def ask(
     candidate_kb: Annotated[list[str] | None, typer.Option("--candidate-kb")] = None,
     max_kbs: Annotated[int | None, typer.Option("--max-kbs")] = None,
     inference_profile: Annotated[str | None, typer.Option("--inference-profile")] = None,
-    inference_policy: Annotated[str, typer.Option("--inference-policy")] = "local_only",
+    inference_policy: Annotated[str | None, typer.Option("--inference-policy")] = None,
     session_id: Annotated[str | None, typer.Option("--session")] = None,
     key: Annotated[str | None, typer.Option("--idempotency-key")] = None,
     wait_seconds: Annotated[
@@ -635,7 +747,11 @@ def ask(
     ] = False,
 ) -> None:
     selection = _selection(kb, auto, candidate_kb, max_kbs)
-    inference = {"profile_id": inference_profile, "policy": inference_policy}
+    inference: dict[str, Any] | None = (
+        None
+        if inference_profile is None and inference_policy is None
+        else {"profile_id": inference_profile, "policy": inference_policy or "local_only"}
+    )
     client = _client(ctx)
     ctx.obj["full_source"] = full_source
     ctx.obj["source_output"] = source_output
@@ -737,13 +853,36 @@ def models_put_profile(
     ctx: typer.Context,
     profile_id: Annotated[str | None, typer.Option("--profile")] = None,
     expected_revision: Annotated[str | None, typer.Option("--expected-revision")] = None,
-) -> None:
-    _emit(
-        ctx,
-        _client(ctx).put_profile(
-            {"expected_revision": expected_revision}, profile_id=profile_id
+    roles_json: Annotated[
+        str | None,
+        typer.Option("--roles-json", help="JSON object mapping model roles to identities"),
+    ] = None,
+    policy: Annotated[
+        str | None,
+        typer.Option("--policy", help="default inference policy (local_only or configured)"),
+    ] = None,
+    rewriter_enabled: Annotated[
+        bool | None,
+        typer.Option(
+            "--rewriter-enabled/--no-rewriter-enabled",
+            help="enable or disable the question rewriter",
         ),
-    )
+    ] = None,
+) -> None:
+    body: dict[str, Any] = {"expected_revision": expected_revision}
+    if roles_json is not None:
+        try:
+            roles = json.loads(roles_json)
+        except json.JSONDecodeError as error:
+            raise typer.BadParameter(f"--roles-json must be valid JSON: {error}") from error
+        if not isinstance(roles, dict):
+            raise typer.BadParameter("--roles-json must be a JSON object")
+        body["roles"] = roles
+    if policy is not None:
+        body["policy_default"] = policy
+    if rewriter_enabled is not None:
+        body["rewriter_enabled"] = rewriter_enabled
+    _emit(ctx, _client(ctx).put_profile(body, profile_id=profile_id))
 
 
 @models_app.command("disable-profile")

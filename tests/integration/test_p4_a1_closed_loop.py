@@ -292,7 +292,7 @@ def test_cli_drives_the_whole_loop(loop_api, monkeypatch) -> None:
         result = runner.invoke(cli_app, ["--json", *args])
         if not allow_failure:
             assert result.exit_code == 0, (args, result.output, repr(result.exception))
-        output = result.output.strip()
+        output = result.stdout.strip()
         try:
             return json.loads(output)
         except json.JSONDecodeError:

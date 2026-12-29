@@ -1,15 +1,13 @@
 """Structure-aware, deterministic chunks with original source positions.
 
-Splitting is delegated to the workspace ``docloc`` library; this module only
-maps contract types to ``docloc`` types and back, keeping chunk identity,
-locator semantics and the public API exactly as they were.
+Splitting is delegated directly to the workspace ``docloc`` library; this module
+maps contract types to ``docloc`` types and back while preserving chunk identity
+and full provenance across all 14 ``docloc`` locator kinds plus ``qa_fields``.
 """
 
 from __future__ import annotations
 
 import hashlib
-import re
-from collections.abc import Iterator
 
 import docloc
 from qa_contracts.knowledge import (
@@ -20,15 +18,6 @@ from qa_contracts.knowledge import (
     ParsedBlock,
     ParsedDocument,
 )
-
-# Use the original budget tokens when rebuilding existing knowledge-base chunks.
-_LEGACY_TOKENS = re.compile(r"[㐀-鿿]|[A-Za-z0-9_]+(?:[-./][A-Za-z0-9_]+)*|[^\w\s]", re.UNICODE)
-
-
-class _KnowledgeBaseSplitter(docloc.Chunker):
-    @staticmethod
-    def _token_spans(text: str) -> Iterator[tuple[int, int]]:
-        return (match.span() for match in _LEGACY_TOKENS.finditer(text))
 
 
 def _options(profile: ChunkProfile) -> docloc.ChunkOptions:
@@ -58,11 +47,12 @@ def _to_docloc_locator(locator: Locator) -> docloc.Locator:
         kind = docloc.LocatorKind.TEXT_LINES
         paragraph, table = locator.paragraph, None
     elif locator.kind == LocatorKind.WORD_TABLE:
-        kind = docloc.LocatorKind(locator.kind.value)
-        paragraph, table = None, locator.paragraph
+        kind = docloc.LocatorKind.WORD_TABLE
+        paragraph = None
+        table = locator.table if locator.table is not None else locator.paragraph
     else:
         kind = docloc.LocatorKind(locator.kind.value)
-        paragraph, table = locator.paragraph, None
+        paragraph, table = locator.paragraph, locator.table
     return docloc.Locator(
         kind=kind,
         start_line=locator.start_line,
@@ -77,7 +67,20 @@ def _to_docloc_locator(locator: Locator) -> docloc.Locator:
 
 
 def _to_docloc_block(block: ParsedBlock) -> docloc.ParsedBlock:
-    return docloc.ParsedBlock(text=block.text, locator=_to_docloc_locator(block.locator))
+    rows = (
+        tuple(
+            docloc.TableRow(row_number=row.row_number, cells=tuple(row.cells))
+            for row in block.rows
+        )
+        if block.rows is not None
+        else None
+    )
+    return docloc.ParsedBlock(
+        text=block.text,
+        locator=_to_docloc_locator(block.locator),
+        heading=block.heading,
+        rows=rows,
+    )
 
 
 def _to_docloc_document(blocks: list[ParsedBlock]) -> docloc.ParsedDocument:
@@ -92,7 +95,7 @@ def _to_chunk(
     revision_id: str,
     ordinal: int,
 ) -> Chunk:
-    """Rebuild a contract chunk, preserving the source locator verbatim."""
+    """Rebuild a contract chunk, preserving exact source coordinates."""
     locator = source_block.locator
     if locator.kind in {LocatorKind.TEXT_LINES, LocatorKind.MARKDOWN_LINES}:
         locator = locator.model_copy(
@@ -101,6 +104,8 @@ def _to_chunk(
                 "end_line": dchunk.locator.end_line,
             }
         )
+    elif locator.kind == LocatorKind.EXCEL_RANGE and dchunk.locator.cell_range is not None:
+        locator = locator.model_copy(update={"cell_range": dchunk.locator.cell_range})
     digest = dchunk.content_hash
     identity = hashlib.sha256(
         f"{kb_id}\0{version_id}\0{revision_id}\0{ordinal}\0{digest}".encode()
@@ -118,7 +123,7 @@ def _to_chunk(
 
 
 class Chunker:
-    """Thin adapter over ``docloc``; contract chunks keep their identity."""
+    """Thin adapter over ``docloc.Chunker``; contract chunks keep their identity."""
 
     def split(
         self,
@@ -131,7 +136,7 @@ class Chunker:
     ) -> list[Chunk]:
         doc = _to_docloc_document(document.blocks)
         chunks: list[Chunk] = []
-        for dchunk in _KnowledgeBaseSplitter().split(doc, _options(profile)):
+        for dchunk in docloc.Chunker().split(doc, _options(profile)):
             chunks.append(
                 _to_chunk(
                     dchunk,
@@ -165,7 +170,7 @@ class Chunker:
                 revision_id,
                 start_ordinal + ordinal,
             )
-            for ordinal, dchunk in enumerate(_KnowledgeBaseSplitter().split(doc, _options(profile)))
+            for ordinal, dchunk in enumerate(docloc.Chunker().split(doc, _options(profile)))
         ]
 
     def map_locator(self, chunk: Chunk, source_blocks: list[ParsedBlock]) -> Locator:

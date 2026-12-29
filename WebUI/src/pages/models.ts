@@ -91,6 +91,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const runtimeStatus = createStatusArea();
   const modelStatus = createStatusArea();
   const profileStatus = createStatusArea();
+  const profileEditorStatus = createStatusArea();
   /** Save/creation confirmations live outside the reload status area. */
   const profileActionStatus = createStatusArea();
   const jobsSlot = h("div", { class: "model-jobs" });
@@ -206,7 +207,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     h("label", {}, rewriterBox, " 启用改写角色"),
     h("p", { class: "note" }, "角色绑定按配置修订保持不可变；编辑会生成新的 revision，旧修订仍可查询。"),
     toolbar(button("保存为新修订", () => void saveProfile())),
-    profileStatus.element,
+    profileEditorStatus.element,
     profileActionStatus.element,
   );
 
@@ -313,7 +314,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
     const token = ++profileLoadGeneration;
     selectedProfile = null;
     if (!summary) return;
-    const outcome = await attempt(profileStatus, "读取推理配置", () =>
+    const outcome = await attempt(profileEditorStatus, "读取推理配置", () =>
       ctx.client.getProfile(id, summary.revision, { signal: ctx.signal }),
     );
     if (ctx.signal.aborted || token !== profileLoadGeneration || !outcome.ok) return;
@@ -325,12 +326,12 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const saveProfile = async (): Promise<void> => {
     const previous = selectedProfile;
     if (savingProfile || !previous || previous.profile_id !== profileRevision.value) {
-      profileStatus.done("请先加载推理配置修订，再保存。");
+      profileEditorStatus.done("请先加载推理配置修订，再保存。");
       return;
     }
     savingProfile = true;
     try {
-      const outcome = await attempt(profileStatus, "保存推理配置", () =>
+      const outcome = await attempt(profileEditorStatus, "保存推理配置", () =>
         ctx.client.putProfile(previous.profile_id, {
           profile_id: previous.profile_id,
           expected_revision: previous.revision,
@@ -342,7 +343,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       if (!outcome.ok) return;
       selectedProfile = outcome.value;
       profileActionStatus.ok(`已保存新修订 ${outcome.value.revision}。`);
-      await refreshProfiles();
+      if (!ctx.signal.aborted) await refreshProfiles();
     } finally { savingProfile = false; }
   };
 
@@ -452,7 +453,8 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   ): Promise<void> => {
     status.pending("读取服务端模型能力…");
     try {
-      const caps = await client.modelCapabilities();
+      const caps = await client.modelCapabilities({ signal: ctx.signal });
+      if (ctx.signal.aborted) return;
       const runtimes = caps.runtimes ?? [];
       runtimeCapabilities.clear();
       externalTargets.clear();
@@ -475,6 +477,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
       renderRoleChoices();
       status.done("以上为服务端当前公开的能力；运行时目标只能来自服务端 allow-list。");
     } catch (error) {
+      if (ctx.signal.aborted) return;
       factsElement.replaceChildren();
       status.fail("读取服务端模型能力", describeError(error));
     }
@@ -489,16 +492,25 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   };
   const refreshModels = async (): Promise<void> => {
     const items: ModelRef[] = [];
+    const seen = new Set<string>();
     let cursor: string | undefined;
-    let outcome = await attempt(modelStatus, "刷新模型列表", () => ctx.client.listModels(cursor ? { cursor } : undefined, { signal: ctx.signal }));
-    while (outcome.ok) {
+    let outcome: Awaited<ReturnType<typeof attempt<Awaited<ReturnType<typeof ctx.client.listModels>>>>> | null = null;
+    for (;;) {
+      if (ctx.signal.aborted) return;
+      const pageCursor = cursor;
+      outcome = await attempt(modelStatus, "刷新模型列表", () =>
+        ctx.client.listModels(pageCursor ? { cursor: pageCursor } : undefined, { signal: ctx.signal }),
+      );
+      if (ctx.signal.aborted) return;
+      if (!outcome.ok) break;
       items.push(...(outcome.value.items ?? []));
-      cursor = outcome.value.next_cursor ?? undefined;
-      if (!cursor) break;
-      outcome = await attempt(modelStatus, "刷新模型列表", () => ctx.client.listModels({ cursor }, { signal: ctx.signal }));
+      const next = outcome.value.next_cursor ?? undefined;
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      cursor = next;
     }
-    if (outcome.ok) renderModels(items);
-    else if (!describeError(outcome.error).notImplemented) {
+    if (outcome?.ok) renderModels(items);
+    else if (outcome && !describeError(outcome.error).notImplemented) {
       modelTable.setMessage("未能读取模型目录；这既不是本页推断出的结果，也不能据此断定服务端没有模型。", "error");
     }
   };
@@ -585,6 +597,7 @@ export function renderModelsPage(ctx: PageContext): HTMLElement {
   const installSection = section("按需安装", installForm);
 
   void loadCapabilities(ctx.client, capabilityFacts, capabilityStatus).then(() => {
+    if (ctx.signal.aborted) return;
     renderTargets();
     void refreshRuntimes();
     void refreshModels();

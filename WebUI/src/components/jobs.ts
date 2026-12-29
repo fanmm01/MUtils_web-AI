@@ -89,8 +89,12 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
   const entries: LogEntry[] = [];
   let after = 0;
   let resuming = false;
+  let polling = false;
+  let superseded = false;
+  let latestJob: Job | null = null;
 
   const render = (job: Job): void => {
+    latestJob = job;
     const state = jobState(job);
     element.dataset.state = state;
     const progress =
@@ -152,16 +156,25 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
   };
 
   const resume = async (): Promise<void> => {
-    if (resuming) return;
+    if (resuming || superseded) return;
     resuming = true;
+    if (latestJob) renderActions(latestJob);
     status.pending("继续安装任务：请求中…");
     try {
       const resumed = await client.resumeJob(jobId, { signal: options.signal });
+      if (options.signal.aborted) return;
       if (resumed.job_id !== jobId) {
         // The server reconciled an unresolved install into a NEW job and
         // cancelled this one. Do not relabel this card with the replacement's
-        // ID; mark it superseded and follow the new job below.
-        element.dataset.state = "cancelled";
+        // ID; mark it superseded, clear its actions and follow the new job below.
+        superseded = true;
+        if (latestJob) {
+          render({ ...latestJob, state: "cancelled" });
+        } else {
+          element.dataset.state = "cancelled";
+          hint.textContent = "";
+        }
+        actions.replaceChildren();
         status.done(`服务端已创建继续安装任务 ${resumed.job_id}；本任务已被它取代，进度见下方卡片。`);
         replacementSlot.append(watchJob(client, resumed.job_id, {
           title: `${options.title}（继续）`,
@@ -173,11 +186,17 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
       } else {
         render(resumed);
         status.done("已请求继续安装；以服务端返回的任务状态为准。");
+        if (!isTerminal(resumed)) {
+          void poll(true);
+        } else {
+          options.onTerminal?.(resumed);
+        }
       }
     } catch (error) {
       status.fail("继续安装任务", describeError(error));
     } finally {
       resuming = false;
+      if (!superseded && latestJob) renderActions(latestJob);
     }
   };
 
@@ -210,67 +229,81 @@ export function watchJob(client: Client, jobId: string, options: JobCardOptions)
     renderLog();
   };
 
-  const finished = (async (): Promise<Job | null> => {
-    for (;;) {
-      if (options.signal.aborted) return null;
-      let job: Job;
-      try {
-        job = await client.getJob(jobId, { signal: options.signal });
-      } catch (error) {
-        if (options.signal.aborted) return null;
-        status.fail("获取任务状态", describeError(error));
-        if (!(await waitForRetry(status, options.signal))) return null;
-        continue;
+  const poll = async (waitFirst = false): Promise<Job | null> => {
+    if (polling) return null;
+    polling = true;
+    try {
+      if (waitFirst) await sleep(options.pollMs, options.signal);
+      for (;;) {
+        if (options.signal.aborted || superseded) return null;
+        let job: Job;
+        try {
+          job = await client.getJob(jobId, { signal: options.signal });
+        } catch (error) {
+          if (options.signal.aborted || superseded) return null;
+          status.fail("获取任务状态", describeError(error));
+          if (!(await waitForRetry(status, options.signal))) return null;
+          continue;
+        }
+        if (options.signal.aborted || superseded) return null;
+        render(job);
+        try {
+          await fetchEvents();
+          // A successful poll clears only its own transient status. An action
+          // failure (e.g. "取消任务" rejected) must stay visible until the user
+          // acts again, otherwise the poll silently erases it.
+          if (status.element.dataset.kind === "pending") status.clear();
+        } catch (error) {
+          if (options.signal.aborted || superseded) return null;
+          status.fail("获取任务事件", describeError(error));
+        }
+        if (isTerminal(job)) {
+          options.onTerminal?.(job);
+          return job;
+        }
+        await sleep(options.pollMs, options.signal);
       }
-      render(job);
-      try {
-        await fetchEvents();
-        // A successful poll clears only its own transient status. An action
-        // failure (e.g. "取消任务" rejected) must stay visible until the user
-        // acts again, otherwise the poll silently erases it.
-        if (status.element.dataset.kind === "pending") status.clear();
-      } catch (error) {
-        if (options.signal.aborted) return null;
-        status.fail("获取任务事件", describeError(error));
-      }
-      if (isTerminal(job)) {
-        options.onTerminal?.(job);
-        return job;
-      }
-      await sleep(options.pollMs, options.signal);
+    } finally {
+      polling = false;
     }
-  })();
+  };
+
+  const finished = poll(false);
 
   return { element, finished };
 }
 
 /** Show a retry button under a polling failure; resolves false if the page is left. */
 function waitForRetry(status: ReturnType<typeof createStatusArea>, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
+    const onAbort = (): void => resolve(false);
     // One click must not leave the old failure message (and its button) behind;
     // the next poll re-renders the card on top of a cleared status.
     const retry = button("重新获取状态", () => {
+      signal.removeEventListener("abort", onAbort);
       const bar = retry.closest("div");
       bar?.remove();
       status.clear();
       resolve(true);
     });
     status.element.append(toolbar(retry));
-    signal.addEventListener("abort", () => resolve(false), { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 

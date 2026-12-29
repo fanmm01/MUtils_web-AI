@@ -156,6 +156,15 @@ async def test_markdown_heading_retrieves_the_original_passage(tmp_path) -> None
         assert (await index.search("独立标题", scope, 1))[0].text == "## 独立标题"
     assert passage_search_text(chunks[1]) == "排水阀编号\n```text\nDV-204\n```"
 
+    # Structured non-Markdown formats (CHM/EPUB/HTML/DOCX/PPTX) also enrich search text with heading
+    chm_chunk = chunks[1].model_copy(
+        update={
+            "text": "施法时间：1 动作\n施法距离：150尺",
+            "locator": Locator(kind=LocatorKind.HELP_TOPIC, page=10, paragraph=1, heading="火球术"),
+        }
+    )
+    assert passage_search_text(chm_chunk) == "火球术\n施法时间：1 动作\n施法距离：150尺"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("persisted", [False, True])

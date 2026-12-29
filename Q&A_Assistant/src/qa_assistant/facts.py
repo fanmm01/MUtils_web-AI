@@ -34,6 +34,7 @@ _UNITS = {
     "日": "day",
     "days": "day",
     "day": "day",
+    "个小时": "hour",
     "小时": "hour",
     "hours": "hour",
     "hour": "hour",
@@ -87,8 +88,15 @@ _ENGLISH_NUMBERS = {
         "fourteen fifteen sixteen seventeen eighteen nineteen twenty".split()
     )
 }
+def _unit_regex_part(unit: str) -> str:
+    escaped = re.escape(unit)
+    if unit[-1].isascii() and unit[-1].isalnum():
+        return rf"{escaped}(?![a-z0-9_])"
+    return escaped
+
+
 _NUMBER = r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?"
-_UNIT_PATTERN = "|".join(re.escape(unit) for unit in sorted(_UNITS, key=len, reverse=True))
+_UNIT_PATTERN = "|".join(_unit_regex_part(unit) for unit in sorted(_UNITS, key=len, reverse=True))
 _QUANTITY = re.compile(
     rf"(?<![a-z0-9_])(?P<value>{_NUMBER}|\b(?:{'|'.join(_ENGLISH_NUMBERS)})\b|"
     rf"[零〇一二两三四五六七八九十百千万]+(?=\s*(?:{_UNIT_PATTERN})))"
@@ -103,29 +111,48 @@ _NEGATIVE = re.compile(
 _OBLIGATION = re.compile(r"\b(?:must|shall|required)\b|必须|应当|须要|需要", re.IGNORECASE)
 _PERMISSION = re.compile(r"\b(?:may|can|permitted|allowed)\b|可以|允许|可选", re.IGNORECASE)
 _QUALIFIERS = (
-    ("maximum", r"(?:不超过|至多|最多|上限(?:为)?|\bat most\b|\bno more than\b|<=|≤)\s*$"),
-    ("minimum", r"(?:不少于|至少|最少|下限(?:为)?|\bat least\b|\bno less than\b|>=|≥)\s*$"),
+    (
+        "maximum",
+        r"(?:不超过|不高于|不多于|至多|最多|上限(?:为)?|\bat most\b|\bno more than\b|<=|≤)\s*$",
+    ),
+    (
+        "minimum",
+        r"(?:不少于|不低于|至少|最少|下限(?:为)?|\bat least\b|\bno less than\b|>=|≥)\s*$",
+    ),
     ("less", r"(?:少于|低于|小于|\bless than\b|<)\s*$"),
     ("greater", r"(?:超过|高于|大于|\bmore than\b|>)\s*$"),
     ("within", r"(?:\bwithin\b)\s*$"),
     ("approximate", r"(?:大约|约为|约|\babout\b|\bapproximately\b)\s*$"),
 )
 _CONDITION = re.compile(
-    r"(?:仅当|只有|如果|若|当|在)[^，,。；;\n]{1,60}"
-    r"(?:时|后|前|下|内|起)(?=[，,]|$)|"
-    r"(?:仅当|只有|如果|若)[^，,。；;\n]{1,60}(?=[，,]|$)|"
-    r"[^，,。；;\n]{1,40}(?:时|后|前)(?=[，,])|"
-    r"(?:仅限|只限|仅适用于|只适用于)[^，,。；;\n]{1,60}|"
-    r"\b(?:only if|if|unless|provided that|when|after|before|subject to|except for)\b"
-    r"[^,;.!?\n]{1,100}",
+    r"(?:仅当|只有|如果|若|假如|倘若|一旦|当|在)[^，,。；;：:\n]{1,60}"
+    r"(?:时|后|前|下|内|起|期间)(?=[，,；;：:]|$)|"
+    r"(?:仅当|只有|如果|若|假如|倘若|一旦|除非)[^，,。；;：:\n]{1,60}(?=[，,；;：:]|$)|"
+    r"除了?[^，,。；;：:\n]{1,60}(?:以外|外)|"
+    r"[^，,。；;：:\n]{1,60}除外|"
+    r"(?:^|(?<=[，,。；;：:\s]))非(?!常)[^，,。；;：:\n]{1,40}(?=[，,；;：:])|"
+    r"[^，,。；;：:\n]{0,40}前提[^，,。；;：:\n]{0,60}(?=[，,；;：:]|$)|"
+    r"[^，,。；;：:\n]{1,40}(?:时|后|前)(?=[，,；;：:])|"
+    r"[^，,。；;：:\n]{0,40}(?:条件|情形|情况|例外)[^，,。；;：:\n]{0,30}(?=[：:])|"
+    r"[^，,。；;：:\n]{1,40}(?<!小)时(?!间|长|效|期|段|刻|代|限|区)[^，,。；;：:\n]{1,30}(?=[：:])|"
+    r"(?:仅限|只限|仅适用于|只适用于)[^，,。；;：:\n]{1,60}|"
+    r"\b(?:only if|if|unless|provided(?: that)?|excluding|as long as|"
+    r"when|after|before|subject to|except)\b"
+    r"[^,;.!?:\n]{1,100}",
     re.IGNORECASE,
+)
+_GOVERNING_INTRO_RE = re.compile(
+    r"(?:条件|前提|情形|情况|例外|如下|以下)|"
+    r"[^，,。；;：:\n]+(?<!小)时(?!间|长|效|期|段|刻|代|限|区)[^，,：:]+[:：]$"
 )
 _SCOPE = re.compile(r"\b(?:only|all|some|every|each)\b|仅限|仅|所有|全部|部分|每个|每位", re.I)
 _RELATION = re.compile(
-    r"(?:反之|否则|然后|因而|因此|但是|但|而)|"
-    r"\b(?:otherwise|instead|however|then|therefore|but)\b",
+    r"(?:反之|否则|然后|因而|因此|但是|但|而|除非)|"
+    r"\b(?:otherwise|instead|however|then|therefore|but|except|unless)\b",
     re.I,
 )
+_SENTENCE_SPLIT = re.compile(r"[。！？!?]+|(?<!\d)\.|\.(?!\d)")
+_COLON_SPLIT_CANDIDATE = re.compile(r"：|(?<!\d):|:(?!\d)")
 _ALIGNMENT_NOISE = re.compile(
     r"\b(?:the|a|an|is|are|be|to|of|in|for|must|shall|may|can|not|no|never|"
     r"required|allowed|permitted)\b|"
@@ -183,12 +210,82 @@ def normalized_clause(text: str) -> str:
     ).strip()
 
 
+def _is_governing_intro(line: str) -> bool:
+    """Return True for colon-terminated lines introducing a condition or qualification."""
+    stripped = line.strip()
+    if not stripped or stripped[-1] not in ":：":
+        return False
+    return bool(
+        _conditions(stripped)
+        or _GOVERNING_INTRO_RE.search(stripped)
+        or _SCOPE.search(stripped)
+        or _negative(stripped) is not False
+        or _OBLIGATION.search(stripped)
+        or _RELATION.search(stripped)
+    )
+
+
+def _split_colon_condition(text: str) -> list[str]:
+    """Split a colon-introduced governing condition from its consequent clause."""
+    for match in _COLON_SPLIT_CANDIDATE.finditer(text):
+        idx = match.start()
+        if idx > 0 and idx + 1 < len(text):
+            head = text[:idx].strip()
+            tail = text[idx + 1 :].strip()
+            if head and tail and _is_governing_intro(head + match.group()):
+                return [head, tail]
+    return [text]
+
+
 def _contexts(text: str) -> list[str]:
-    """Keep semicolon-related clauses together so a condition cannot be detached."""
-    text = "\n".join(_BULLET.sub("", line) for line in text.splitlines())
-    return [
-        part.strip() for part in re.split(r"[。！？!?\n]+|(?<!\d)\.|\.(?!\d)", text) if part.strip()
-    ]
+    """Keep semicolon-related clauses and colon-introduced condition lists together."""
+    contexts: list[str] = []
+    pending_intro: str | None = None
+    pending_used = False
+
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            if pending_intro is not None and not pending_used:
+                contexts.append(pending_intro)
+            pending_intro = None
+            pending_used = False
+            continue
+
+        cleaned = _BULLET.sub("", raw_line).strip()
+        if not cleaned:
+            continue
+
+        parts = [part.strip() for part in _SENTENCE_SPLIT.split(cleaned) if part.strip()]
+        if not parts:
+            continue
+
+        if pending_intro is not None:
+            sep = " " if pending_intro.endswith(":") else ""
+            if not _is_governing_intro(parts[-1]):
+                for part in parts:
+                    contexts.append(f"{pending_intro}{sep}{part}")
+                pending_used = True
+                continue
+            if len(parts) > 1:
+                for part in parts[:-1]:
+                    contexts.append(f"{pending_intro}{sep}{part}")
+                pending_used = True
+            elif not pending_used:
+                contexts.append(pending_intro)
+            pending_intro = parts[-1]
+            pending_used = False
+            continue
+
+        if _is_governing_intro(parts[-1]):
+            contexts.extend(parts[:-1])
+            pending_intro = parts[-1]
+            pending_used = False
+        else:
+            contexts.extend(parts)
+
+    if pending_intro is not None and not pending_used:
+        contexts.append(pending_intro)
+    return contexts
 
 
 def _clauses(text: str, evidence_ref: str = "") -> list[_Clause]:
@@ -196,7 +293,8 @@ def _clauses(text: str, evidence_ref: str = "") -> list[_Clause]:
         _Clause(_BULLET.sub("", part).strip(), context, evidence_ref)
         for context in _contexts(text)
         for group in re.split(r"[；;]", context)
-        for part in _CLAUSE_BREAK.split(group)
+        for segment in _split_colon_condition(group)
+        for part in _CLAUSE_BREAK.split(segment)
         if _BULLET.sub("", part).strip()
     ]
 
@@ -235,7 +333,7 @@ def _complete_context_preserved(claim: _Clause, source: _Clause) -> bool:
         return True
     has_context_qualification = bool(
         _SCOPE.search(source.context)
-        or _negative(source.context)
+        or _negative(source.context) is not False
         or _OBLIGATION.search(source.context)
     )
     if _RELATION.search(source.context):
@@ -284,6 +382,16 @@ def _same_fact_slot(claim: str, source: str) -> bool:
     return skeleton(claim) == skeleton(source)
 
 
+def _format_decimal(raw: str) -> str:
+    dec = Decimal(raw.replace(",", ""))
+    if dec == 0:
+        return "0"
+    text = format(dec, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
 def _values(text: str) -> tuple[list[_Value], list[_Value]]:
     dates: list[_Value] = []
     for match in _DATE.finditer(text):
@@ -292,7 +400,7 @@ def _values(text: str) -> tuple[list[_Value], list[_Value]]:
         qualification = ""
         before = text[max(0, start - 12) : start]
         bound = re.search(
-            r"(?:截至|截止(?:到|于)?|不晚于|\bby\b|\bafter\b|\bbefore\b)\s*$", before, re.I
+            r"(?:截至|截止(?:到|于)?|不晚于|不早于|\bby\b|\bafter\b|\bbefore\b)\s*$", before, re.I
         )
         if bound is not None:
             start -= len(before) - bound.start()
@@ -310,7 +418,7 @@ def _values(text: str) -> tuple[list[_Value], list[_Value]]:
         if raw_value in _ENGLISH_NUMBERS:
             value = _ENGLISH_NUMBERS[raw_value]
         elif re.fullmatch(_NUMBER, raw_value):
-            value = str(Decimal(raw_value.replace(",", "")).normalize())
+            value = _format_decimal(raw_value)
         else:
             value = _chinese_number(raw_value)
         unit = _UNITS.get((match.group("unit") or "").casefold(), "")
@@ -365,7 +473,12 @@ def _negative(text: str) -> bool | None:
     if re.search(r"不得不|不能不|并非不|not\s+(?:un\w+|without)\b", text, re.IGNORECASE):
         return None
     # A numeric upper/lower bound is handled as qualification, not a negated verb.
-    text = re.sub(r"不超过|不少于|不低于|不高于|no (?:more|less) than", "", text, flags=re.I)
+    text = re.sub(
+        r"不超过|不少于|不低于|不高于|不晚于|不早于|不多于|no (?:more|less) than",
+        "",
+        text,
+        flags=re.I,
+    )
     return bool(_NEGATIVE.search(text))
 
 

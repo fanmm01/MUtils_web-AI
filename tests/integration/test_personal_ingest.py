@@ -34,9 +34,13 @@ async def test_formats_preserve_source_coordinates():
     assert parsed.blocks[0].locator.start_line == 5
     assert "See the guide." in parsed.reading_text
     assert "[[literal]]" in parsed.reading_text
-    csv = await parser.parse("csv", io.BytesIO(b'name,notes\nAlpha,"one\ntwo"\nBeta,three\n'))
-    assert csv.blocks[0].heading == "name | notes"
-    assert (csv.blocks[0].locator.start_line, csv.blocks[0].locator.end_line) == (2, 4)
+    csv = await parser.parse(
+        "csv", io.BytesIO(b'name,notes\nAlpha,"one\ntwo"\nBeta,three\n'), source_name="items.csv"
+    )
+    assert csv.blocks[0].locator.kind == "excel_range"
+    assert csv.blocks[0].locator.sheet == "items"
+    assert csv.blocks[0].locator.cell_range == "A1:B2,A4:B4"
+    assert csv.blocks[0].rows is not None and len(csv.blocks[0].rows) == 3
     code = await parser.parse("py", io.BytesIO(b"def add(a, b):\n    return a + b"))
     assert code.blocks[0].locator.start_line == 1
     assert code.reading_text.startswith(fence + "python\n")
@@ -186,3 +190,129 @@ def test_watch_and_ingest_url_support_the_documented_positional_forms(tmp_path, 
     ingest_result = runner.invoke(cli, ["ingest-url", "kb1", "https://example.com"])
     assert ingest_result.exit_code == 0, ingest_result.output
     assert seen == [("kb1", "https://example.com")]
+
+
+def test_import_url_html_fallback_strips_boilerplate_and_preserves_markdown(
+    live_app, monkeypatch
+):
+    sdk, _ = live_app
+    kb = sdk.create_kb({"name": "fallback clips"})["kb_id"]
+    monkeypatch.setattr("kb_management.personal_formats.extract_article", lambda *_args: None)
+
+    boilerplate = (
+        b"<html><head><title>Nav Only</title></head><body>"
+        b"<nav>Menu</nav><header>Banner</header><aside>Ads</aside>"
+        b"<form><input name='q'/></form><script>alert(1)</script>"
+        b"<style>body{}</style><noscript>JS</noscript><svg><text>Logo</text></svg>"
+        b"<footer>Copyright</footer></body></html>"
+    )
+
+    async def fetch_boilerplate(url):
+        return url, boilerplate
+
+    monkeypatch.setattr("qa_infrastructure.web_fetch.fetch_public_html", fetch_boilerplate)
+    with pytest.raises(QAError) as exc:
+        sdk.import_url(kb, "https://example.com/empty")
+    assert exc.value.status == 503
+    assert "no article could be extracted from the page" in exc.value.message
+
+    article_html = (
+        b"<html><head><title>Spec Page</title></head><body>"
+        b"<nav>Ignore nav</nav><header>Ignore site banner</header>"
+        b"<main><h1>API Spec</h1><p>Body paragraph.</p>"
+        b"<table><tr><th>Key</th><th>Value</th></tr>"
+        b"<tr><td>timeout</td><td>30</td></tr></table></main>"
+        b"<footer>Ignore footer</footer></body></html>"
+    )
+
+    async def fetch_article(url):
+        return url, article_html
+
+    monkeypatch.setattr("qa_infrastructure.web_fetch.fetch_public_html", fetch_article)
+    receipt = sdk.import_url(kb, "https://example.com/spec")
+    doc = sdk.get_document(receipt["document_id"])
+    text = doc["revision"]["normalized_text"]
+    assert "# API Spec" in text
+    assert "| Key | Value |" in text
+    assert "| --- | --- |" in text
+    assert "| timeout | 30 |" in text
+    assert "Ignore nav" not in text
+    assert "Ignore footer" not in text
+    assert "Key\tValue" not in text
+
+    async def fetch_invalid_utf16_bom(url):
+        return url, b"\xff\xfe\x00"
+
+    monkeypatch.setattr(
+        "qa_infrastructure.web_fetch.fetch_public_html", fetch_invalid_utf16_bom
+    )
+    with pytest.raises(QAError) as exc_bom:
+        sdk.import_url(kb, "https://example.com/bad-bom")
+    assert exc_bom.value.status == 503
+    assert "no article could be extracted from the page" in exc_bom.value.message
+
+    empty_article_html = (
+        b"<html><svg><title>Icon Title</title></svg>"
+        b"<head><title>Real Page Title</title></head><body>"
+        b"<article><nav>Empty</nav></article>"
+        b"<main><p>Real content</p></main>"
+        b"<footer>Ignore footer</footer></body></html>"
+    )
+
+    async def fetch_empty_article(url):
+        return url, empty_article_html
+
+    monkeypatch.setattr(
+        "qa_infrastructure.web_fetch.fetch_public_html", fetch_empty_article
+    )
+    fallback_receipt = sdk.import_url(kb, "https://example.com/empty-article")
+    fallback_doc = sdk.get_document(fallback_receipt["document_id"])
+    assert fallback_doc["document"]["title"] == "Real Page Title"
+    fallback_text = fallback_doc["revision"]["normalized_text"]
+    assert "Real content" in fallback_text
+    assert "Empty" not in fallback_text
+    assert "Ignore footer" not in fallback_text
+
+
+def test_cli_describe_locator_covers_all_kinds_and_one_based_indices():
+    from qa_cli.main import _describe_locator
+
+    cases = [
+        (None, "未提供"),
+        ({"kind": "pdf_page", "page": 3}, "第 3 页"),
+        ({"kind": "markdown_lines", "start_line": 2, "end_line": 5}, "第 2–5 行"),
+        ({"kind": "text_lines", "start_line": 4, "end_line": 4}, "第 4 行"),
+        ({"kind": "word_paragraph", "paragraph": 0}, "第 1 段"),
+        ({"kind": "word_table", "paragraph": 1, "heading": "参数"}, "参数 · 表格 2"),
+        ({"kind": "word_table", "table": 0, "heading": "table 1"}, "Word 表格 1"),
+        ({"kind": "word_table", "heading": "table 1"}, "Word 表格"),
+        ({"kind": "word_table", "heading": "参数"}, "参数"),
+        ({"kind": "excel_range", "sheet": "S1", "cell_range": "A1:B2"}, "S1 · A1:B2"),
+        ({"kind": "slide_page", "page": 2}, "第 2 页幻灯片"),
+        (
+            {"kind": "slide_table", "page": 2, "table": 0, "heading": "规格"},
+            "第 2 页幻灯片 · 表格 1 · 规格",
+        ),
+        ({"kind": "slide_table", "page": 2, "heading": "table 1"}, "第 2 页幻灯片"),
+        ({"kind": "slide_table", "heading": "table 1"}, "幻灯片表格"),
+        ({"kind": "html_block", "paragraph": 0}, "HTML 第 1 段"),
+        ({"kind": "html_table", "table": 1, "heading": "Table 2"}, "HTML 表格 2"),
+        ({"kind": "html_table", "heading": "table 1"}, "HTML 表格"),
+        ({"kind": "epub_section", "page": 3, "paragraph": 0}, "第 3 章 · 第 1 段"),
+        (
+            {"kind": "epub_table", "page": 3, "table": 0, "heading": "目录表"},
+            "第 3 章 · 表格 1 · 目录表",
+        ),
+        ({"kind": "epub_table", "page": 3, "heading": "table 1"}, "第 3 章"),
+        ({"kind": "epub_table", "heading": "table 1"}, "电子书表格"),
+        ({"kind": "help_topic", "page": 4, "paragraph": 1}, "帮助主题 4 · 第 2 段"),
+        (
+            {"kind": "help_table", "page": 4, "table": 0, "heading": "错误码"},
+            "帮助主题 4 · 表格 1 · 错误码",
+        ),
+        ({"kind": "help_table", "page": 4, "heading": "table 1"}, "帮助主题 4"),
+        ({"kind": "help_table", "heading": "table 1"}, "帮助表格"),
+        ({"kind": "qa_fields"}, "问答条目"),
+    ]
+    for locator, expected in cases:
+        assert _describe_locator(locator) == expected

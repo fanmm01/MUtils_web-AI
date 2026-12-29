@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -22,6 +23,7 @@ import httpx
 from qa_contracts.answers import DraftFragment, GenerationRequest
 from qa_contracts.base import utc_now
 from qa_contracts.errors import (
+    Conflict,
     ErrorDetail,
     InferencePolicyViolation,
     ModelCapabilityMissing,
@@ -644,13 +646,64 @@ class OllamaInstaller:
         idempotency_key: str,
         request_hash: str,
     ) -> TransferHandle:
-        del access, idempotency_key, request_hash
-        if plan.target_id != preview.target_id or plan.model_ref != preview.model_ref:
+        del idempotency_key, request_hash
+        if not access.can_manage_models:
+            raise PermissionDenied("model installation")
+        if (
+            plan.preview_id != preview.preview_id
+            or plan.target_id != preview.target_id
+            or plan.model_ref != preview.model_ref
+        ):
             raise ValidationFailed([ErrorDetail(field="plan", reason="does not match preview")])
         if plan.target_id not in self._endpoints:
             raise ModelCapabilityMissing(ModelRole.GENERATOR.value)
+        if preview.principal_id != access.principal_id:
+            raise PermissionDenied("model installation")
+        if confirmation.confirmed is not True:
+            raise ValidationFailed([ErrorDetail(field="confirmed", reason="must be true")])
+        if utc_now() >= preview.expires_at:
+            raise Conflict(
+                "install preview",
+                "install preview is expired or belongs to another principal",
+            )
+        if (
+            confirmation.preview_id != preview.preview_id
+            or confirmation.preview_hash != preview.preview_hash
+        ):
+            raise Conflict(
+                "install preview",
+                "install confirmation does not match the preview",
+            )
+        observed_identity: ModelIdentity | None = None
+        if preview.expected_identity is not None and self._runtime is not None:
+            ref = ModelRef(
+                model_id=preview.expected_identity.model_id,
+                runtime_target_id=preview.target_id,
+                exact_tag=preview.expected_identity.exact_tag,
+                identity_status=preview.expected_identity.identity_status,
+                digest=preview.expected_identity.digest,
+            )
+            observed = await self._runtime.inspect(ref)
+            observed_identity = ModelIdentity(
+                model_id=observed.model_id,
+                exact_tag=observed.exact_tag,
+                digest=observed.digest,
+                identity_status=observed.identity_status,
+                runtime_target_id=observed.runtime_target_id,
+            )
+        try:
+            preview.assert_confirmable(
+                access.principal_id,
+                utc_now(),
+                confirmation,
+                observed_identity=observed_identity,
+            )
+        except ModelChanged:
+            raise
+        except ValueError as error:
+            raise Conflict("install preview", str(error)) from error
         return TransferHandle(
-            handle_id=f"transfer_{__import__('uuid').uuid4().hex}",
+            handle_id=f"transfer_{uuid.uuid4().hex}",
             target_id=plan.target_id,
             model_ref=plan.model_ref,
         )
@@ -700,11 +753,29 @@ class OllamaInstaller:
         )
         if target is None:
             return TransferState(handle_id=handle.handle_id, phase="unknown", outcome_unknown=True)
+        match: ModelRef | None = None
+        seen: set[str] = set()
+        cursor: str | None = None
         try:
-            observed = await self._runtime.list_models(target, ModelQuery(limit=200))
+            while True:
+                page = await self._runtime.list_models(
+                    target, ModelQuery(limit=200, cursor=cursor)
+                )
+                fresh = [item for item in page if item.model_id not in seen]
+                if not fresh:
+                    break
+                match = next(
+                    (item for item in fresh if item.exact_tag == handle.model_ref),
+                    None,
+                )
+                if match is not None:
+                    break
+                seen.update(item.model_id for item in fresh)
+                if len(page) < 200:
+                    break
+                cursor = page[-1].model_id
         except ProviderUnavailable:
             return TransferState(handle_id=handle.handle_id, phase="unknown", outcome_unknown=True)
-        match = next((item for item in observed if item.exact_tag == handle.model_ref), None)
         if match is None:
             return TransferState(handle_id=handle.handle_id, phase="unknown", outcome_unknown=True)
         return TransferState(
@@ -857,12 +928,15 @@ def _resolved_digest(value: object) -> str | None:
 def _float_vector(value: object) -> list[float]:
     if not isinstance(value, list) or not value:
         raise ProviderUnavailable("runtime returned an invalid vector")
+    if any(
+        isinstance(component, bool) or not isinstance(component, (int, float))
+        for component in value
+    ):
+        raise ProviderUnavailable("runtime returned an invalid vector")
     try:
         result = [float(component) for component in value]
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ProviderUnavailable("runtime returned an invalid vector") from exc
-    import math
-
     if any(not math.isfinite(component) for component in result):
         raise _UnembeddableInput("runtime returned a non-finite vector")
     return result

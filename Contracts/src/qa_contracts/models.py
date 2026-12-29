@@ -445,13 +445,8 @@ class InstallPreview(ContractModel):
     def _identity_and_expiry(self) -> InstallPreview:
         if self.expires_at <= self.created_at:
             raise ValueError("install preview expiry must be later than creation")
-        if self.target_location == ExecutionLocation.LOCAL and self.target_cache is not None and (
-            "://" in self.target_cache
-            or self.target_cache.startswith(("/", "\\\\"))
-            or (
-                ":" in self.target_cache
-                and ("/" in self.target_cache or "\\\\" in self.target_cache)
-            )
+        if self.target_cache is not None and any(
+            marker in self.target_cache for marker in ("/", "\\", ":")
         ):
             raise ValueError("target cache must be a server-owned opaque label, not a path or URL")
         if self.expected_identity is not None and (

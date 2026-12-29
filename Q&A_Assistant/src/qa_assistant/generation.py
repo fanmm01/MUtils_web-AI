@@ -192,7 +192,7 @@ def _unfence(raw: str) -> str:
     value = raw.strip()
     if value.startswith("```"):
         first_line, separator, body = value.partition("\n")
-        if separator and first_line.casefold() in {"```", "```json"}:
+        if separator and first_line.strip().casefold() in {"```", "```json"}:
             value = body.strip()
             if value.endswith("```"):
                 value = value[:-3].rstrip()
@@ -246,18 +246,57 @@ def parse_selection(
     return list(dict.fromkeys(selected)), [SelectedQuote(**row) for row in rows], []
 
 
-def parse_points(
-    raw: str, *, repair: bool = False, max_points: int = 32
-) -> tuple[list[DraftSentence | ParseIssue], list[str]]:
-    """Parse bounded points without losing valid siblings or guessing broken JSON.
+def _parse_point_item(
+    value: object, *, position: int, repair: bool
+) -> DraftSentence | ParseIssue:
+    point_id = str(value.get("point_id", "")) if isinstance(value, dict) else ""
+    if isinstance(value, ParseIssue):
+        return value
+    error = ""
+    field = "output"
+    if not isinstance(value, dict):
+        error = "每个要点必须是包含text和citation_ids的JSON对象。"
+    else:
+        item = dict(value)
+        if "citation" in item and "citation_ids" not in item:
+            item["citation_ids"] = item.pop("citation")
+        if isinstance(item.get("citation_ids"), str):
+            item["citation_ids"] = [item["citation_ids"]]
+        refs = item.get("citation_ids")
+        if set(item) - {"text", "citation_ids", "point_id"}:
+            error = "要点包含未知字段，只允许text、citation_ids及修正时的point_id。"
+        elif not isinstance(item.get("text"), str) or not item["text"].strip():
+            field, error = "text", "text必须是非空字符串。"
+        elif (
+            not isinstance(refs, list)
+            or not refs
+            or any(not isinstance(ref, str) or not ref for ref in refs)
+        ):
+            field, error = "citation_ids", "citation_ids必须是非空的引用编号字符串数组。"
+        elif repair and not point_id:
+            field, error = "point_id", "修正要点必须指明服务端分配的point_id。"
+        else:
+            return DraftSentence(
+                sentence_id=point_id if repair else f"point-{position}",
+                text=item["text"].strip(),
+                citation_ids=list(dict.fromkeys(refs)),
+            )
+    return ParseIssue(
+        point_id=point_id,
+        reason_code="generator_format_invalid",
+        field_path=field,
+        message=error,
+        offending_text=json.dumps(value, ensure_ascii=False)[:600],
+    )
 
-    Structured envelopes/arrays are preferred. Complete concatenated JSON objects
-    remain readable. A damaged JSON boundary stops the tail, but field errors in
-    one complete object do not discard its valid siblings.
-    """
+
+def _parse_points_detailed(
+    raw: str, *, repair: bool = False, max_points: int = 32
+) -> tuple[list[DraftSentence | ParseIssue], list[ParseIssue], list[str]]:
     text = _unfence(raw)
     values: list[object] = []
-    issues: list[DraftSentence | ParseIssue] = []
+    item_rows: list[DraftSentence | ParseIssue] = []
+    envelope_issues: list[ParseIssue] = []
     abandoned: list[str] = []
     decoder = json.JSONDecoder()
     offset = 0
@@ -269,7 +308,7 @@ def parse_points(
         try:
             value, end = decoder.raw_decode(text, offset)
         except json.JSONDecodeError:
-            values.append(
+            envelope_issues.append(
                 ParseIssue(
                     reason_code="generator_format_invalid",
                     field_path="output",
@@ -293,7 +332,7 @@ def parse_points(
                 ):
                     abandoned.extend(dropped)
                 elif repair:
-                    values.append(
+                    envelope_issues.append(
                         ParseIssue(
                             reason_code="generator_format_invalid",
                             field_path="abandoned",
@@ -301,76 +340,55 @@ def parse_points(
                         )
                     )
             else:
-                values.append(value)
+                envelope_issues.append(
+                    ParseIssue(
+                        point_id=str(value.get("point_id", "")),
+                        reason_code="generator_format_invalid",
+                        field_path="output",
+                        message="要点包含未知字段，只允许text、citation_ids及修正时的point_id。",
+                        offending_text=json.dumps(value, ensure_ascii=False)[:600],
+                    )
+                )
         elif isinstance(value, list):
             values.extend(value)
         else:
             values.append(value)
     for position, value in enumerate(values[:max_points], start=1):
-        point_id = str(value.get("point_id", "")) if isinstance(value, dict) else ""
-        if isinstance(value, ParseIssue):
-            issues.append(value)
-            continue
-        error = ""
-        field = "output"
-        if not isinstance(value, dict):
-            error = "每个要点必须是包含text和citation_ids的JSON对象。"
-        else:
-            value = dict(value)
-            if "citation" in value and "citation_ids" not in value:
-                value["citation_ids"] = value.pop("citation")
-            if isinstance(value.get("citation_ids"), str):
-                value["citation_ids"] = [value["citation_ids"]]
-            refs = value.get("citation_ids")
-            if set(value) - {"text", "citation_ids", "point_id"}:
-                error = "要点包含未知字段，只允许text、citation_ids及修正时的point_id。"
-            elif not isinstance(value.get("text"), str) or not value["text"].strip():
-                field, error = "text", "text必须是非空字符串。"
-            elif (
-                not isinstance(refs, list)
-                or not refs
-                or any(not isinstance(ref, str) or not ref for ref in refs)
-            ):
-                field, error = "citation_ids", "citation_ids必须是非空的引用编号字符串数组。"
-            elif repair and not point_id:
-                field, error = "point_id", "修正要点必须指明服务端分配的point_id。"
-            else:
-                issues.append(
-                    DraftSentence(
-                        sentence_id=point_id if repair else f"point-{position}",
-                        text=value["text"].strip(),
-                        citation_ids=list(dict.fromkeys(refs)),
-                    )
-                )
-                continue
-        issues.append(
-            ParseIssue(
-                point_id=point_id,
-                reason_code="generator_format_invalid",
-                field_path=field,
-                message=error,
-                offending_text=json.dumps(value, ensure_ascii=False)[:600],
-            )
-        )
+        item_rows.append(_parse_point_item(value, position=position, repair=repair))
     if len(values) > max_points:
-        issues.append(
+        item_rows.append(
             ParseIssue(
                 reason_code="point_limit_exceeded",
                 field_path="points",
                 message=f"要点超过本轮上限{max_points}，超出部分未采用。",
             )
         )
-    if not values and not abandoned and text not in {"[]", '{"points":[]}'}:
+    if not values and not abandoned and not envelope_issues and text not in {"[]", '{"points":[]}'}:
         # Empty output differs from a model explicitly declining to assert facts.
         if not text:
-            issues.append(
+            envelope_issues.append(
                 ParseIssue(
                     reason_code="generator_format_invalid",
                     field_path="output",
                     message="模型输出为空；请返回符合schema的要点或显式空数组。",
                 )
             )
-    return issues, abandoned
+    return item_rows, envelope_issues, abandoned
+
+
+def parse_points(
+    raw: str, *, repair: bool = False, max_points: int = 32
+) -> tuple[list[DraftSentence | ParseIssue], list[str]]:
+    """Parse bounded points without losing valid siblings or guessing broken JSON.
+
+    Structured envelopes/arrays are preferred. Complete concatenated JSON objects
+    remain readable. A damaged JSON boundary stops the tail, but field errors in
+    one complete object do not discard its valid siblings.
+    """
+    item_rows, envelope_issues, abandoned = _parse_points_detailed(
+        raw, repair=repair, max_points=max_points
+    )
+    return [*item_rows, *envelope_issues], abandoned
 
 
 class PointStreamBuffer:
@@ -397,7 +415,9 @@ class PointStreamBuffer:
             return []
         if not self._started:
             key = "repairs" if self.repair else "points"
-            root = re.match(rf'\s*(?:```(?:json)?\s+)?(?:\{{\s*"{key}"\s*:\s*)?\[', self._raw)
+            root = re.match(
+                rf'\s*(?:```(?:(?i:json))?\s+)?(?:\{{\s*"{key}"\s*:\s*)?\[', self._raw
+            )
             if root is None:
                 # Bare objects/JSONL are decoded at finish; waiting also handles
                 # a field name split across fragments without guessing a root.
@@ -434,16 +454,15 @@ class PointStreamBuffer:
                     )
                 )
                 break
-            rows, _ = parse_points(json.dumps(value, ensure_ascii=False), repair=self.repair)
-            output.extend(rows)
+            output.append(
+                _parse_point_item(value, position=self._count, repair=self.repair)
+            )
         return output
 
     def finish(self) -> tuple[list[DraftSentence | ParseIssue], list[str]]:
         if not self._started:
             return parse_points(self._raw, repair=self.repair, max_points=self.max_points)
-        if self._stopped:
-            return [], []
-        if not self._finished_points:
+        if not self._stopped and not self._finished_points:
             return [
                 ParseIssue(
                     reason_code="generator_format_invalid",
@@ -452,14 +471,12 @@ class PointStreamBuffer:
                     offending_text=self._raw[self._cursor : self._cursor + 600],
                 )
             ], []
-        # Parse the entire envelope strictly to detect a broken tail or unknown
-        # root fields; do not send successful rows twice.
-        rows, abandoned = parse_points(self._raw, repair=self.repair, max_points=self.max_points)
-        previous_errors = self._count
-        if any(isinstance(row, ParseIssue) and row.field_path == "output" for row in rows):
-            return [
-                row for row in rows if isinstance(row, ParseIssue) and row.field_path == "output"
-            ][:1], abandoned
-        if previous_errors and all(isinstance(row, ParseIssue) for row in rows):
-            return rows[:1], abandoned
-        return [], abandoned
+        # Parse the entire envelope strictly to detect a broken tail, unknown
+        # root fields, or invalid abandoned list; do not send point rows twice.
+        _item_rows, envelope_issues, abandoned = _parse_points_detailed(
+            self._raw, repair=self.repair, max_points=self.max_points
+        )
+        propagated = [
+            row for row in envelope_issues if row.field_path in {"output", "abandoned"}
+        ]
+        return propagated, abandoned

@@ -8,32 +8,97 @@ from dataclasses import dataclass
 
 from qa_contracts.answers import SourceEvidence
 
+from .calculation import Calculation, arithmetic_kind, derive_calculation
 from .facts import normalized_clause
 
 _ROMAN = re.compile(r"(?<![A-Za-z])[ivxIVX]+(?:\s*[-–—]\s*[ivxIVX]+){2,}(?![A-Za-z])")
-_INTEGER = re.compile(r"(?<![A-Za-z0-9.])[-+]?\d{1,9}(?![A-Za-z0-9.])")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9])\d+(?:[:.]\d+)?(?![A-Za-z0-9])")
 _ORDER = re.compile(r"顺序|次序|先后|依次|先.{0,20}再")
 _SEQUENCE = re.compile(r"→.*→|先.*(?:再|然后)|依次.*[、，,].*[、，,]")
-_UNITS = r"(?:工作日|小时|分钟|秒|天|日|周|米|升|克|千克|元|件|个|次|页)"
-_VALUE = re.compile(rf"(?P<number>{_INTEGER.pattern})\s*(?P<unit>{_UNITS})?")
-_COMPUTATION = re.compile(r"(?:增加|减少|加上|减去|加|减|高|低)\s*(?:一|1)\s*个")
+_UNITS = (
+    r"(?:个工作日|工作日|个小时|小时|分钟|秒|天|日|周|个月|年|千米|公里|毫米|厘米|分米|米"
+    r"|毫升|升|毫克|千克|公斤|克|吨|万元|元|件|个|次|页)"
+)
 _CHANGE_AMOUNT = re.compile(r"(?:增加|减少|相差|差)(?:了|要|有)?(?:多少|几)")
 _CHANGE_VALUE = re.compile(r"(?:差|增|减)[\s：:]*\d+|(?:增加|减少)\s*\d+")
-_ANOTHER_STEP = re.compile(r"(?:再|然后|随后|接着)\s*(?:加|减|升|降|高|低|乘|除)")
-_UNSUPPORTED = re.compile(
-    r"(?:扩大|增加|减少|缩小|提高|降低)\s*(?:百分之|\d+\s*%)|"
-    r"加倍|减半|乘以|除以|求.{0,12}(?:平均值|平方|总和)"
-)
 _CONDITION = re.compile(r"只有|仅当|若|如果|除非|且|才可|前必须")
 _MULTIPLE = re.compile(r"[？?].+|[，,][^，,]*(?:多少|什么|几点|几楼|哪)|分别|和.{1,8}是什么")
+_CN_NUM = r"[零〇一二两三四五六七八九十百千万亿半]+"
+_PRICE_QUESTION = re.compile(r"价格|费用|票价|多少钱|收费|单价|成本|预算")
+_PRICE_ANSWER = re.compile(
+    r"元|块|角|分钱|¥|￥|美元|欧元|免费|收费|价格|费用|票价|单价|成本|预算"
+)
+_ENTITY_ATTR = re.compile(
+    r"^(?:(?P<entity>.{2,})的\s*(?P<attr>[^？?，,。；;]{1,24}?)"
+    r"|(?P<entity_nod>.{2,}?)\s*(?P<attr_nod>"
+    r"价格|票价|费用|收费|单价|成本|预算|开放时间|营业时间|有效期|时间|"
+    r"地址|位置|面积|重量|质量|长度|宽度|高度|海拔|距离|容量|容积|体积|电话|联系方式|热线|编号))\s*"
+    r"(?:分别是多少|分别是什么|是多少|是什么|为多少|有几[个项种条次天楼层]?|"
+    r"是多久|有多久|多久|在哪[里儿]?|为哪[个些]?|是哪[个些]?|有哪些)"
+    r"(?:[米升天次个元楼层岁度]|平方米|立方米|工作日|小时|分钟|公里|千米|千克|公斤|万元)?\s*[？?]?\s*$"
+)
+_ATTR_DOMAIN_PATTERNS = (
+    (re.compile(r"价格|费用|票价|收费|单价|成本|预算"), _PRICE_ANSWER),
+    (
+        re.compile(r"时间|多久|期限|有效期|时长|工期|周期"),
+        re.compile(
+            r"\d\s*[:：]\s*\d|工作日|小时|分钟|秒|天|日|周|个月|年|时间|期限|有效|时长|工期|周期"
+        ),
+    ),
+    (
+        re.compile(r"地址|位置|地点|在哪"),
+        re.compile(r"位于|地址|位置|地点|坐落|[楼层室厅馆区街路号]"),
+    ),
+    (re.compile(r"面积"), re.compile(r"平方米|平米|㎡|公顷|亩|面积")),
+    (re.compile(r"重量|质量"), re.compile(r"毫克|千克|公斤|克|吨|重量|重\s*\d")),
+    (
+        re.compile(r"长度|宽度|高度|海拔|距离"),
+        re.compile(r"毫米|厘米|分米|千米|公里|米|海拔|高度|长度|宽度|距离"),
+    ),
+    (re.compile(r"容量|容积|体积"), re.compile(r"毫升|升|立方米|容量|容积|体积")),
+    (
+        re.compile(r"申请材料|所需材料|提交材料"),
+        re.compile(r"申请需要|材料|证件|身份证|提交|携带|提供"),
+    ),
+    (
+        re.compile(r"电话|联系方式|热线"),
+        re.compile(r"电话|热线|联系|\d{3,4}-\d{7,8}|1[3-9]\d{9}"),
+    ),
+)
 _MISSING_SLOT = {
-    "采购价格": r"采购价|售价|价格|\d\s*元",
-    "购买价格": r"购买价|售价|价格|\d\s*元",
+    "采购价格": rf"采购价|售价|价格|(?:\d|{_CN_NUM})\s*元",
+    "购买价格": rf"购买价|售价|价格|(?:\d|{_CN_NUM})\s*元",
     "海拔": r"海拔|高度",
-    "多少个": r"\d\s*个|[一二三四五六七八九十百]+\s*个",
+    "多少个": rf"(?:\d|{_CN_NUM})\s*个",
 }
+_CONFLICT_PREDICATE = re.compile(
+    r"是|为|达到|共计|合计|共|计|有|需要|需|增加|减少|扣|限|最多|最少|不超过|不少于|等于|：|:"
+    r"|\b(?:is|was|are|were|costs?|takes?|equals?)\b",
+    re.IGNORECASE,
+)
+_CONFLICT_QUALIFIER_PREFIX = re.compile(
+    r"(?:第|(?:仓库|方案|阶段|批次|设备|水箱|窗口|机柜|线路|通道|类别|档位|型号|等级|"
+    r"组|项|表|图|区|馆|厅|室|栋|座|班|批)\s*|"
+    r"(?:item|step|phase|tier|level|stage|group|part|chapter|section|row|table|plan|option|"
+    r"type|grade|class|no\.?|#|fy|year)\s*)$",
+    re.IGNORECASE,
+)
+_CONFLICT_QUALIFIER_SUFFIX = re.compile(
+    r"^(?:年|月|季度?|期|号|楼|层|章|节|条|款|项|步|组|批|版|代)"
+)
+_CONFLICT_YEAR = re.compile(r"^(?:19|20)\d{2}$")
+_CONFLICT_YEAR_UNIT = re.compile(
+    r"^\s*(?:万元|元|美元|欧元|日元|%|％|天|日|个|次|件|人|升|米|kg|mb|gb|ms|km)",
+    re.IGNORECASE,
+)
 _NON_ANSWERS = re.compile(r"未明确|未说明|无法判断|没有提到|未提供|缺少依据|仅描述|只说明|无法确认")
+_POLICY_OR_HOW_QUESTION = re.compile(
+    r"如何|怎么|优惠|适用|哪些人群|政策|规则|办法|打几折|折扣"
+)
+_ENTITY_PREFIX_NOISE = re.compile(
+    r"^(?:请问|按原文[，,]?\s*|根据原文[，,]?\s*|这[个台座项条份本栋套家位辆]?|该|此|本|那[个台座项条份本栋套家位辆]?)"
+)
+_CONFLICT_CLAUSE_SPLIT = re.compile(r"(?<!\d)[，,;；](?!\d{3}(?:\D|$))")
 
 
 @dataclass(frozen=True)
@@ -42,10 +107,19 @@ class DirectEvidence:
     text: str
 
 
-@dataclass(frozen=True)
-class Calculation:
-    text: str
-    sources: tuple[SourceEvidence, ...]
+__all__ = [
+    "Calculation",
+    "DirectEvidence",
+    "arithmetic_kind",
+    "clearly_unresponsive",
+    "conflicting_sources",
+    "default_port_evidence",
+    "derive_calculation",
+    "direct_evidence",
+    "faq_evidence",
+    "question_facets",
+    "source_answers",
+]
 
 
 def _normalized(text: str) -> str:
@@ -154,6 +228,8 @@ def _field_covered(question: str, text: str) -> bool:
         for ask, pattern in _MISSING_SLOT.items()
     ):
         return False
+    if _PRICE_QUESTION.search(question) and not _PRICE_ANSWER.search(text):
+        return False
     if "罗马数字" in question and not _ROMAN.search(text):
         return False
     if "编号" in question:
@@ -164,10 +240,14 @@ def _field_covered(question: str, text: str) -> bool:
     if re.search(r"几点|什么时候|哪一天", question):
         if not re.search(r"\d\s*[:：]\s*\d|\d\s*月|周[一二三四五六日天]", text):
             return False
-    if "几楼" in question and not re.search(r"[一二三四五六七八九十\d]+[楼层]", text):
+    if "几楼" in question and not re.search(rf"(?:{_CN_NUM}|\d+)[楼层]", text):
         return False
     if re.search(r"多少|多久|几[米升天次]", question):
-        if not (_NUMBER.search(text) or re.search(rf"[一二三四五六七八九十]+\s*{_UNITS}", text)):
+        if not (
+            _NUMBER.search(text)
+            or re.search(rf"{_CN_NUM}\s*{_UNITS}", text)
+            or (_PRICE_QUESTION.search(question) and "免费" in text)
+        ):
             return False
     return True
 
@@ -187,7 +267,75 @@ def source_answers(question: str, quote: str, source: SourceEvidence) -> bool:
     return _same_topic(question, quote, source) and not clearly_unresponsive(question, quote)
 
 
-def _direct_slot(question: str, text: str) -> bool:
+def _asked_attribute_covered(question: str, text: str, heading: str = "") -> bool:
+    match = _ENTITY_ATTR.match(question.strip())
+    if match is None:
+        return True
+    raw_entity = match.group("entity") or match.group("entity_nod") or ""
+    raw_attr = match.group("attr") or match.group("attr_nod") or ""
+    entity = _ENTITY_PREFIX_NOISE.sub("", raw_entity.strip()).strip()
+    haystack = f"{heading} {text}" if heading else text
+    norm_haystack = _normalized(haystack)
+    generic = {"什么", "多少", "可以", "是否", "哪些", "需要", "一般", "通常", "具体"}
+    if entity:
+        entity_han_tokens: set[str] = set()
+        for part in entity.split("的"):
+            for run in re.findall(r"[㐀-鿿]+", _normalized(part)):
+                if len(run) == 1:
+                    entity_han_tokens.add(run)
+                else:
+                    entity_han_tokens.update(run[idx : idx + 2] for idx in range(len(run) - 1))
+        entity_han_tokens -= generic
+        if entity_han_tokens and not all(tok in norm_haystack for tok in entity_han_tokens):
+            return False
+        has_han = bool(re.search(r"[㐀-鿿]", entity))
+        latin_stop = (
+            {"is", "are", "the", "of", "for", "to", "in", "on"}
+            if has_han
+            else {"is", "are", "the", "of", "for", "to", "in", "on", "a", "an"}
+        )
+        entity_latin = {
+            token
+            for token in re.findall(r"[a-z0-9][a-z0-9.-]*", entity.casefold())
+            if token not in latin_stop
+        }
+        if entity_latin:
+            haystack_latin = set(re.findall(r"[a-z0-9][a-z0-9.-]*", haystack.casefold()))
+            if not (entity_latin <= haystack_latin):
+                return False
+
+    attr = raw_attr.strip()
+    norm_attr = _normalized(attr)
+    if not norm_attr:
+        return True
+    norm_text = _normalized(text)
+    for key_pattern, value_pattern in _ATTR_DOMAIN_PATTERNS:
+        if key_pattern.search(norm_attr) and value_pattern.search(text):
+            return True
+    han_runs = re.findall(r"[㐀-鿿]+", norm_attr)
+    han_tokens: set[str] = set()
+    for run in han_runs:
+        if len(run) == 1:
+            han_tokens.add(run)
+        else:
+            han_tokens.update(run[idx : idx + 2] for idx in range(len(run) - 1))
+    han_tokens -= generic
+    if han_tokens:
+        return any(token in norm_text for token in han_tokens)
+    latin_tokens = {
+        token
+        for token in re.findall(r"[a-z][a-z0-9.-]+", attr.casefold())
+        if token not in {"is", "are", "the", "of", "for", "to", "in", "on"}
+    }
+    if latin_tokens:
+        text_latin = set(re.findall(r"[a-z][a-z0-9.-]+", text.casefold()))
+        return bool(latin_tokens & text_latin)
+    return True
+
+
+def _direct_slot(question: str, text: str, heading: str = "") -> bool:
+    if not _asked_attribute_covered(question, text, heading=heading):
+        return False
     if "罗马数字" in question:
         return bool(_ROMAN.search(text))
     if _ORDER.search(question):
@@ -205,7 +353,9 @@ def _direct_slot(question: str, text: str) -> bool:
 def direct_evidence(question: str, sources: list[SourceEvidence]) -> DirectEvidence | None:
     if len(question_facets(question)) > 1 or _MULTIPLE.search(question):
         return None
-    if arithmetic_kind(question):
+    if _POLICY_OR_HOW_QUESTION.search(question):
+        return None
+    if arithmetic_kind(question, sources):
         return None
     candidates = {
         normalized_clause(text): DirectEvidence(source, text)
@@ -213,7 +363,7 @@ def direct_evidence(question: str, sources: list[SourceEvidence]) -> DirectEvide
         for text in _lines(source)
         if 3 <= len(text) <= 280
         and source_answers(question, text, source)
-        and _direct_slot(question, text)
+        and _direct_slot(question, text, heading=_heading(source))
         and (
             _anchor_matches(question, text)
             or "罗马数字" in question
@@ -241,123 +391,84 @@ def question_facets(question: str) -> list[str]:
     return [question]
 
 
-def arithmetic_kind(question: str) -> str:
-    if _UNSUPPORTED.search(question) or _ANOTHER_STEP.search(question):
-        return "unsupported"
-    if "编号" in question and _CHANGE_AMOUNT.search(question):
-        return ""
-    matches = list(_COMPUTATION.finditer(question))
-    if len(matches) > 1:
-        return "unsupported"
-    if not matches:
-        return ""
-    if re.search(r"多少|什么|几|求", question) is None:
-        return "unsupported"
-    if re.search(r"^(?:减少|减去|减|低)", matches[0].group()):
-        return "subtract"
-    return "add"
+def _is_markdown_table_row(line: str) -> bool:
+    return line.startswith("|") or line.count("|") >= 2 or " | " in line
 
 
-def _operand(phrase: str) -> tuple[int, str] | None:
-    values = list(_VALUE.finditer(phrase))
-    if len(values) != 1:
-        return None
-    return int(values[0]["number"]), values[0]["unit"] or ""
+def _is_conflict_qualifier(line: str, match: re.Match[str]) -> bool:
+    token = match.group()
+    before = line[: match.start()]
+    after = line[match.end() :]
+    if _CONFLICT_YEAR.match(token) and (
+        after.startswith("年") or not _CONFLICT_YEAR_UNIT.match(after)
+    ):
+        return True
+    if _CONFLICT_QUALIFIER_PREFIX.search(before):
+        return True
+    if _CONFLICT_QUALIFIER_SUFFIX.match(after):
+        return True
+    if after.startswith("日") and re.search(r"月\s*$", before):
+        return True
+    if not before.strip() and re.match(r"^\s*[.、)）]", after):
+        return True
+    if before.rstrip().endswith(("(", "（")) and re.match(r"^\s*[)）]", after):
+        return True
+    return False
 
 
-def derive_calculation(question: str, sources: list[SourceEvidence]) -> Calculation | None:
-    direction = arithmetic_kind(question)
-    if direction not in {"add", "subtract"}:
-        return None
-    step = _COMPUTATION.search(question)
-    assert step is not None
-    remainder = re.split(
-        r"[,，。？?]|之后|以后|后还|后，|总|具体|还有", question[step.end() :], maxsplit=1
-    )[0]
-    step_text = _normalized(re.split(r"后|的|时$", remainder.strip(), maxsplit=1)[0])
-    if not 1 < len(step_text) <= 24:
-        return None
-    subject = re.sub(r"^(?:按原文[，,]?\s*|比|把|将)", "", question[:step.start()].strip())
-    subject_key = _normalized(subject)
-    if step_text == "八度":
-        subject_key = re.sub(r"(?:音符|音高|音)$", "", subject_key)
+def _asserted_number_matches(
+    line: str, matches: list[re.Match[str]]
+) -> list[re.Match[str]]:
+    if len(matches) <= 1:
+        return matches
+    boundaries = [0]
+    for sep in _CONFLICT_CLAUSE_SPLIT.finditer(line):
+        boundaries.append(sep.end())
+    boundaries.append(len(line))
 
-    base_rows: list[tuple[SourceEvidence, int, str]] = []
-    step_rows: list[tuple[SourceEvidence, int, str]] = []
-    for source in sources:
-        for span in re.split(r"[，。；;\n]+", source.citation.quote):
-            operand = _operand(span)
-            if operand is None:
-                continue
-            support = next(
-                (line for line in source.citation.quote.splitlines() if span in line), span
-            )
-            is_step = bool(
-                re.search(r"每.{0,30}(?:差|增加|减少|减去|增|减)", span)
-                or re.search(r"^(?:[㐀-鿿]{0,6})(?:增加|减少|减去)", span.strip())
-            )
-            if is_step and operand[0] > 0:
-                # A comma may separate the named step from its value in the same source.
-                if step_text in _normalized(support) and not _CONDITION.search(support):
-                    step_rows.append((source, *operand))
-            elif (
-                (
-                    _anchor_matches(subject, span)
-                    or (len(subject_key) >= 3 and subject_key in _normalized(support))
-                )
-                and re.search(r"为|是|=|：|:", span)
-                and not _CONDITION.search(support)
-            ):
-                base_rows.append((source, *operand))
-
-    calculations: dict[tuple[int, int, str], tuple[SourceEvidence, SourceEvidence]] = {}
-    for base_source, base, unit in base_rows:
-        for step_source, delta, step_unit in step_rows:
-            same_chunk = base_source.evidence_id == step_source.evidence_id
-            same_section = (
-                base_source.citation.kb_id == step_source.citation.kb_id
-                and base_source.citation.version_id == step_source.citation.version_id
-                and (
-                    base_source.expanded_from_chunk_id == step_source.evidence_id
-                    or step_source.expanded_from_chunk_id == base_source.evidence_id
-                    or (
-                        base_source.expanded_from_chunk_id is not None
-                        and base_source.expanded_from_chunk_id == step_source.expanded_from_chunk_id
-                    )
-                )
-                and base_source.citation.revision_id == step_source.citation.revision_id
-                and bool(_heading(base_source))
-                and _heading(base_source) == _heading(step_source)
-            )
-            if (same_chunk or same_section) and unit == step_unit:
-                calculations.setdefault((base, delta, unit), (base_source, step_source))
-    if len(calculations) != 1:
-        return None
-    (base, delta, unit), (base_source, step_source) = next(iter(calculations.items()))
-    total = base + delta if direction == "add" else base - delta
-    symbol = "+" if direction == "add" else "−"
-    cited = (
-        (base_source,)
-        if base_source.evidence_id == step_source.evidence_id
-        else (
-            base_source,
-            step_source,
+    asserted: list[re.Match[str]] = []
+    for start, end in zip(boundaries, boundaries[1:], strict=False):
+        clause_matches = [m for m in matches if start <= m.start() < end]
+        if not clause_matches:
+            continue
+        first_pred = None
+        for pred in _CONFLICT_PREDICATE.finditer(line, start, end):
+            if pred.end() <= clause_matches[-1].start():
+                first_pred = pred
+                break
+        clause_candidates = (
+            [m for m in clause_matches if m.start() >= first_pred.end()]
+            if first_pred is not None
+            else clause_matches
         )
-    )
-    return Calculation(f"{total}{unit}（{base} {symbol} {delta}）", cited)
+        asserted.extend(m for m in clause_candidates if not _is_conflict_qualifier(line, m))
+    if asserted:
+        return asserted
+    non_qual = [m for m in matches if not _is_conflict_qualifier(line, m)]
+    return non_qual or matches
 
 
 def conflicting_sources(question: str, sources: list[SourceEvidence]) -> bool:
     claims: dict[str, set[str]] = {}
     for source in sources:
         for line in _lines(source):
-            if not _same_topic(question, line, source):
+            if _is_markdown_table_row(line) or not _same_topic(question, line, source):
                 continue
-            # Compare only a shared literal proposition with different values
-            # or a conflicting open/closed state for the same named subject.
-            values = _NUMBER.findall(line)
-            if values:
-                key = _normalized(_NUMBER.sub("?", line))
+            # Compare only a shared literal proposition with identical subject/
+            # qualifier prefixes mapping to different asserted values, or a
+            # conflicting open/closed state for the same named subject.
+            matches = list(_NUMBER.finditer(line))
+            if matches:
+                asserted = _asserted_number_matches(line, matches)
+                parts: list[str] = []
+                cursor = 0
+                for match in asserted:
+                    parts.append(line[cursor : match.start()])
+                    parts.append("?")
+                    cursor = match.end()
+                parts.append(line[cursor:])
+                key = _normalized("".join(parts))
+                values = [match.group() for match in asserted]
                 claims.setdefault(key, set()).add("|".join(values))
             state = re.search(r"(?:开始|起)(开放|关闭)", line)
             if state:

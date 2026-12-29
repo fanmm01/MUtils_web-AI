@@ -47,12 +47,24 @@ class FileSnapshotStore:
 
     def _stage_sync(self, manifest: list[str], kb_id: ID, version_id: ID) -> ID:
         handle = f"{_safe(kb_id)}--{_safe(version_id)}"
-        staging = self.root / "staging" / handle
+        staging_root = self.root / "staging"
+        staging = staging_root / _safe(handle)
+        if _has_link_component(self.root, staging):
+            raise ValueError("staging directory must not traverse a symlink or junction")
+        _ensure_within(staging, staging_root)
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
-        (staging / CHUNKS_FILE).write_text("", encoding="utf-8")
-        (staging / MANIFEST_FILE).write_text(
+        chunks_file = staging / CHUNKS_FILE
+        manifest_file = staging / MANIFEST_FILE
+        if _has_link_component(staging, chunks_file) or _has_link_component(
+            staging, manifest_file
+        ):
+            raise ValueError("staging file must not be a symlink or junction")
+        _ensure_within(chunks_file, staging)
+        _ensure_within(manifest_file, staging)
+        chunks_file.write_text("", encoding="utf-8")
+        manifest_file.write_text(
             json.dumps({"files": sorted(manifest)}, ensure_ascii=False, sort_keys=True),
             encoding="utf-8",
         )
@@ -63,7 +75,11 @@ class FileSnapshotStore:
 
     def _append_chunks_sync(self, handle: ID, chunks: list[Chunk]) -> None:
         staging = self._staging(handle)
-        with (staging / CHUNKS_FILE).open("a", encoding="utf-8") as stream:
+        chunks_file = staging / CHUNKS_FILE
+        _ensure_within(chunks_file, staging)
+        if _is_link(chunks_file):
+            raise ValueError("chunk file must not be a symlink or junction")
+        with chunks_file.open("a", encoding="utf-8") as stream:
             for chunk in chunks:
                 stream.write(chunk.model_dump_json() + "\n")
 
@@ -79,14 +95,25 @@ class FileSnapshotStore:
             or any(part in {"", ".", ".."} for part in parts)
             or "\\" in relative_path
             or ":" in relative_path
+            or any(ord(ch) < 32 for ch in relative_path)
             or relative_path == MANIFEST_FILE
         ):
             raise ValueError("sealed file path must be a safe relative path")
         await asyncio.to_thread(self._write_sealed_file_sync, handle, parts, payload)
 
     def _write_sealed_file_sync(self, handle: ID, parts: list[str], payload: bytes) -> None:
-        target = self._staging(handle).joinpath(*parts)
+        staging = self._staging(handle)
+        current = staging
+        for part in parts:
+            current = current / part
+            if _is_link(current):
+                raise ValueError("sealed file path must not traverse a symlink or junction")
+        target = staging.joinpath(*parts)
+        _ensure_within(target, staging)
         target.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_within(target, staging)
+        if _is_link(target):
+            raise ValueError("sealed file must not be a symlink or junction")
         target.write_bytes(payload)
 
     async def read_sealed_file(
@@ -98,6 +125,7 @@ class FileSnapshotStore:
             or any(part in {"", ".", ".."} for part in parts)
             or "\\" in relative_path
             or ":" in relative_path
+            or any(ord(ch) < 32 for ch in relative_path)
         ):
             raise ValueError("sealed file path must be a safe relative path")
         if not await self.verify(kb_id, version_id):
@@ -107,15 +135,26 @@ class FileSnapshotStore:
         if relative_path not in manifest.get("digests", {}):
             raise NotFound("sealed snapshot file")
         path = directory.joinpath(*parts)
+        if _has_link_component(directory, path):
+            raise ResourceGone("snapshot files")
+        _ensure_within(path, directory)
         try:
             return await asyncio.to_thread(path.read_bytes)
         except FileNotFoundError as exc:
             raise NotFound("sealed snapshot file") from exc
 
     def _write_revision_sync(self, handle: ID, revision: Revision) -> None:
-        target = self._staging(handle) / REVISION_DIR
+        staging = self._staging(handle)
+        target = staging / REVISION_DIR
+        _ensure_within(target, staging)
+        if _is_link(target):
+            raise ValueError("revision directory must not be a symlink or junction")
         target.mkdir(parents=True, exist_ok=True)
-        (target / f"{revision.revision_id}.json").write_text(
+        revision_file = target / f"{_safe(revision.revision_id)}.json"
+        _ensure_within(revision_file, target)
+        if _is_link(revision_file):
+            raise ValueError("revision file must not be a symlink or junction")
+        revision_file.write_text(
             revision.model_dump_json(), encoding="utf-8"
         )
 
@@ -124,22 +163,29 @@ class FileSnapshotStore:
 
     def _seal_sync(self, handle: ID, kb_id: ID, version_id: ID) -> ID:
         staging = self._staging(handle)
+        manifest_path = staging / MANIFEST_FILE
+        _ensure_within(manifest_path, staging)
+        if _is_link(manifest_path) or not manifest_path.is_file():
+            raise ValueError("staging manifest is invalid")
         digests = {
             path.relative_to(staging).as_posix(): _digest(path)
-            for path in sorted(staging.rglob("*"))
-            if path.is_file() and path.name != MANIFEST_FILE
+            for path in _iter_snapshot_files(staging)
+            if path != manifest_path
         }
-        sealed = dict(json.loads((staging / MANIFEST_FILE).read_text(encoding="utf-8")))
+        sealed = dict(json.loads(manifest_path.read_text(encoding="utf-8")))
         sealed["kb_id"] = kb_id
         sealed["version_id"] = version_id
         sealed["digests"] = digests
-        (staging / MANIFEST_FILE).write_text(
+        manifest_path.write_text(
             json.dumps(sealed, ensure_ascii=False, sort_keys=True), encoding="utf-8"
         )
         final = self.version_dir(kb_id, version_id)
         if final.exists():
             raise Conflict(f"new version {version_id}", f"existing {version_id}")
         final.parent.mkdir(parents=True, exist_ok=True)
+        if _has_link_component(self.root, final):
+            raise ValueError("version directory must not traverse a symlink or junction")
+        _ensure_within(final, self.root / "versions")
         os.replace(staging, final)
         return version_id
 
@@ -147,22 +193,38 @@ class FileSnapshotStore:
         await asyncio.to_thread(self._discard_sync, handle)
 
     def _discard_sync(self, handle: ID) -> None:
-        staging = self.root / "staging" / handle
+        staging_root = self.root / "staging"
+        staging = staging_root / _safe(handle)
+        if _has_link_component(self.root, staging):
+            raise ValueError("staging directory must not traverse a symlink or junction")
+        _ensure_within(staging, staging_root)
         if staging.exists():
             shutil.rmtree(staging)
 
     # -- reading ----------------------------------------------------------
     def version_dir(self, kb_id: ID, version_id: ID) -> Path:
-        return self.root / "versions" / _safe(kb_id) / _safe(version_id)
+        versions_root = self.root / "versions"
+        target = versions_root / _safe(kb_id) / _safe(version_id)
+        if _has_link_component(self.root, target):
+            raise ValueError("version directory must not traverse a symlink or junction")
+        _ensure_within(target, versions_root)
+        return target
 
     async def open(self, kb_id: ID, version_id: ID) -> Path:
         path = self.version_dir(kb_id, version_id)
+        if _has_link_component(self.root, path):
+            raise ValueError("version directory must not traverse a symlink or junction")
         if not path.is_dir():
             raise NotFound("version files")
         return path
 
     async def verify(self, kb_id: ID, version_id: ID) -> bool:
-        path = self.version_dir(kb_id, version_id)
+        safe_kb = _safe(kb_id)
+        safe_version = _safe(version_id)
+        try:
+            path = self.version_dir(safe_kb, safe_version)
+        except ValueError:
+            return False
         if not path.is_dir():
             return False
         return await asyncio.to_thread(_verify_dir, path, kb_id, version_id)
@@ -171,7 +233,12 @@ class FileSnapshotStore:
         return await asyncio.to_thread(self._load_chunks_sync, kb_id, version_id, set(ids))
 
     def _load_chunks_sync(self, kb_id: ID, version_id: ID, wanted: set[str]) -> list[Chunk]:
-        directory = self.version_dir(kb_id, version_id)
+        safe_kb = _safe(kb_id)
+        safe_version = _safe(version_id)
+        try:
+            directory = self.version_dir(safe_kb, safe_version)
+        except ValueError as exc:
+            raise ResourceGone("snapshot files") from exc
         if not _verify_dir(directory, kb_id, version_id):
             raise ResourceGone("snapshot files")
         path = directory / CHUNKS_FILE
@@ -194,7 +261,12 @@ class FileSnapshotStore:
         return await asyncio.to_thread(self._load_all_sync, kb_id, version_id)
 
     def _load_all_sync(self, kb_id: ID, version_id: ID) -> list[Chunk]:
-        directory = self.version_dir(kb_id, version_id)
+        safe_kb = _safe(kb_id)
+        safe_version = _safe(version_id)
+        try:
+            directory = self.version_dir(safe_kb, safe_version)
+        except ValueError as exc:
+            raise ResourceGone("snapshot files") from exc
         if not _verify_dir(directory, kb_id, version_id):
             raise ResourceGone("snapshot files")
         path = directory / CHUNKS_FILE
@@ -215,10 +287,20 @@ class FileSnapshotStore:
         )
 
     def _load_revision_sync(self, kb_id: ID, version_id: ID, revision_id: ID) -> Revision:
-        directory = self.version_dir(kb_id, version_id)
+        safe_kb = _safe(kb_id)
+        safe_version = _safe(version_id)
+        safe_revision = _safe(revision_id)
+        try:
+            directory = self.version_dir(safe_kb, safe_version)
+        except ValueError as exc:
+            raise ResourceGone("snapshot files") from exc
         if not _verify_dir(directory, kb_id, version_id):
             raise ResourceGone("snapshot files")
-        path = directory / REVISION_DIR / f"{_safe(revision_id)}.json"
+        revision_dir = directory / REVISION_DIR
+        path = revision_dir / f"{safe_revision}.json"
+        if _has_link_component(directory, path):
+            raise ResourceGone("snapshot files")
+        _ensure_within(path, revision_dir)
         if not path.is_file():
             raise NotFound("revision")
         revision = Revision.model_validate_json(path.read_text(encoding="utf-8"))
@@ -227,7 +309,11 @@ class FileSnapshotStore:
         return revision
 
     def _staging(self, handle: ID) -> Path:
-        path = self.root / "staging" / _safe(handle)
+        staging_root = self.root / "staging"
+        path = staging_root / _safe(handle)
+        if _has_link_component(self.root, path):
+            raise ValueError("staging directory must not traverse a symlink or junction")
+        _ensure_within(path, staging_root)
         if not path.is_dir():
             raise NotFound("staging handle")
         return path
@@ -386,6 +472,7 @@ class PublishedSnapshotReader:
         return await self._files.load_chunks(target.kb_id, target.version_id, ids)
 
     async def load_revision(self, revision_id: ID, access: AccessScope) -> Revision:
+        self._require_wired()
         row = await self._store.fetchone(
             "SELECT documents.kb_id, revisions.document_id FROM revisions"
             " JOIN documents ON revisions.document_id = documents.document_id"
@@ -625,6 +712,7 @@ class PublishedRevisionEvidenceReader:
     async def load_document_chunks(
         self, revision: Revision, kb_id: ID, access: AccessScope,
     ) -> tuple[list[Chunk], tuple[str, str] | None]:
+        self._snapshots._require_wired()
         self._snapshots._authorize(kb_id, access)
         candidates = await self._snapshots._snapshots.list(kb_id)
         for snapshot in candidates:
@@ -666,9 +754,72 @@ def _markdown_heading(chunk: Chunk) -> bool:
     return re.match(r"^ {0,3}#{1,6}\s", chunk.text) is not None
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _has_link_component(root: Path, target: Path) -> bool:
+    """Return True if ``root``, ``target``, or any unresolved component between them is a link."""
+    if _is_link(root):
+        return True
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    for part in rel.parts:
+        if part == "..":
+            return True
+        current = current / part
+        if _is_link(current):
+            return True
+    return False
+
+
+def _ensure_within(target: Path, expected_root: Path) -> Path:
+    root = expected_root.resolve()
+    resolved = target.resolve()
+    if not resolved.is_relative_to(root) or resolved == root:
+        raise ValueError("path escapes expected snapshot directory")
+    return resolved
+
+
+def _iter_snapshot_files(root: Path) -> list[Path]:
+    """Walk ``root`` without following symlinks or Windows NTFS junctions."""
+    if _is_link(root) or not root.is_dir():
+        raise ValueError("snapshot directory must not be a symlink or junction")
+    resolved_root = root.resolve()
+    files: list[Path] = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        for child in sorted(current.iterdir(), key=lambda item: item.name):
+            if _is_link(child):
+                raise ValueError("snapshot contains a symlink or junction")
+            if not child.resolve().is_relative_to(resolved_root):
+                raise ValueError("snapshot entry escapes snapshot directory")
+            if child.is_dir():
+                stack.append(child)
+            elif child.is_file():
+                files.append(child)
+            else:
+                raise ValueError("snapshot contains an unsupported filesystem entry")
+    files.sort(key=lambda item: item.relative_to(root).as_posix())
+    return files
+
+
 def _safe(value: str) -> str:
-    if not value or value != value.replace("/", "_").replace("\\", "_") or value in {".", ".."}:
-        raise ValueError("an opaque ID must not contain path separators")
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in {".", ".."}
+        or value.endswith((".", " "))
+        or "/" in value
+        or "\\" in value
+        or ":" in value
+        or any(ord(ch) < 32 for ch in value)
+    ):
+        raise ValueError("an opaque ID must not contain path separators or control characters")
     return value
 
 
@@ -684,8 +835,10 @@ def _digest(path: Path) -> str:
 
 
 def _verify_dir(path: Path, kb_id: ID, version_id: ID) -> bool:
+    if _is_link(path) or not path.is_dir():
+        return False
     manifest = path / MANIFEST_FILE
-    if not manifest.is_file():
+    if _has_link_component(path, manifest) or not manifest.is_file():
         return False
     try:
         payload = json.loads(manifest.read_text(encoding="utf-8"))
@@ -697,10 +850,8 @@ def _verify_dir(path: Path, kb_id: ID, version_id: ID) -> bool:
         if not isinstance(digests, dict) or CHUNKS_FILE not in digests:
             return False
         expected_files = {CHUNKS_FILE}
-        for candidate in path.rglob("*"):
-            if candidate.is_symlink():
-                return False
-            if candidate.is_file() and candidate != manifest:
+        for candidate in _iter_snapshot_files(path):
+            if candidate != manifest:
                 expected_files.add(candidate.relative_to(path).as_posix())
         if set(digests) != expected_files:
             return False
@@ -711,12 +862,16 @@ def _verify_dir(path: Path, kb_id: ID, version_id: ID) -> bool:
                 or any(part in {"", ".", ".."} for part in parts)
                 or "\\" in relative
                 or ":" in relative
+                or any(ord(ch) < 32 for ch in relative)
                 or not isinstance(expected, str)
                 or len(expected) != 64
             ):
                 return False
             candidate = path.joinpath(*parts)
-            if not candidate.is_file() or candidate.is_symlink() or _digest(candidate) != expected:
+            if _has_link_component(path, candidate):
+                return False
+            _ensure_within(candidate, path)
+            if not candidate.is_file() or _digest(candidate) != expected:
                 return False
         return True
     except (OSError, ValueError, TypeError):

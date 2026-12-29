@@ -178,7 +178,7 @@ def test_readable_ask_has_point_markers_full_originals_and_adoption(monkeypatch)
     assert result.output.count("- 需要15个工作日。") == 1
     assert "检索原文" in result.output
     for expected in ("办理说明 1", "办理说明 2", "额外候选原文", "version_pinned",
-                     "rev_2", "起始行 2", "已被整理采用", "检索候选（未采用）", "费用未找到依据"):
+                     "rev_2", "第 2–3 行", "已被整理采用", "检索候选（未采用）", "费用未找到依据"):
         assert expected in result.output
     assert "immutable_chunk_1" not in result.output
     assert client.asked[0][1]["wait_seconds"] == 30.0

@@ -17,14 +17,24 @@ from docloc.models import (
     TableRow,
 )
 from docloc.parsers import (
+    ChmParser,
+    CsvParser,
+    DocParser,
     DocxParser,
+    EpubParser,
     FormatParser,
+    HtmlParser,
+    MhtmlParser,
     OCRHook,
     ParseOptions,
     ParserCapability,
     ParserRegistry,
     PdfParser,
+    PptxParser,
+    RstParser,
+    RtfParser,
     TextParser,
+    XlsParser,
     XlsxParser,
     detect_kind,
 )
@@ -40,7 +50,7 @@ from docloc.preview import (
     normalize_text,
 )
 
-__version__ = "0.1.1"
+__version__ = "0.3.0"
 
 
 def parse_file(
@@ -81,6 +91,39 @@ def parse_stream(
     return registry.parse_stream(stream, kind=kind, source_name=source_name, options=options)
 
 
+def _resolve_chunk_options(
+    options: ChunkOptions | None,
+    *,
+    target_tokens: int | None,
+    overlap_tokens: int | None,
+    min_word_ratio: float | None,
+    table_mode: Literal["row", "budget"] | None,
+) -> ChunkOptions:
+    if options is None:
+        base = ChunkOptions()
+        return ChunkOptions(
+            target_tokens=base.target_tokens if target_tokens is None else target_tokens,
+            overlap_tokens=base.overlap_tokens if overlap_tokens is None else overlap_tokens,
+            min_word_ratio=base.min_word_ratio if min_word_ratio is None else min_word_ratio,
+            table_mode=base.table_mode if table_mode is None else table_mode,
+        )
+    overrides = [
+        name
+        for name, value in (
+            ("target_tokens", target_tokens),
+            ("overlap_tokens", overlap_tokens),
+            ("min_word_ratio", min_word_ratio),
+            ("table_mode", table_mode),
+        )
+        if value is not None
+    ]
+    if overrides:
+        raise ValueError(
+            f"cannot combine options with explicit override keyword(s): {', '.join(overrides)}"
+        )
+    return options
+
+
 def chunk_document(
     document: ParsedDocument,
     *,
@@ -92,16 +135,13 @@ def chunk_document(
     document_id: str | None = None,
 ) -> list[Chunk]:
     """Split a parsed document into structure-aware, located chunks."""
-    if options is None:
-        base = ChunkOptions()
-        resolved = ChunkOptions(
-            target_tokens=base.target_tokens if target_tokens is None else target_tokens,
-            overlap_tokens=base.overlap_tokens if overlap_tokens is None else overlap_tokens,
-            min_word_ratio=base.min_word_ratio if min_word_ratio is None else min_word_ratio,
-            table_mode=base.table_mode if table_mode is None else table_mode,
-        )
-    else:
-        resolved = options
+    resolved = _resolve_chunk_options(
+        options,
+        target_tokens=target_tokens,
+        overlap_tokens=overlap_tokens,
+        min_word_ratio=min_word_ratio,
+        table_mode=table_mode,
+    )
     return Chunker().split(document, resolved, document_id=document_id)
 
 
@@ -119,30 +159,39 @@ def parse_and_chunk(
     ocr_hook: OCRHook | None = None,
 ) -> tuple[ParsedDocument, list[Chunk]]:
     """Parse a file and immediately split it into located chunks."""
-    doc = parse_file(path, kind=kind, options=parse_options, ocr_hook=ocr_hook)
-    chunks = chunk_document(
-        doc,
-        options=chunk_options,
+    resolved_chunk_options = _resolve_chunk_options(
+        chunk_options,
         target_tokens=target_tokens,
         overlap_tokens=overlap_tokens,
         min_word_ratio=min_word_ratio,
         table_mode=table_mode,
+    )
+    doc = parse_file(path, kind=kind, options=parse_options, ocr_hook=ocr_hook)
+    chunks = chunk_document(
+        doc,
+        options=resolved_chunk_options,
         document_id=document_id,
     )
     return doc, chunks
 
 
 __all__ = [
+    "ChmParser",
     "Chunk",
     "ChunkOptions",
     "Chunker",
     "ContextLine",
     "ContextWindow",
+    "CsvParser",
+    "DocParser",
     "DocxParser",
+    "EpubParser",
     "ErrorCode",
     "FormatParser",
+    "HtmlParser",
     "Locator",
     "LocatorKind",
+    "MhtmlParser",
     "OCRHook",
     "ParseError",
     "ParseOptions",
@@ -151,12 +200,16 @@ __all__ = [
     "ParserCapability",
     "ParserRegistry",
     "PdfParser",
+    "PptxParser",
     "ProjectionMatch",
     "ProvenanceError",
     "ReadingContext",
     "ReadingProjection",
+    "RstParser",
+    "RtfParser",
     "TableRow",
     "TextParser",
+    "XlsParser",
     "XlsxParser",
     "__version__",
     "build_reading_projection",

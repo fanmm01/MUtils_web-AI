@@ -23,7 +23,16 @@ def main(argv: list[str] | None = None) -> None:
 
     import uvicorn
 
-    uvicorn.run(create_app(settings), host=host, port=port, reload=args.reload)
+    if args.reload:
+        uvicorn.run(
+            "qa_service.app:create_app",
+            factory=True,
+            host=host,
+            port=port,
+            reload=True,
+        )
+    else:
+        uvicorn.run(create_app(settings), host=host, port=port, reload=False)
 
 
 if __name__ == "__main__":

@@ -109,6 +109,7 @@ def _render_inline(token: Token) -> str:
     # ``html=False`` already escaped raw HTML into text tokens; tokens still
     # need protocol filtering for links and image alt-text rendering.
     parts: list[str] = []
+    link_stack: list[bool] = []
     for child in token.children or []:
         kind = child.type
         if kind == "text":
@@ -134,11 +135,13 @@ def _render_inline(token: Token) -> str:
         elif kind == "link_open":
             href = _safe_href(str(child.attrGet("href") or ""))
             if href:
-                parts.append(f'<a href="{_esc(href)}" rel="noopener noreferrer">{""}')
+                link_stack.append(True)
+                parts.append(f'<a href="{_esc(href)}" rel="noopener noreferrer">')
             else:
-                parts.append("")
+                link_stack.append(False)
         elif kind == "link_close":
-            parts.append("</a>")
+            if link_stack and link_stack.pop():
+                parts.append("</a>")
         elif kind == "image":
             alt = child.attrGet("alt")
             alt = alt if isinstance(alt, str) else child.content
@@ -315,6 +318,13 @@ def render_reader_page(
     safe_title = _esc(title)
     safe_meta = _esc(meta)
     cited = context.cited_ranges or []
+    truncated_notice = ""
+    if len(projection_text) > _MAX_RENDER_CHARS:
+        projection_text = projection_text[:_MAX_RENDER_CHARS]
+        truncated_notice = (
+            f"文档正文超过 {_MAX_RENDER_CHARS:,} 字符渲染上限，已截断显示；"
+            "如需完整原文，请使用 Markdown 格式查看。"
+        )
     if reading_format == "markdown":
         body, _first_line, _anchor = _render_markdown_lines(projection_text, cited)
         body = (
@@ -332,7 +342,10 @@ def render_reader_page(
         links_html = '<ul class="reader-context-links">' + "".join(
             f'<li><a href="{_esc(href)}">{_esc(label)}</a></li>' for label, href in context_links
         ) + "</ul>"
-    warning_html = f'<p class="reader-warning">{_esc(warning)}</p>' if warning else ""
+    combined_warning = "\n".join(part for part in (warning, truncated_notice) if part)
+    warning_html = (
+        f'<p class="reader-warning">{_esc(combined_warning)}</p>' if combined_warning else ""
+    )
     if context.status == "mapped" and context.windows:
         start = context.windows[0].start_line
         end = context.windows[-1].end_line

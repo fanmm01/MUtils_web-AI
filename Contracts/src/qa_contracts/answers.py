@@ -84,13 +84,23 @@ def _assert_scope_access(
     selected_ids = {target.kb_id for target in scope.targets}
     if not selected_ids <= set(access.kb_ids):
         raise ValueError("resolved scope escapes the server-authorized KB set")
-    if selection.source == "request" and isinstance(selection.selection, ExplicitSelection):
+    if isinstance(selection.selection, ExplicitSelection):
         requested = {target.kb_id: target.version_id for target in selection.selection.targets}
+        if selected_ids != set(requested):
+            raise ValueError("resolved scope differs from explicitly requested KB versions")
         for target in scope.targets:
-            if target.kb_id not in requested or (
-                requested[target.kb_id] is not None and requested[target.kb_id] != target.version_id
-            ):
+            if requested[target.kb_id] is not None and requested[target.kb_id] != target.version_id:
                 raise ValueError("resolved scope differs from explicitly requested KB versions")
+    elif isinstance(selection.selection, AutoSelection):
+        if selection.selection.candidate_kb_ids is not None and not (
+            selected_ids <= set(selection.selection.candidate_kb_ids)
+        ):
+            raise ValueError("resolved scope escapes the auto-selection candidate KB set")
+        if (
+            selection.selection.max_kbs is not None
+            and len(scope.targets) > selection.selection.max_kbs
+        ):
+            raise ValueError("resolved scope exceeds the auto-selection max_kbs limit")
 
 
 class PinnedSearchCall(ContractModel):

@@ -43,7 +43,14 @@ from qa_contracts.knowledge import (
 from qa_contracts.models import AccessScope
 from qa_contracts.operations import Job, JobCommand, JobKind
 
-from .indexing import BuildRequest, ChangePlanner, IndexBuilder, require_explicit_removals
+from .indexing import (
+    ABSENT_SOURCE_BASELINE_DIGEST,
+    BuildRequest,
+    ChangePlanner,
+    IndexBuilder,
+    require_explicit_removals,
+)
+from .sources import _has_link_or_junction_component, _is_link_or_junction
 
 #: Validates one persisted decision (tagged union by ``strategy``).
 _DECISION = TypeAdapter(ConflictDecision)
@@ -75,9 +82,12 @@ async def observe_conflicts(
     if not paths:
         return ConflictFacts()
     baseline = await sources.get_active_manifest(source_id)
-    if baseline is None:
-        return ConflictFacts()
-    imported = {entry.relative_path: entry.digest for entry in baseline.files}
+    divergences = divergences or {}
+    imported = (
+        {entry.relative_path: entry.digest for entry in baseline.files}
+        if baseline is not None
+        else {}
+    )
     revisions = await sources.get_baseline_revisions(source_id)
     active_version = await sources.active_baseline_version(source_id)
     active_revisions = (
@@ -85,10 +95,12 @@ async def observe_conflicts(
         if active_version is not None
         else {}
     )
-    divergences = divergences or {}
     facts = ConflictFacts()
-    for path in sorted(paths & set(imported)):
+    for path in sorted(paths):
+        in_baseline = path in imported
         document = await content.find_by_path(source_id, path)
+        if not in_baseline and (document is None or document.deleted):
+            continue
         latest_id: str | None = None
         if document is not None:
             try:
@@ -98,21 +110,24 @@ async def observe_conflicts(
         # Source imports made after a rollback may be newer than the selected
         # active version. They are not manual edits; only a revision not recorded
         # as a source import is a real conflict.
+        is_manual_revision = (
+            latest_id is not None
+            and revisions.get(path) != latest_id
+            and active_revisions.get(path) != latest_id
+            and not await sources.is_import_revision(source_id, path, latest_id)
+        )
         conflict = (
-            document is None
-            or document.deleted
-            or (
-                latest_id is not None
-                and revisions.get(path) != latest_id
-                and active_revisions.get(path) != latest_id
-                and not await sources.is_import_revision(source_id, path, latest_id)
-            )
+            (document is None or document.deleted or is_manual_revision)
+            if in_baseline
+            else is_manual_revision
         )
         if not conflict:
             continue
         divergence = divergences.get(path)
         if (
-            divergence is not None
+            document is not None
+            and not document.deleted
+            and divergence is not None
             and divergence.get("source_digest") == incoming.get(path)
             and divergence.get("manual_revision_id") == latest_id
         ):
@@ -122,13 +137,19 @@ async def observe_conflicts(
             continue
         facts.paths.append(path)
         baseline_revision = revisions.get(path) or active_revisions.get(path)
-        if document is not None and latest_id is not None and baseline_revision is not None:
+        baseline_digest = imported.get(path, ABSENT_SOURCE_BASELINE_DIGEST)
+        if (
+            document is not None
+            and not document.deleted
+            and latest_id is not None
+            and baseline_revision is not None
+        ):
             facts.details.append(
                 ImportConflict(
                     source_id=source_id,
                     relative_path=path,
                     document_id=document.document_id,
-                    source_baseline_digest=imported[path],
+                    source_baseline_digest=baseline_digest,
                     incoming_source_digest=incoming.get(path),
                     source_baseline_revision_id=baseline_revision,
                     manual_revision_id=latest_id,
@@ -249,7 +270,7 @@ class ImportService:
         change = ChangePlanner.diff(previous, manifest, req.mode)
         facts = await self._conflict_facts(
             req.source_id,
-            set(change.modified + change.removed + change.unchanged),
+            set(change.added + change.modified + change.removed + change.unchanged),
             manifest,
         )
         preview = ImportPreview(
@@ -394,7 +415,11 @@ class ImportService:
             preview_record.conflicts
             or await self._conflict_paths(
                 req.source_id,
-                set(preview_record.modified + preview_record.removed)
+                set(
+                    preview_record.added
+                    + preview_record.modified
+                    + preview_record.removed
+                )
                 | {entry.relative_path for entry in manifest.files},
                 manifest,
             )
@@ -582,19 +607,26 @@ class ImportService:
 
     @staticmethod
     def _resolve_under(root: Path, manifest: SourceManifest) -> dict[str, Path]:
+        if _is_link_or_junction(root):
+            raise ValidationFailed(
+                [_detail("relative_path", "escapes the authorized source root")]
+            )
         authorized = root.resolve()
         resolved: dict[str, Path] = {}
         for entry in manifest.files:
+            raw = root / _upload_digest_key(entry.digest) / entry.relative_path
+            if _has_link_or_junction_component(root, raw):
+                raise ValidationFailed(
+                    [_detail("relative_path", "escapes the authorized source root")]
+                )
             try:
-                candidate = (
-                    root / _upload_digest_key(entry.digest) / entry.relative_path
-                ).resolve(strict=True)
+                candidate = raw.resolve(strict=True)
             except OSError as exc:
                 raise Conflict(
                     f"uploaded bytes for {entry.relative_path}",
                     "the verified upload file is missing",
                 ) from exc
-            if not candidate.is_relative_to(authorized) or candidate.is_symlink():
+            if not candidate.is_relative_to(authorized) or _is_link_or_junction(candidate):
                 raise ValidationFailed(
                     [_detail("relative_path", "escapes the authorized source root")]
                 )
@@ -695,16 +727,25 @@ class FileResolver:
         root = self._roots.get(source_id)
         if root is None:
             raise ValidationFailed([_detail("source_id", "has no authorized local root")])
+        if _is_link_or_junction(root):
+            raise ValidationFailed(
+                [_detail("relative_path", "escapes the authorized source root")]
+            )
         authorized = root.resolve()
         resolved: dict[str, Path] = {}
         for entry in manifest.files:
+            raw = root / entry.relative_path
+            if _has_link_or_junction_component(root, raw):
+                raise ValidationFailed(
+                    [_detail("relative_path", "escapes the authorized source root")]
+                )
             try:
-                candidate = (root / entry.relative_path).resolve(strict=True)
+                candidate = raw.resolve(strict=True)
             except OSError as exc:
                 raise Conflict(
                     f"file {entry.relative_path}", "file disappeared after the scan"
                 ) from exc
-            if not candidate.is_relative_to(authorized) or candidate.is_symlink():
+            if not candidate.is_relative_to(authorized) or _is_link_or_junction(candidate):
                 raise ValidationFailed(
                     [_detail("relative_path", "escapes the authorized source root")]
                 )

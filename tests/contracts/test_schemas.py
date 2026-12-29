@@ -295,3 +295,62 @@ def test_event_types_and_terminal_states_match_dto() -> None:
     assert terminal <= answer_events
     assert len(terminal) == 4
     assert events["answer_events"]["single_terminal"] is True
+
+
+def test_locator_validates_line_range_without_exposing_char_offsets() -> None:
+    from qa_contracts.knowledge import Locator, LocatorKind
+
+    assert "char_start" not in Locator.model_fields
+    assert "char_end" not in Locator.model_fields
+    assert Locator(kind=LocatorKind.TEXT_LINES, start_line=5, end_line=5).end_line == 5
+    with pytest.raises(ValidationError, match="end_line must be >= start_line"):
+        Locator(kind=LocatorKind.TEXT_LINES, start_line=10, end_line=5)
+
+
+def test_retrieval_text_heading_parity_synthetic_filtering_and_prose_dedup() -> None:
+    import docloc.models as docloc_models
+    from qa_contracts import retrieval_text
+    from qa_contracts.knowledge import Chunk, Locator, LocatorKind
+
+    assert retrieval_text._ATX_HEADING.pattern == docloc_models.ATX_HEADING_RE.pattern
+    assert retrieval_text._MAX_HEADING_CHARS == docloc_models.MAX_HEADING_CHARS
+
+    def make_chunk(
+        ordinal: int, text: str, kind: LocatorKind, *, heading: str | None = None,
+        page: int | None = None,
+    ) -> Chunk:
+        return Chunk(
+            chunk_id=f"c{ordinal}", kb_id="kb", version_id="v1", revision_id="r1",
+            content_hash=f"h{ordinal}", text=text, ordinal=ordinal,
+            locator=Locator(kind=kind, heading=heading, page=page),
+        )
+
+    # Closing ATX markers are recognized identically to docloc.models.ATX_HEADING_RE.
+    closing_md = make_chunk(0, "## 配置 ##", LocatorKind.MARKDOWN_LINES, heading="配置")
+    closing_body = make_chunk(1, "端口为 8000。", LocatorKind.MARKDOWN_LINES, heading="配置")
+    assert retrieval_text.passage_search_text(closing_md) == "## 配置 ##"
+    assert [c.chunk_id for c in retrieval_text.indexed_passages([closing_md, closing_body])] == [
+        "c1"
+    ]
+
+    # Synthetic table/slide labels are ignored in passage_search_text.
+    synth_table = make_chunk(0, "a\t1", LocatorKind.WORD_TABLE, heading="table 1")
+    synth_slide = make_chunk(1, "Bullet", LocatorKind.SLIDE_PAGE, heading="Slide 2")
+    assert retrieval_text.passage_search_text(synth_table) == "a\t1"
+    assert retrieval_text.passage_search_text(synth_slide) == "Bullet"
+
+    # Standalone headings deduplicate across non-Markdown prose kinds on the same page.
+    for kind, page in (
+        (LocatorKind.HTML_BLOCK, None),
+        (LocatorKind.WORD_PARAGRAPH, None),
+        (LocatorKind.EPUB_SECTION, 1),
+        (LocatorKind.HELP_TOPIC, 2),
+    ):
+        head = make_chunk(0, "安装", kind, heading="安装", page=page)
+        body = make_chunk(1, "运行脚本。", kind, heading="安装", page=page)
+        assert [c.chunk_id for c in retrieval_text.indexed_passages([head, body])] == ["c1"]
+
+    # Do not drop a standalone heading at the end of chapter 1 before chapter 2.
+    ch1 = make_chunk(0, "附录", LocatorKind.EPUB_SECTION, heading="附录", page=1)
+    ch2 = make_chunk(1, "正文", LocatorKind.EPUB_SECTION, heading="附录", page=2)
+    assert [c.chunk_id for c in retrieval_text.indexed_passages([ch1, ch2])] == ["c0", "c1"]

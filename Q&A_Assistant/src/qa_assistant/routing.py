@@ -532,11 +532,7 @@ class KnowledgeRouter:
                 mode="auto",
                 reason="no keyword evidence in authorized candidates",
             )
-        if len(relevant) > max_kbs or (
-            len(relevant) > 1
-            and relevant[0].score == relevant[1].score
-            and scores[relevant[0].kb_id] == scores[relevant[1].kb_id]
-        ):
+        if len(relevant) > max_kbs:
             return SelectionResult(
                 status=SelectionStatus.NEEDS_CLARIFICATION,
                 mode="auto",

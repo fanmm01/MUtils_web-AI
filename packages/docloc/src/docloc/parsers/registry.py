@@ -8,9 +8,19 @@ from typing import BinaryIO
 from docloc.errors import ErrorCode, ParseError
 from docloc.models import ParsedDocument
 from docloc.parsers.base import FormatParser, OCRHook, ParseOptions, ParserCapability, read_limited
+from docloc.parsers.chm import ChmParser
+from docloc.parsers.csv_parser import CsvParser
+from docloc.parsers.doc import DocParser
 from docloc.parsers.docx import DocxParser
+from docloc.parsers.epub import EpubParser
+from docloc.parsers.html import HtmlParser
+from docloc.parsers.mhtml import MhtmlParser
 from docloc.parsers.pdf import PdfParser
+from docloc.parsers.pptx import PptxParser
+from docloc.parsers.rst import RstParser
+from docloc.parsers.rtf import RtfParser
 from docloc.parsers.text import TextParser
+from docloc.parsers.xls import XlsParser
 from docloc.parsers.xlsx import XlsxParser
 
 
@@ -37,8 +47,18 @@ class ParserRegistry:
             if parsers is not None
             else [
                 TextParser(),
+                RstParser(),
                 DocxParser(),
+                DocParser(),
+                RtfParser(),
                 XlsxParser(),
+                XlsParser(),
+                CsvParser(),
+                PptxParser(),
+                HtmlParser(),
+                MhtmlParser(),
+                EpubParser(),
+                ChmParser(),
                 PdfParser(ocr_hook=ocr_hook),
             ]
         )
@@ -107,7 +127,7 @@ class ParserRegistry:
     ) -> ParsedDocument:
         """Parse a local file by path, auto-detecting format from extension."""
         file_path = Path(path)
-        resolved_kind = kind or detect_kind(file_path)
+        resolved_kind = detect_kind(file_path) if kind is None else kind
         if not resolved_kind:
             raise ParseError(
                 ErrorCode.UNSUPPORTED_FORMAT,

@@ -32,6 +32,7 @@ export function renderKnowledgePage(ctx: PageContext): HTMLElement {
   const listStatus = createStatusArea();
   const table = dataTable("知识库列表", ["名称", "说明", "领域标签", "活动版本", "更新时间", "操作"]);
   let cursor: string | null = null;
+  let listGeneration = 0;
   const more = button("加载更多", () => void loadKnowledgeBases(false));
   more.hidden = true;
 
@@ -60,23 +61,32 @@ export function renderKnowledgePage(ctx: PageContext): HTMLElement {
   };
 
   async function loadKnowledgeBases(reset: boolean): Promise<void> {
+    if (!reset && more.disabled) return;
+    const generation = ++listGeneration;
+    more.disabled = true;
     if (reset) {
       cursor = null;
+      more.hidden = true;
       table.setMessage("正在加载…");
     }
     const query = reset || !cursor ? { limit: PAGE_SIZE } : { limit: PAGE_SIZE, cursor };
-    const outcome = await attempt(listStatus, "加载知识库列表", () =>
-      ctx.client.listKBs(query, { signal: ctx.signal }),
-    );
-    if (!outcome.ok) {
-      if (reset) table.setMessage(`加载失败：${describeError(outcome.error).title}`, "error");
-      return;
+    try {
+      const outcome = await attempt(listStatus, "加载知识库列表", () =>
+        ctx.client.listKBs(query, { signal: ctx.signal }),
+      );
+      if (ctx.signal.aborted || generation !== listGeneration) return;
+      if (!outcome.ok) {
+        if (reset) table.setMessage(`加载失败：${describeError(outcome.error).title}`, "error");
+        return;
+      }
+      const rows = (outcome.value.items ?? []).map(kbRow);
+      if (reset) table.setRows(rows, "还没有知识库。可以在下方“新建知识库”创建第一个。");
+      else table.appendRows(rows);
+      cursor = outcome.value.next_cursor ?? null;
+      more.hidden = !cursor;
+    } finally {
+      if (generation === listGeneration) more.disabled = false;
     }
-    const rows = (outcome.value.items ?? []).map(kbRow);
-    if (reset) table.setRows(rows, "还没有知识库。可以在下方“新建知识库”创建第一个。");
-    else table.appendRows(rows);
-    cursor = outcome.value.next_cursor ?? null;
-    more.hidden = !cursor;
   }
 
   const createStatus = createStatusArea();
